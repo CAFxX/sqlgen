@@ -1674,8 +1674,8 @@ var descRedemptionOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	Name:      "RedemptionOf",
 	Package:   "pricingdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT r.id\nFROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nWHERE r.tenant_id = $1 AND c.code = $2\n  AND r.reference = $3 AND r.party_id = $4",
-	Segments:  []string{"SELECT r.id\n", "FROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nWHERE r.tenant_id = ", " AND c.code = ", "\n  AND r.reference = ", " AND r.party_id = ", "", ""},
+	StaticSQL: "SELECT r.id\nFROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nWHERE r.tenant_id = $1 AND c.code = $2\n  AND r.reference = $3 AND r.party_id = $4\n  AND r.returned_at IS NULL",
+	Segments:  []string{"SELECT r.id\n", "FROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nWHERE r.tenant_id = ", " AND c.code = ", "\n  AND r.reference = ", " AND r.party_id = ", "\n  AND r.returned_at IS NULL", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},
@@ -1805,6 +1805,148 @@ func (pl *Pipeline) RedemptionOf(tenantID int64, code string, reference string, 
 	)
 	pl.p.BindForwarded()
 	return (*sqlgen.RowFuture[int64])(fut)
+}
+
+type paramsUnredeem struct {
+	TenantID  int64
+	Reference sqlgen.Query
+}
+
+var descUnredeem = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "Unredeem",
+	Package:    "pricingdb",
+	StmtVerb:   genrt.VerbUpdate,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 3, WithEnd: 87, WithMain: 88,
+	Segments: []string{"WITH returned AS (\n  UPDATE pricing.redemptions r SET returned_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.returned_at IS NULL\n    AND r.reference = ANY (ARRAY(SELECT s.reference FROM (", ") AS s))\n  RETURNING r.coupon_id, r.party_id\n), party AS (\n  UPDATE pricing.coupon_parties cp SET redeemed_count = cp.redeemed_count - 1\n  FROM returned x\n  WHERE cp.tenant_id = ", " AND cp.coupon_id = x.coupon_id AND cp.party_id = x.party_id\n  RETURNING cp.coupon_id\n)\nUPDATE pricing.coupons c SET redeemed_count = c.redeemed_count - 1\nFROM party WHERE ", "c.tenant_id = ", " AND c.id = party.coupon_id", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardClose},
+	},
+	NumSubs: 1,
+})
+
+func expandUnredeemParams(dst *[]any, dialect genrt.Dialect, p paramsUnredeem) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	if err := genrt.AppendQueryArgs(&p.Reference, dst, sqlEngine, "pricingdb.Unredeem", "Reference"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func computeUnredeemKey(p paramsUnredeem) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Reference)
+	vk := genrt.MakeVariantKey(descUnredeem.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) Unredeem(ctx context.Context, tenantID int64, reference sqlgen.Query) (sql.Result, error) {
+	p := paramsUnredeem{
+		TenantID:  tenantID,
+		Reference: reference,
+	}
+	vk, colMask, flagMask, approxArgs := computeUnredeemKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandUnredeemParams(argBuf, sqlDialect, p); err != nil {
+		return nil, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Reference
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUnredeem.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUnredeem, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) Unredeem(tenantID int64, reference sqlgen.Query) *sqlgen.ExecFuture {
+	p := paramsUnredeem{
+		TenantID:  tenantID,
+		Reference: reference,
+	}
+	vk, colMask, flagMask, approxArgs := computeUnredeemKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUnredeemParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Reference
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := pl.p.QueueExec(descUnredeem.StmtID, descUnredeem, in, vk, nil, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsReference struct {
+	Reference string
+}
+
+var descReference = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "Reference",
+	Package:   "pricingdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT CAST($1 AS text) AS reference",
+	Segments:  []string{"SELECT CAST(", " AS text) AS reference", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandReferenceParams(dst *[]any, dialect genrt.Dialect, p paramsReference) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Reference)
+	return nil
+}
+
+func expandReferenceArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandReferenceParams(dst, dialect, params.(paramsReference))
+}
+
+func computeReferenceKey(p paramsReference) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descReference.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ReferenceQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ReferenceQuery(reference string) sqlgen.Query {
+	p := paramsReference{
+		Reference: reference,
+	}
+	_, colMask, flagMask, _ := computeReferenceKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descReference, in, p, expandReferenceArgs)
 }
 
 // RedeemedTermsCols selects output columns of RedeemedTerms: OR the RedeemedTermsCol<X> constants together. The zero value
@@ -2353,8 +2495,8 @@ var descRedeemed = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "Redeemed",
 	Package:   "pricingdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\nFROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE r.tenant_id = $1 AND c.code = CAST($2 AS text)\n  AND r.reference = $3",
-	Segments:  []string{"SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\n", "FROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE r.tenant_id = ", " AND c.code = CAST(", " AS text)\n  AND r.reference = ", "", ""},
+	StaticSQL: "SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\nFROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE r.tenant_id = $1 AND c.code = CAST($2 AS text)\n  AND r.reference = $3 AND r.returned_at IS NULL",
+	Segments:  []string{"SELECT p.id AS promotion_id, p.kind, p.percent_bps, p.amount_minor, p.seller_id\n", "FROM pricing.redemptions r\nJOIN pricing.coupons c ON c.tenant_id = r.tenant_id AND c.id = r.coupon_id\nJOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\nWHERE r.tenant_id = ", " AND c.code = CAST(", " AS text)\n  AND r.reference = ", " AND r.returned_at IS NULL", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},

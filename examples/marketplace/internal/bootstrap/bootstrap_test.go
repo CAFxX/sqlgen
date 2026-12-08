@@ -16,7 +16,7 @@ import (
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
 const moduleSchemas = `ARRAY['tenants', 'catalog', 'sellers', 'audit', 'pricing', 'inventory',
-	'orders']`
+	'orders', 'payments']`
 
 // tenantSetting is the tenant the transaction runs for, as PostgreSQL prints the expression of the
 // policies (platform/migrations/001_tenant_context.sql).
@@ -142,7 +142,7 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		"inventory.reservations":        "SELECT,INSERT,UPDATE(…)",
 		"orders.carts":                  "SELECT,INSERT,UPDATE(…)",
 		"orders.cart_items":             "SELECT,INSERT,UPDATE(…),DELETE",
-		"orders.orders":                 "SELECT,INSERT",
+		"orders.orders":                 "SELECT,INSERT,UPDATE(…)",
 		"orders.suborders":              "SELECT,INSERT",
 		"orders.order_lines":            "SELECT,INSERT",
 		"orders.order_events":           "SELECT,INSERT",
@@ -151,7 +151,10 @@ func TestEveryTenantTableFollowsTheTenancyRules(t *testing.T) {
 		"pricing.coupons":               "SELECT,INSERT,UPDATE",
 		"pricing.promotion_counts":      "SELECT,INSERT,UPDATE",
 		"pricing.promotions":            "SELECT,INSERT,UPDATE",
-		"pricing.redemptions":           "SELECT,INSERT",
+		"pricing.redemptions":           "SELECT,INSERT,UPDATE(…)",
+		"payments.intents":              "SELECT,INSERT,UPDATE(…)",
+		"payments.events":               "SELECT,INSERT",
+		"payments.inbox":                "SELECT,INSERT,UPDATE(…)",
 	}
 	rows, err := op.Query(`SELECT c.oid::regclass::text, r, concat_ws(',',
 		  CASE WHEN has_table_privilege(r, c.oid, 'SELECT') THEN 'SELECT' END,

@@ -1,0 +1,154 @@
+package: paymentsdb
+out: internal/paymentsdb/paymentsdb_gen.go
+dialect: postgres
+extra_imports:
+  - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+
+# Payments are event sourced: events is the history, intents its projection, and the only statements
+# that write either write both. Every statement carries the tenant predicate itself.
+
+statements:
+  # Opens the payment of the order (:order, a query with columns order_id and total_minor:
+  # orders.PlacedOrder), with its first event: an order is given one payment, so opening it again
+  # opens nothing (the checkout asserts that it opened). The window starts at the transaction's
+  # now(), which is not after the instant the holds of the checkout were made, so the intent never
+  # outlasts them.
+  - name: Open
+    kind: exec
+    sql: |
+      WITH opened AS (
+        INSERT INTO payments.intents (tenant_id, order_id, checkout_reference, amount_minor,
+          currency, expires_at)
+        SELECT :tenant_id:int64, o.order_id, :reference:string, o.total_minor, :currency:string,
+               now() + make_interval(secs => :life_seconds:int64)
+        FROM (:order:sqlgen.Query) AS o
+        ON CONFLICT (tenant_id, order_id) DO NOTHING
+        RETURNING id, amount_minor
+      )
+      INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)
+      SELECT :tenant_id, o.id, 1, 'created', o.amount_minor FROM opened o
+
+  # The one change of a payment: the intent moves to :status and the event that says so is
+  # appended, in one statement, when the intent is in a state that may be followed by it (:from,
+  # from the module's table of transitions) and the change is about this payment's money and, when
+  # both say, the same payment of the same provider. Concurrent changes take turns on the row, and
+  # the one that waited checks the state the first committed (READ COMMITTED), so a state is left
+  # once. No row otherwise.
+  - name: Move
+    kind: exec
+    args: struct
+    sql: |
+      WITH moved AS (
+        UPDATE payments.intents i
+        SET status = :status:string, version = i.version + 1, updated_at = statement_timestamp(),
+            provider = COALESCE(i.provider, CAST(:provider:*string AS text)),
+            provider_payment_id =
+              COALESCE(i.provider_payment_id, CAST(:provider_payment:*string AS text))
+        WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
+          AND i.status IN (:from:[]string)
+          AND i.amount_minor = :amount_minor:int64 AND i.currency = :currency:string
+          AND (i.provider = CAST(:provider AS text)) IS NOT FALSE
+          AND (i.provider_payment_id = CAST(:provider_payment AS text)) IS NOT FALSE
+        RETURNING i.id, i.version, i.amount_minor
+      )
+      INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor,
+        provider_event_id)
+      SELECT :tenant_id, m.id, m.version, :kind:string, m.amount_minor, :event:*string
+      FROM moved m
+
+  - name: IntentOf
+    kind: one
+    result_type: Row
+    sql: |
+      SELECT i.public_id:platform.PublicID, i.status:string, i.version:int32,
+             i.amount_minor:int64, i.currency:string, i.checkout_reference:string,
+             i.provider:*string, i.provider_payment_id:*string, i.expires_at:time.Time,
+             i.expires_at <= statement_timestamp() AS overdue:bool
+      FROM payments.intents i
+      WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
+
+  # The payment of the order (:order, a query with a column order_id).
+  - name: PaymentOf
+    kind: one
+    sql: |
+      SELECT i.public_id:platform.PublicID
+      FROM payments.intents i
+      WHERE i.tenant_id = :tenant_id:int64
+        AND i.order_id = ANY (ARRAY(SELECT o.order_id FROM (:order:sqlgen.Query) AS o))
+
+  # The history of a payment, oldest first, at most :limit events.
+  - name: EventsOf
+    kind: many
+    result_type: Event
+    sql: |
+      SELECT e.sequence:int32, e.kind:string, e.amount_minor:int64, e.provider_event_id:*string,
+             e.occurred_at:time.Time
+      FROM payments.intents i
+      JOIN payments.events e ON e.tenant_id = i.tenant_id AND e.intent_id = i.id
+      WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
+      ORDER BY e.sequence
+      LIMIT :limit:int64
+
+  # ---- Notifications ----
+
+  # Records a notification, once per event of the provider: no row when it was recorded already
+  # (a concurrent delivery of it waits for the first and then finds it).
+  - name: Receive
+    kind: one
+    args: struct
+    sql: |
+      INSERT INTO payments.inbox (tenant_id, provider, provider_event_id, payment, kind,
+        amount_minor, currency, provider_payment_id, payload)
+      VALUES (:tenant_id:int64, :provider:string, :event:string, :payment:platform.PublicID,
+        :kind:string, :amount_minor:int64, :currency:string, :provider_payment:string,
+        :payload:[]byte)
+      ON CONFLICT (tenant_id, provider, provider_event_id) DO NOTHING
+      RETURNING 1 AS received:int32
+
+  # Says what came of a notification, after the change it asked for was tried: applied (an event of
+  # the payment carries its id), stale (the payment is past it) or rejected, with why: it names no
+  # payment, another amount, currency or provider payment, or a capture of a payment that did not
+  # capture (money the marketplace does not expect: what reconciliation looks for).
+  - name: Classify
+    kind: exec
+    sql: |
+      WITH seen AS (
+        SELECT CASE
+            WHEN i.id IS NULL THEN 'unknown payment'
+            WHEN EXISTS (SELECT 1 FROM payments.events e WHERE e.tenant_id = i.tenant_id
+                AND e.intent_id = i.id AND e.provider_event_id = n.provider_event_id) THEN ''
+            WHEN i.amount_minor <> n.amount_minor OR i.currency <> n.currency
+              THEN 'another amount or currency'
+            WHEN i.provider <> n.provider OR i.provider_payment_id <> n.provider_payment_id
+              THEN 'another provider payment'
+            WHEN n.kind = 'captured' AND i.status <> 'captured' THEN 'captured while ' || i.status
+          END AS why
+        FROM payments.inbox n
+        LEFT JOIN payments.intents i ON i.tenant_id = n.tenant_id AND i.public_id = n.payment
+        WHERE n.tenant_id = :tenant_id:int64 AND n.provider = :provider:string
+          AND n.provider_event_id = :event:string
+      )
+      UPDATE payments.inbox n
+      SET outcome = CASE WHEN s.why IS NULL THEN 'stale' WHEN s.why = '' THEN 'applied'
+            ELSE 'rejected' END,
+          reason = NULLIF(s.why, '')
+      FROM seen s
+      WHERE n.tenant_id = :tenant_id AND n.provider = :provider AND n.provider_event_id = :event
+
+  - name: DeliveryOf
+    kind: one
+    result_type: DeliveryRow
+    sql: |
+      SELECT n.outcome:*string, n.reason:*string
+      FROM payments.inbox n
+      WHERE n.tenant_id = :tenant_id:int64 AND n.provider = :provider:string
+        AND n.provider_event_id = :event:string
+
+  # ---- Public query contract (see contract.go) ----
+
+  - name: CheckoutOf
+    kind: subquery
+    sql: |
+      SELECT i.order_id, i.checkout_reference AS holder, i.checkout_reference AS reference
+      FROM payments.intents i
+      WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID

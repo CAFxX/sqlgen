@@ -7,7 +7,19 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 )
 
-// Demand is the module's public query contract: what the buyer's open cart asks of inventory, the
+// PlacedOrder is the order the buyer placed under the key, for the module that opens its payment in
+// the pipeline of the checkout (a statement after Place sees the order): no row when there is none.
+// It carries the tenant predicate itself and is not an access boundary.
+//
+// Columns:
+//
+//	order_id    bigint  the order
+//	total_minor bigint  what it costs
+func PlacedOrder(tenant platform.TenantID, buyer int64, key IdempotencyKey) sqlgen.Query {
+	return ordersdb.PlacedOrderQuery(int64(tenant), buyer, key.s)
+}
+
+// Demand is a public query contract: what the buyer's open cart asks of inventory, the
 // quantity of each (variant, seller) of its listings on sale (sellers.PublishedOffers), added up
 // over the listings of a seller that offer one variant. It is the lines inventory.Ops.Reserve
 // takes: at most MaxCartLines rows, each (variant, seller) once, each quantity from 1 to

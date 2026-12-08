@@ -1,7 +1,8 @@
 // Package inventory owns how many units of a variant a seller can promise: the stock of each
 // (variant, seller) at the seller's one fulfillment location, the ledger of every change of it, and
 // the reservations that hold units for a cart or an order until they ship, are given back or
-// expire.
+// expire. A reservation begins as a hold, which expires; confirmed (an order that is being paid),
+// it does not, and its units stay promised until they ship or are given back.
 //
 // The ledger (stock_movements) is the source of truth and is append-only; the balance on each stock
 // item (on_hand, reserved) is what the availability checks read. Every operation that changes the
@@ -12,8 +13,8 @@
 // the ledger. Units may be promised beyond the shelf up to the item's backorder limit (a
 // backorder); they cannot ship before they are received. A hold lasts for a time from when it is
 // made, by the database's clock, and once it has run out it promises nothing: Reserve ends the
-// ones on its items first, ExpireDue sweeps the rest, and Commit ships only a hold that has not
-// expired.
+// ones on its items first, ExpireDue sweeps the rest, and Confirm and Commit take only a hold that
+// has not expired.
 //
 // The operations that must succeed assert what they expect (their statements are guarded writes),
 // which fails the pipeline of the use case and rolls everything back; AsRefusal says which rule
@@ -145,6 +146,9 @@ func NewHolder(s string) (Holder, error) {
 	return Holder(s), nil
 }
 
+// Query is the holder as the query Release reads (a column holder, one row).
+func (h Holder) Query() sqlgen.Query { return inventorydb.NamedQuery(string(h)) }
+
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
 type Ops struct {
 	pl     *inventorydb.Pipeline
@@ -159,16 +163,17 @@ func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 const (
 	labelReserve = "inventory: reserve"
 	labelCommit  = "inventory: commit"
+	labelConfirm = "inventory: confirm"
 	labelAdjust  = "inventory: adjust"
 	labelBackord = "inventory: set backorder limit"
 	labelHolder  = "inventory: holder room"
 )
 
 // RuleReadCommitted is the label of the assertion that fails every write of inventory that takes a
-// lock first (Receive, Adjust, Reserve, Release, Commit, ExpireDue) in a transaction that is not
-// READ COMMITTED (platform.AssertionLabel recognises it): the statements after the lock read what
-// the writer they waited for committed (the shelf, the promise, the holder's holds), which only a
-// per-statement snapshot lets them see.
+// lock first (Receive, Adjust, Reserve, Release, Confirm, Commit, ExpireDue) in a transaction that
+// is not READ COMMITTED (platform.AssertionLabel recognises it): the statements after the lock
+// read what the writer they waited for committed (the shelf, the promise, the holder's holds),
+// which only a per-statement snapshot lets them see.
 const RuleReadCommitted = "inventory rules run read committed"
 
 // Refusal is a reason inventory refused a step, as the use case reads it from the error of its
@@ -193,6 +198,9 @@ const (
 	DuplicateReference
 	// HolderAtItsLimit: the holder would hold more than MaxHeldItems items.
 	HolderAtItsLimit
+	// NothingToConfirm: the holder does not have the holds to confirm (they ran out, or were ended
+	// or confirmed already).
+	NothingToConfirm
 )
 
 // AsRefusal reports which refusal err is, when it is one.
@@ -202,6 +210,8 @@ func AsRefusal(err error) (Refusal, bool) {
 		return OutOfStock, true
 	case labelCommit:
 		return NothingToCommit, true
+	case labelConfirm:
+		return NothingToConfirm, true
 	case labelAdjust:
 		return AdjustRefused, true
 	case labelBackord:
@@ -308,28 +318,42 @@ func (o Ops) Reserve(holder Holder, life time.Duration,
 		int64(life/time.Second)).AssertFound().Label(labelReserve), nil
 }
 
-// Release gives back the holder's active reservations (nothing is wrong if it has none: a release
-// is idempotent) and returns the ids it released.
-func (o Ops) Release(holder Holder) *sqlgen.SliceFuture[Settled] {
+// Release gives back the reservations, held or confirmed, of the holder that holder names (a query
+// with a column holder, of one row: Holder.Query, or another module's contract). Nothing is wrong
+// if it has none (a release is idempotent). It returns the ids it released.
+func (o Ops) Release(holder sqlgen.Query) *sqlgen.SliceFuture[Settled] {
 	o.requireReadCommitted()
-	return o.settle(inventorydb.PickHolderQuery(o.tenant, string(holder), MaxLines), "released")
+	return o.settle(inventorydb.PickHolderQuery(o.tenant, holder, MaxLines), "released")
 }
 
-// Commit ships the holder's n active reservations (the lines of its order): the units leave the
-// shelf and the promise. It is all or nothing (the pipeline is rolled back otherwise):
-// NothingToCommit if the holder does not have exactly n active reservations that have not expired
-// (by the database's clock), or the shelf lacks units for any (a backorder not yet received). It
-// returns the ids it shipped.
+// Confirm confirms the holder's n holds (the lines of its order): from then on they do not expire,
+// and their units, those not received yet included, stay promised until they ship or are released.
+// It is all or nothing (the pipeline is rolled back otherwise): NothingToConfirm if the holder does
+// not have exactly n holds that have not expired (by the database's clock).
+func (o Ops) Confirm(holder Holder, n int) (*sqlgen.ExecFuture, error) {
+	if n < 1 || n > MaxLines {
+		return nil, bad("%d reservations to confirm (1 to %d allowed)", n, MaxLines)
+	}
+	o.requireReadCommitted()
+	picked := o.lock(inventorydb.PickHolderQuery(o.tenant, holder.Query(), MaxLines))
+	return o.pl.Confirm(o.tenant, picked).AssertRows(int64(n)).Label(labelConfirm), nil
+}
+
+// Commit ships the holder's n reservations (the lines of its order): the units leave the shelf and
+// the promise. It is all or nothing (the pipeline is rolled back otherwise): NothingToCommit if the
+// holder does not have exactly n reservations that are confirmed or have not expired (by the
+// database's clock), or the shelf lacks units for any (a backorder not yet received). It returns
+// the ids it shipped.
 func (o Ops) Commit(holder Holder, n int) (*sqlgen.SliceFuture[Settled], error) {
 	if n < 1 || n > MaxLines {
 		return nil, bad("%d reservations to ship (1 to %d allowed)", n, MaxLines)
 	}
 	o.requireReadCommitted()
-	return o.settle(inventorydb.PickHolderQuery(o.tenant, string(holder), MaxLines),
+	return o.settle(inventorydb.PickHolderQuery(o.tenant, holder.Query(), MaxLines),
 		"committed").AssertRows(int64(n)).Label(labelCommit), nil
 }
 
-// ExpireDue gives back the active reservations that have expired (by the database's clock: a
+// ExpireDue gives back the holds that have expired (by the database's clock: a
 // sweep cannot expire a hold early), the earliest first, at most limit of them, clamped to
 // 1..MaxPage (a sweep runs it until it returns fewer), and returns the ids.
 func (o Ops) ExpireDue(limit int) *sqlgen.SliceFuture[Settled] {
@@ -342,11 +366,15 @@ func (o Ops) requireReadCommitted() {
 	platform.RequireReadCommitted(o.pl.Runtime(), RuleReadCommitted)
 }
 
-// settle ends the picked reservations as outcome, after locking their stock items: those
-// LockPicked picked and locked the items of, and no other.
+// settle ends the picked reservations as outcome, after locking their stock items.
 func (o Ops) settle(picked sqlgen.Query, outcome string) *sqlgen.SliceFuture[Settled] {
-	locked := o.pl.LockPicked(picked, o.tenant).Arg()
-	return o.pl.Settle(outcome, o.tenant, locked)
+	return o.pl.Settle(outcome, o.tenant, o.lock(picked))
+}
+
+// lock locks the stock items of the picked reservations and forwards their ids: what a statement
+// then changes is what was picked, on items this transaction holds, and no other.
+func (o Ops) lock(picked sqlgen.Query) sqlgen.Arg[string] {
+	return o.pl.LockPicked(picked, o.tenant).Arg()
 }
 
 // ReservationsOf lists the holder's reservations, in any status, by stock item.

@@ -879,9 +879,10 @@ func TestARetriedRedemptionRacingItselfRedeemsOnce(t *testing.T) {
 	}
 }
 
-// Whatever mix of redemptions arrives (new ones, retries, other parties, other coupons), each is
-// accepted or refused as the limits say, and the counters of the coupons and of their parties are
-// the redemptions that were recorded: the numbers the limits rest on.
+// Whatever mix of redemptions arrives (new ones, retries, other parties, other coupons) and of
+// references that give theirs back (once or again), each is accepted or refused as the limits say,
+// and the counters of the coupons and of their parties are the redemptions in force: the numbers
+// the limits rest on.
 func TestRedemptionCountersAreTheRedemptions(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
@@ -898,14 +899,37 @@ func TestRedemptionCountersAreTheRedemptions(t *testing.T) {
 	byParty := map[[2]int]int{} // redemptions of (coupon, party)
 	total := map[int]int{}      // redemptions of a coupon
 	owner := map[string]int{}   // the party that redeemed with a reference, per coupon
-	for step := range 150 {
+	returned := map[string]bool{}
+	recorded := map[int]int{} // rows of a coupon, given back or not
+	for step := range 200 {
 		ci, pi := r.IntN(len(coupons)), r.IntN(len(parties))
 		c, ref := coupons[ci], fmt.Sprint("ref-", r.IntN(30))
+		if r.IntN(4) == 0 {
+			parsed := get(pricing.ParseCheckoutReference(ref))(t)
+			if err := w.write(func(o pricing.Ops, _ *sqlgen.Pipeline) {
+				o.Unredeem(parsed.Query())
+			}); err != nil {
+				t.Fatalf("step %d: giving back: %v", step, err)
+			}
+			for ci := range coupons {
+				key := fmt.Sprint(ci, ref)
+				if p, ok := owner[key]; ok && !returned[key] {
+					returned[key] = true
+					byParty[[2]int{ci, p}]--
+					total[ci]--
+				}
+			}
+			continue
+		}
 		_, err := w.redeem(c.coupon.code, parties[pi], ref)
 		prior, seen := owner[fmt.Sprint(ci, ref)]
 		partyFull := byParty[[2]int{ci, pi}] >= c.perParty
 		couponFull := c.max > 0 && int64(total[ci]) >= c.max
 		switch {
+		case returned[fmt.Sprint(ci, ref)]: // what was given back is not taken again
+			if refusal(err) != pricing.CouponUnavailable {
+				t.Fatalf("step %d: a reference that gave back: %v", step, err)
+			}
 		case seen && prior == pi: // a retry finds its redemption again
 			if err != nil {
 				t.Fatalf("step %d: a retry: %v", step, err)
@@ -929,16 +953,20 @@ func TestRedemptionCountersAreTheRedemptions(t *testing.T) {
 			owner[fmt.Sprint(ci, ref)] = pi
 			byParty[[2]int{ci, pi}]++
 			total[ci]++
+			recorded[ci]++
 		}
+	}
+	if len(returned) == 0 {
+		t.Fatal("nothing was given back")
 	}
 	for ci, c := range coupons {
 		if n := w.count(t, `SELECT redeemed_count FROM pricing.coupons WHERE tenant_id = $1
 			AND id = $2`, int64(w.tenant), c.coupon.id); n != int64(total[ci]) {
-			t.Errorf("coupon %d counts %d, %d were recorded", ci, n, total[ci])
+			t.Errorf("coupon %d counts %d, %d are in force", ci, n, total[ci])
 		}
 		if n := w.count(t, `SELECT count(*) FROM pricing.redemptions WHERE tenant_id = $1
-			AND coupon_id = $2`, int64(w.tenant), c.coupon.id); n != int64(total[ci]) {
-			t.Errorf("coupon %d has %d redemptions, %d were recorded", ci, n, total[ci])
+			AND coupon_id = $2`, int64(w.tenant), c.coupon.id); n != int64(recorded[ci]) {
+			t.Errorf("coupon %d has %d redemptions, %d were recorded", ci, n, recorded[ci])
 		}
 		for pi, party := range parties {
 			n := w.count(t, `SELECT coalesce(sum(redeemed_count), 0) FROM pricing.coupon_parties

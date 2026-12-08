@@ -169,7 +169,7 @@ func TestPagesAreClamped(t *testing.T) {
 func TestConsistentIsWhatTheThreeSumsAgreeOn(t *testing.T) {
 	t.Parallel()
 	agree := inventory.Reconciliation{StockItemID: 1, OnHand: 5, Reserved: 3, LedgerOnHand: 5,
-		LedgerReserved: 3, ActiveQuantity: 3}
+		LedgerReserved: 3, PromisedQuantity: 3}
 	if !inventory.Consistent(agree) {
 		t.Fatalf("%+v is consistent", agree)
 	}
@@ -182,9 +182,11 @@ func TestConsistentIsWhatTheThreeSumsAgreeOn(t *testing.T) {
 		"a ledger that is not the promise's": func(r *inventory.Reconciliation) {
 			r.LedgerReserved++
 		},
-		"holds that are not the promise": func(r *inventory.Reconciliation) { r.ActiveQuantity++ },
+		"reservations that are not the promise": func(r *inventory.Reconciliation) {
+			r.PromisedQuantity++
+		},
 		"a promise that holds do not explain": func(r *inventory.Reconciliation) {
-			r.ActiveQuantity--
+			r.PromisedQuantity--
 		},
 	} {
 		r := agree

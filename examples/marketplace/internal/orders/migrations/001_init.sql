@@ -11,6 +11,8 @@
 --                promotion and the coupon's share, as they were at the checkout
 --   order_events what happened to an order, in order: an append-only history for the buyer
 --
+-- An order is placed by the checkout and leaves that state once: paid, or canceled (payments).
+--
 -- What keeps a cart's count equal to its lines and an order's totals equal to the sums of its
 -- lines is the module's statements (sqlgen.yaml): the count moves in the statement that writes the
 -- lines, and an order, its suborders and its lines are written by one statement from one reading of
@@ -18,7 +20,7 @@
 -- state: the bounds, the arithmetic of each line and of each total, a line in the suborder of its
 -- order and of its seller, one open cart per buyer, one order per cart and per idempotency key,
 -- and privileges: an order and its events are a record that the roles of the application can add
--- and never change or remove.
+-- and never remove; of an order they can change the status only, and of its events nothing.
 --
 -- Orders references the key tables tenants.parties (the buyer), sellers.sellers and
 -- sellers.listings, catalog.variants and pricing.promotions (never deleted, only ended).
@@ -71,8 +73,8 @@ GRANT UPDATE (quantity), DELETE ON orders.cart_items TO marketplace_app, marketp
 
 -- The idempotency key is the buyer's: unique per buyer, and the fingerprint (SHA-256 of the
 -- request: the cart's revision, the coupon and the amount the buyer agreed to pay) tells a retry
--- from another request under the same key. status has one value until payments (stage 4) moves
--- an order on.
+-- from another request under the same key. status is the one thing about an order that changes,
+-- once, in the statement that appends the event that says so (Conclude).
 CREATE TABLE orders.orders (
     tenant_id           bigint      NOT NULL,
     id                  bigint      GENERATED ALWAYS AS IDENTITY,
@@ -82,7 +84,8 @@ CREATE TABLE orders.orders (
     idempotency_key     text        NOT NULL
         CHECK (idempotency_key ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$'),
     fingerprint         bytea       NOT NULL CHECK (octet_length(fingerprint) = 32),
-    status              text        NOT NULL DEFAULT 'placed' CHECK (status IN ('placed')),
+    status              text        NOT NULL DEFAULT 'placed'
+        CHECK (status IN ('placed', 'paid', 'canceled')),
     coupon_promotion_id bigint,
     line_count          int         NOT NULL CHECK (line_count BETWEEN 1 AND 100),
     subtotal_minor      bigint      NOT NULL CHECK (subtotal_minor >= 0),
@@ -99,6 +102,7 @@ CREATE TABLE orders.orders (
     CONSTRAINT orders_total_is_subtotal_less_discount CHECK (
         total_minor = subtotal_minor - discount_minor)
 );
+GRANT UPDATE (status) ON orders.orders TO marketplace_app, marketplace_operator;
 
 CREATE TABLE orders.suborders (
     tenant_id      bigint NOT NULL,
@@ -154,15 +158,16 @@ CREATE TABLE orders.order_lines (
 
 -- What happened to an order, numbered from 1 in the order it happened: the history the buyer's
 -- order page shows. It is an event log, not event sourcing: the order's row is its state, written
--- in the statement that appends the event. The checkout appends 'placed'; the stages that move an
--- order on (payments, fulfilment) add their kinds here and append theirs. The roles of the
--- application can add an event and never change or remove one (the schema's default privileges).
+-- in the statement that appends the event. The checkout appends 'placed', the end of the payment
+-- 'paid' or 'canceled'; the stages that move an order further (fulfilment) add their kinds here.
+-- The roles of the application can add an event and never change or remove one (the schema's
+-- default privileges).
 CREATE TABLE orders.order_events (
     tenant_id   bigint      NOT NULL,
     id          bigint      GENERATED ALWAYS AS IDENTITY,
     order_id    bigint      NOT NULL,
     sequence    int         NOT NULL CHECK (sequence > 0),
-    kind        text        NOT NULL CHECK (kind IN ('placed')),
+    kind        text        NOT NULL CHECK (kind IN ('placed', 'paid', 'canceled')),
     occurred_at timestamptz NOT NULL,
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, order_id, sequence),

@@ -147,7 +147,7 @@ func (w *world) settle(t *testing.T, h string, commit bool, n int) ([]inventory.
 		if commit {
 			f = get(o.Commit(holder(t, h), n))(t)
 		} else {
-			f = o.Release(holder(t, h))
+			f = o.Release(holder(t, h).Query())
 		}
 	})
 	if err != nil {
@@ -183,7 +183,8 @@ func (w *world) ageBy(t *testing.T, ago map[string]time.Duration) {
 			exec(`UPDATE inventory.reservations SET
 				expires_at = now() - make_interval(secs => $3),
 				created_at = now() - make_interval(secs => $3) - interval '1 hour'
-				WHERE tenant_id = $1 AND holder = $2 AND status = 'active'`, int64(w.tenant), h,
+				WHERE tenant_id = $1 AND holder = $2 AND status IN ('active', 'confirmed')`,
+				int64(w.tenant), h,
 				d.Seconds())
 		}
 	})
@@ -387,6 +388,9 @@ func TestLinesAreValidatedAndMerged(t *testing.T) {
 			if _, err := o.Commit("h", n); !errors.Is(err, inventory.ErrBad) {
 				t.Errorf("a commit of %d reservations: %v", n, err)
 			}
+			if _, err := o.Confirm("h", n); !errors.Is(err, inventory.ErrBad) {
+				t.Errorf("a confirmation of %d reservations: %v", n, err)
+			}
 		}
 		long := string(make([]rune, inventory.MaxReferenceLength+1))
 		for name, err := range map[string]error{
@@ -428,11 +432,14 @@ type model struct {
 	res   []*reservation
 }
 
+// open reports whether the reservation still promises its units: held or confirmed.
+func (r *reservation) open() bool { return r.status == "active" || r.status == "confirmed" }
+
 // holds is the reservation of the holder on the item that still promises it (neither ended nor
 // expired).
 func (m *model) holds(h string, k itemKey) *reservation {
 	for _, r := range m.res {
-		if r.holder == h && r.item == k && r.status == "active" && !r.due {
+		if r.holder == h && r.item == k && r.open() && !r.due {
 			return r
 		}
 	}
@@ -448,10 +455,10 @@ func (m *model) end(r *reservation, status string) {
 	}
 }
 
-// Whatever happens to the stock (receipts, counts, backorder limits, reservations, releases,
-// shipments, expiries, accepted and refused), the ledger replays to the balances, the promise is
-// the quantity of the active reservations, and each operation is refused exactly when the rules
-// of the stock say so, leaving nothing behind.
+// Whatever happens to the stock (receipts, counts, backorder limits, reservations, confirmations,
+// releases, shipments, expiries, accepted and refused), the ledger replays to the balances, the
+// promise is the quantity of the reservations held or confirmed, and each operation is refused
+// exactly when the rules of the stock say so, leaving nothing behind.
 func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(4) {
@@ -465,9 +472,10 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 					w.sellers[r.IntN(len(w.sellers))]}
 			}
 			holders := []string{"cart-1", "cart-2", "cart-3", "order-9"}
-			for step := range 220 {
+			confirmed := 0
+			for step := range 240 {
 				name := ""
-				switch op := r.IntN(10); op {
+				switch op := r.IntN(11); op {
 				case 0, 1: // receive
 					var ls []inventory.Line
 					for range 1 + r.IntN(3) {
@@ -566,9 +574,9 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 				case 6: // release or commit
 					h := holders[r.IntN(len(holders))]
 					commit := r.IntN(2) == 0
-					var mine, holding []*reservation // all the active ones, those not expired
+					var mine, holding []*reservation // all the open ones, those not expired
 					for _, x := range m.res {
-						if x.holder == h && x.status == "active" {
+						if x.holder == h && x.open() {
 							mine = append(mine, x)
 							if !x.due {
 								holding = append(holding, x)
@@ -602,7 +610,26 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 					} else if err != nil {
 						t.Fatalf("step %d %s: %v", step, name, err)
 					}
-				case 7, 9: // a holder's holds run out of time
+				case 10: // confirm
+					h := holders[r.IntN(len(holders))]
+					var holding []*reservation
+					for _, x := range m.res {
+						if x.holder == h && x.status == "active" && !x.due {
+							holding = append(holding, x)
+						}
+					}
+					n := max(1, len(holding)+r.IntN(4)/3)
+					name = fmt.Sprint("confirm ", h, " n=", n)
+					want := n == len(holding)
+					err := w.write(func(o inventory.Ops) { get(o.Confirm(holder(t, h), n))(t) })
+					if want {
+						for _, x := range holding {
+							x.status = "confirmed"
+							confirmed++
+						}
+					}
+					expect(t, step, name, err, want, inventory.NothingToConfirm)
+				case 7, 9: // a holder's holds run out of time (a confirmed one does not)
 					h := holders[r.IntN(len(holders))]
 					name = fmt.Sprint("age ", h)
 					w.age(t, h)
@@ -629,6 +656,9 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 					}
 				}
 				w.compare(t, step, name, m)
+			}
+			if confirmed == 0 {
+				t.Fatal("nothing was confirmed")
 			}
 			if n := w.reconciled(t); n != len(m.items) {
 				t.Fatalf("%d stock items reconciled, want %d", n, len(m.items))

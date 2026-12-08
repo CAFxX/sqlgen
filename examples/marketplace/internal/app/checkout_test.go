@@ -109,19 +109,25 @@ func (s *shop) seller(t testing.TB, slug string) int64 {
 // offer makes the seller offer the item's variant at the price, with stock.
 func (s *shop) offer(t testing.TB, seller int64, of item, price, stock int64) item {
 	t.Helper()
+	it := s.listed(t, seller, of, "new", price)
+	s.receive(t, it, stock)
+	return it
+}
+
+// listed makes the seller's published listing of the item's variant, in the condition.
+func (s *shop) listed(t testing.TB, seller int64, of item, condition string, price int64) item {
+	t.Helper()
 	listing := s.ID(t, `WITH l AS (
 			INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,
 				price_minor, state, published_at)
-			VALUES ($1, $2, $3, 'S' || $3::bigint, 'new', $4, 'published', now())
+			VALUES ($1, $2, $3, $6::text || $3::bigint, $6, $4, 'published', now())
 			RETURNING id, price_minor
 		), h AS (
 			INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)
 			SELECT $1, l.id, tstzrange($5, NULL, '[)'), l.price_minor FROM l
 		)
-		SELECT id FROM l`, s.Tenant, seller, of.variant, price, testpg.PricedSince)
-	it := item{listing, of.variant, seller}
-	s.receive(t, it, stock)
-	return it
+		SELECT id FROM l`, s.Tenant, seller, of.variant, price, testpg.PricedSince, condition)
+	return item{listing, of.variant, seller}
 }
 
 // promotion starts a promotion an hour ago (of one seller, or all with seller nil); a promotion

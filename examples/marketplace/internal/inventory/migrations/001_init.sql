@@ -57,7 +57,7 @@ CREATE TABLE inventory.reservations (
     quantity      bigint      NOT NULL CHECK (quantity BETWEEN 1 AND 1000000000),
     holder        text        NOT NULL CHECK (holder <> '' AND char_length(holder) <= 100),
     status        text        NOT NULL DEFAULT 'active'
-        CHECK (status IN ('active', 'committed', 'released', 'expired')),
+        CHECK (status IN ('active', 'confirmed', 'committed', 'released', 'expired')),
     -- the instant the hold was made (not the start of its transaction), which it expires after
     created_at    timestamptz NOT NULL DEFAULT statement_timestamp(),
     expires_at    timestamptz NOT NULL,
@@ -66,18 +66,20 @@ CREATE TABLE inventory.reservations (
     FOREIGN KEY (tenant_id, stock_item_id) REFERENCES inventory.stock_items (tenant_id, id),
     CONSTRAINT reservations_expire_within_a_month CHECK (
         expires_at > created_at AND expires_at - created_at <= interval '30 days'),
-    CONSTRAINT reservations_are_settled_once_over CHECK ((status = 'active') = (settled_at IS NULL))
+    CONSTRAINT reservations_are_settled_once_over CHECK (
+        (status IN ('active', 'confirmed')) = (settled_at IS NULL))
 );
 -- A holder holds an item once at a time (it may hold it again after giving it back), and the
 -- reservations of a holder are what its release and its commit read.
 CREATE UNIQUE INDEX reservations_holds_an_item_once
-    ON inventory.reservations (tenant_id, holder, stock_item_id) WHERE status = 'active';
+    ON inventory.reservations (tenant_id, holder, stock_item_id)
+    WHERE status IN ('active', 'confirmed');
 CREATE INDEX reservations_by_holder ON inventory.reservations (tenant_id, holder, stock_item_id);
 -- what the expiry sweep looks for, and what a stock item's reserved quantity is made of
 CREATE INDEX reservations_expiring ON inventory.reservations (tenant_id, expires_at, id)
     WHERE status = 'active';
-CREATE INDEX reservations_active_by_item ON inventory.reservations (tenant_id, stock_item_id)
-    WHERE status = 'active';
+CREATE INDEX reservations_open_by_item ON inventory.reservations (tenant_id, stock_item_id)
+    WHERE status IN ('active', 'confirmed');
 
 -- The ledger. A movement's deltas say what it did to the two quantities: a receipt puts units on
 -- the shelf, an adjustment corrects the shelf (a count, a loss), a reserve promises units, a

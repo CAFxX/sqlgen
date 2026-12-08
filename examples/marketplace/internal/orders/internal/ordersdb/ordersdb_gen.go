@@ -1699,8 +1699,8 @@ var descPlace = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "ordersdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 16, WithEnd: 26, WithMain: 27,
-	Segments: []string{"WITH lines AS MATERIALIZED (\n  SELECT * FROM (", ") AS l\n), coupon AS MATERIALIZED (\n  SELECT t.promotion_id FROM (", ") AS t\n), held AS MATERIALIZED (\n  SELECT h.variant_id, h.seller_id, sum(h.quantity) AS quantity\n  FROM (", ") AS h\n  GROUP BY h.variant_id, h.seller_id\n), unheld AS (\n  SELECT l.variant_id, l.seller_id FROM lines l\n  LEFT JOIN held h ON h.variant_id = l.variant_id AND h.seller_id = l.seller_id\n  WHERE l.orderable\n  GROUP BY l.variant_id, l.seller_id\n  HAVING sum(l.quantity) > COALESCE(min(h.quantity), 0)\n), totals AS MATERIALIZED (\n  SELECT count(*) AS lines,\n         count(*) FILTER (WHERE NOT l.orderable) + (SELECT count(*) FROM unheld)\n           AS unorderable,\n         sum(l.quantity * l.price_minor) AS subtotal,\n         sum(l.quantity * l.discount_minor + l.coupon_minor) AS discount,\n         sum(l.coupon_minor) AS coupon,\n         (SELECT c.currency FROM (", ") AS c) AS currency\n  FROM lines l\n), verdict AS MATERIALIZED (\n  SELECT t.*, t.lines = 0 OR t.unorderable > 0 AS unorderable_lines,\n         EXISTS (SELECT 1 FROM coupon) AND t.coupon = 0 AS coupon_idle,\n         t.subtotal - t.discount IS DISTINCT FROM ", "\n           OR t.currency IS DISTINCT FROM ", " AS price_changed\n  FROM totals t\n), placed AS (\n  INSERT INTO orders.orders (tenant_id, buyer_party_id, cart_id, idempotency_key,\n    fingerprint, coupon_promotion_id, line_count, subtotal_minor, discount_minor,\n    total_minor, placed_at)\n  SELECT ", ", ", ", c.id, ", ", ", ",\n         (SELECT promotion_id FROM coupon), v.lines, v.subtotal, v.discount,\n         v.subtotal - v.discount, statement_timestamp()\n  FROM orders.carts c, verdict v\n  WHERE c.tenant_id = ", " AND c.buyer_party_id = ", " AND c.status = 'open'\n    AND NOT (v.unorderable_lines OR v.coupon_idle OR v.price_changed)\n  RETURNING id, cart_id, placed_at\n), suborders AS (\n  INSERT INTO orders.suborders (tenant_id, order_id, seller_id, line_count, subtotal_minor,\n    discount_minor, total_minor)\n  SELECT ", ", o.id, l.seller_id, count(*), sum(l.quantity * l.price_minor),\n         sum(l.quantity * l.discount_minor + l.coupon_minor),\n         sum(l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor)\n  FROM placed o, lines l\n  GROUP BY o.id, l.seller_id\n  ORDER BY l.seller_id\n  RETURNING id, order_id, seller_id\n), lines_written AS (\n  INSERT INTO orders.order_lines (tenant_id, order_id, suborder_id, seller_id, listing_id,\n    variant_id, title, sku, quantity, unit_price_minor, unit_discount_minor, promotion_id,\n    coupon_discount_minor, total_minor)\n  SELECT ", ", s.order_id, s.id, l.seller_id, l.listing_id, l.variant_id, l.title,\n         l.sku, l.quantity, l.price_minor, l.discount_minor, l.promotion_id, l.coupon_minor,\n         l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor\n  FROM suborders s JOIN lines l ON l.seller_id = s.seller_id\n  ORDER BY l.listing_id\n), event AS (\n  INSERT INTO orders.order_events (tenant_id, order_id, sequence, kind, occurred_at)\n  SELECT ", ", o.id, 1, 'placed', o.placed_at FROM placed o\n), closed AS (\n  UPDATE orders.carts cart SET status = 'checked_out', updated_at = now()\n  FROM placed o WHERE cart.tenant_id = ", " AND cart.id = o.cart_id\n)\nSELECT o.id AS order_id ", "FROM verdict v LEFT JOIN placed o ON true", ""},
+	HoistWith:  true, WithSeg: 16, WithEnd: 23, WithMain: 24,
+	Segments: []string{"WITH lines AS MATERIALIZED (\n  SELECT * FROM (", ") AS l\n), coupon AS MATERIALIZED (\n  SELECT t.promotion_id FROM (", ") AS t\n), held AS MATERIALIZED (\n  SELECT h.variant_id, h.seller_id, sum(h.quantity) AS quantity\n  FROM (", ") AS h\n  GROUP BY h.variant_id, h.seller_id\n), unheld AS (\n  SELECT l.variant_id, l.seller_id FROM lines l\n  LEFT JOIN held h ON h.variant_id = l.variant_id AND h.seller_id = l.seller_id\n  WHERE l.orderable\n  GROUP BY l.variant_id, l.seller_id\n  HAVING sum(l.quantity) > COALESCE(min(h.quantity), 0)\n), totals AS MATERIALIZED (\n  SELECT count(*) AS lines,\n         count(*) FILTER (WHERE NOT l.orderable) + (SELECT count(*) FROM unheld)\n           AS unorderable,\n         sum(l.quantity * l.price_minor) AS subtotal,\n         sum(l.quantity * l.discount_minor + l.coupon_minor) AS discount,\n         sum(l.coupon_minor) AS coupon,\n         (SELECT c.currency FROM (", ") AS c) AS currency\n  FROM lines l\n), verdict AS MATERIALIZED (\n  SELECT t.*, t.lines = 0 OR t.unorderable > 0 AS unorderable_lines,\n         EXISTS (SELECT 1 FROM coupon) AND t.coupon = 0 AS coupon_idle,\n         t.subtotal - t.discount IS DISTINCT FROM ", "\n           OR t.currency IS DISTINCT FROM ", " AS price_changed\n  FROM totals t\n), placed AS (\n  INSERT INTO orders.orders (tenant_id, buyer_party_id, cart_id, idempotency_key,\n    fingerprint, coupon_promotion_id, line_count, subtotal_minor, discount_minor,\n    total_minor, placed_at)\n  SELECT ", ", ", ", c.id, ", ", ", ",\n         (SELECT promotion_id FROM coupon), v.lines, v.subtotal, v.discount,\n         v.subtotal - v.discount, statement_timestamp()\n  FROM orders.carts c, verdict v\n  WHERE c.tenant_id = ", " AND c.buyer_party_id = ", " AND c.status = 'open'\n    AND NOT (v.unorderable_lines OR v.coupon_idle OR v.price_changed)\n  RETURNING id, cart_id, placed_at\n), suborders AS (\n  INSERT INTO orders.suborders (tenant_id, order_id, seller_id, line_count, subtotal_minor,\n    discount_minor, total_minor)\n  SELECT ", ", o.id, l.seller_id, count(*), sum(l.quantity * l.price_minor),\n         sum(l.quantity * l.discount_minor + l.coupon_minor),\n         sum(l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor)\n  FROM placed o, lines l\n  GROUP BY o.id, l.seller_id\n  ORDER BY l.seller_id\n  RETURNING id, order_id, seller_id\n), lines_written AS (\n  INSERT INTO orders.order_lines (tenant_id, order_id, suborder_id, seller_id, listing_id,\n    variant_id, title, sku, quantity, unit_price_minor, unit_discount_minor, promotion_id,\n    coupon_discount_minor, total_minor)\n  SELECT ", ", s.order_id, s.id, l.seller_id, l.listing_id, l.variant_id, l.title,\n         l.sku, l.quantity, l.price_minor, l.discount_minor, l.promotion_id, l.coupon_minor,\n         l.quantity * (l.price_minor - l.discount_minor) - l.coupon_minor\n  FROM suborders s JOIN lines l ON l.seller_id = s.seller_id\n  ORDER BY l.listing_id\n), event AS (\n  INSERT INTO orders.order_events (tenant_id, order_id, sequence, kind, occurred_at)\n  SELECT ", ", o.id, 1, 'placed', o.placed_at FROM placed o\n), closed AS (\n  UPDATE orders.carts c SET status = 'checked_out', updated_at = now()\n  FROM placed o WHERE c.tenant_id = ", " AND c.id = o.cart_id\n)\nSELECT o.id AS order_id ", "FROM verdict v LEFT JOIN placed o ON true", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotQuery},
@@ -3000,6 +3000,294 @@ func (pl *Pipeline) EventsOf(tenantID int64, buyer int64, order platform.PublicI
 		func(rs genrt.RowScanner, dst *OrderEvent) error { return scanEventsOfRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.SliceFuture[OrderEvent])(fut)
+}
+
+type paramsConclude struct {
+	Status   string
+	TenantID int64
+	Order    sqlgen.Query
+}
+
+var descConclude = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "Conclude",
+	Package:    "ordersdb",
+	StmtVerb:   genrt.VerbInsert,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 3, WithEnd: 27, WithMain: 28,
+	Segments: []string{"WITH concluded AS (\n  UPDATE orders.orders o SET status = ", "\n  WHERE o.tenant_id = ", " AND o.status = 'placed'\n    AND o.id = ANY (ARRAY(SELECT s.order_id FROM (", ") AS s))\n  RETURNING o.id\n)\nINSERT INTO orders.order_events (tenant_id, order_id, sequence, kind, occurred_at)\nSELECT ", ", c.id,\n       (SELECT max(e.sequence) + 1 FROM orders.order_events e\n        WHERE e.tenant_id = ", " AND e.order_id = c.id),\n       ", ", statement_timestamp()\nFROM concluded c"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+	},
+	NumSubs: 1,
+})
+
+func expandConcludeParams(dst *[]any, dialect genrt.Dialect, p paramsConclude) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Status)
+	*dst = append(*dst, p.TenantID)
+	if err := genrt.AppendQueryArgs(&p.Order, dst, sqlEngine, "ordersdb.Conclude", "Order"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Status)
+	return nil
+}
+
+func computeConcludeKey(p paramsConclude) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Order)
+	vk := genrt.MakeVariantKey(descConclude.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) Conclude(ctx context.Context, status string, tenantID int64, order sqlgen.Query) (sql.Result, error) {
+	p := paramsConclude{
+		Status:   status,
+		TenantID: tenantID,
+		Order:    order,
+	}
+	vk, colMask, flagMask, approxArgs := computeConcludeKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandConcludeParams(argBuf, sqlDialect, p); err != nil {
+		return nil, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Order
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descConclude.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descConclude, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) Conclude(status string, tenantID int64, order sqlgen.Query) *sqlgen.ExecFuture {
+	p := paramsConclude{
+		Status:   status,
+		TenantID: tenantID,
+		Order:    order,
+	}
+	vk, colMask, flagMask, approxArgs := computeConcludeKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandConcludeParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Order
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := pl.p.QueueExec(descConclude.StmtID, descConclude, in, vk, nil, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsItemCount struct {
+	TenantID int64
+	Order    sqlgen.Query
+}
+
+var descItemCount = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "ItemCount",
+	Package:  "ordersdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT count(DISTINCT (l.variant_id, l.seller_id)) AS items\n", "FROM orders.order_lines l\nWHERE l.tenant_id = ", "\n  AND l.order_id = ANY (ARRAY(SELECT s.order_id FROM (", ") AS s))", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"items"},
+	ResultExpr: "count(DISTINCT (l.variant_id, l.seller_id))",
+	NumSubs:    1,
+})
+
+func expandItemCountParams(dst *[]any, dialect genrt.Dialect, p paramsItemCount) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	if err := genrt.AppendQueryArgs(&p.Order, dst, sqlEngine, "ordersdb.ItemCount", "Order"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandItemCountArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandItemCountParams(dst, dialect, params.(paramsItemCount))
+}
+
+func computeItemCountKey(p paramsItemCount) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Order)
+	vk := genrt.MakeVariantKey(descItemCount.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ItemCountQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ItemCountQuery(tenantID int64, order sqlgen.Query) sqlgen.Query {
+	p := paramsItemCount{
+		TenantID: tenantID,
+		Order:    order,
+	}
+	_, colMask, flagMask, _ := computeItemCountKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Order
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descItemCount, in, p, expandItemCountArgs)
+}
+
+func scanItemCountRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) ItemCount(ctx context.Context, tenantID int64, order sqlgen.Query) (int64, error) {
+	var zero int64
+	p := paramsItemCount{
+		TenantID: tenantID,
+		Order:    order,
+	}
+	vk, colMask, flagMask, approxArgs := computeItemCountKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandItemCountParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Order
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descItemCount.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descItemCount, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanItemCountRow(sqlRow, &item, colMask))
+	_ = ms.Release()
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) ItemCount(tenantID int64, order sqlgen.Query) *sqlgen.RowFuture[int64] {
+	p := paramsItemCount{
+		TenantID: tenantID,
+		Order:    order,
+	}
+	vk, colMask, flagMask, approxArgs := computeItemCountKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandItemCountParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Order
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descItemCount.StmtID, descItemCount, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanItemCountRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int64])(fut)
+}
+
+type paramsPlacedOrder struct {
+	TenantID int64
+	Buyer    int64
+	Key      string
+}
+
+var descPlacedOrder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "PlacedOrder",
+	Package:   "ordersdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT o.id AS order_id, o.total_minor\nFROM orders.orders o\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2\n  AND o.idempotency_key = $3",
+	Segments:  []string{"SELECT o.id AS order_id, o.total_minor\n", "FROM orders.orders o\nWHERE o.tenant_id = ", " AND o.buyer_party_id = ", "\n  AND o.idempotency_key = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandPlacedOrderParams(dst *[]any, dialect genrt.Dialect, p paramsPlacedOrder) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Buyer)
+	*dst = append(*dst, p.Key)
+	return nil
+}
+
+func expandPlacedOrderArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandPlacedOrderParams(dst, dialect, params.(paramsPlacedOrder))
+}
+
+func computePlacedOrderKey(p paramsPlacedOrder) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	vk := genrt.MakeVariantKey(descPlacedOrder.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PlacedOrderQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PlacedOrderQuery(tenantID int64, buyer int64, key string) sqlgen.Query {
+	p := paramsPlacedOrder{
+		TenantID: tenantID,
+		Buyer:    buyer,
+		Key:      key,
+	}
+	_, colMask, flagMask, _ := computePlacedOrderKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descPlacedOrder, in, p, expandPlacedOrderArgs)
 }
 
 type paramsDemand struct {

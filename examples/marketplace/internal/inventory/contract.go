@@ -43,5 +43,5 @@ func Holding(tenant platform.TenantID, holder Holder) sqlgen.Query {
 // quantity of the active reservations.
 func Consistent(r Reconciliation) bool {
 	return r.OnHand == r.LedgerOnHand && r.Reserved == r.LedgerReserved &&
-		r.Reserved == r.ActiveQuantity
+		r.Reserved == r.PromisedQuantity
 }

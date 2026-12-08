@@ -191,7 +191,7 @@ Proposed: `{?Name: ... | otherwise ...}`.
 ### 13. On a pool of one connection a one-round-trip read takes three turns (low, documented)
 
 With `db.SetMaxOpenConns(1)` a warm product, category or front page took 3 turns instead of 1 (a cold product page 4
-instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`genrt/pipeline.go`) never
+instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`genrt/flush.go`) never
 borrowed the only connection of a pool for a batch (`MaxOpenConnections == 1`), so `PipelineTx` began an ordinary
 transaction and sent the operations inside it: `BEGIN`, the batch, `COMMIT`. DOCS 3.4 listed it. Nothing told the
 application: the flush still counted as a wire pipeline, so `sqlgen.WireRequired` accepted it and `CacheStats` looked
@@ -249,16 +249,7 @@ its work in a function body that is not part of the plan `EXPLAIN ANALYZE` shows
 (`TestMigrationsStoreNoCode`), so its plans show all of their work; an application that does would need `auto_explain`
 with `log_nested_statements` to see it. Proposed for the generator: nothing.
 
-### 19. The check for unfiltered writes reads another CTE's condition as the `UPDATE`'s (medium, false positive)
-
-The statement that places an order ends with `closed AS (UPDATE orders.carts c SET ... FROM placed o WHERE
-c.tenant_id = :tenant_id AND c.id = o.cart_id)`; an earlier CTE of it joins `coupon c ON c.seller_id IS NULL OR
-c.seller_id = l.seller_id`. The generator refused it ("the UPDATE has no condition ... that restricts it however the
-options fall"), and accepted it as soon as either alias was renamed: the analysis of the `UPDATE`'s condition takes
-the alias's `OR` from the other CTE. Workaround: the `UPDATE`'s alias is `cart`. Wished: aliases resolved per CTE
-(each `WITH` item is its own scope).
-
-### 20. A placeholder in a cast is typed by the cast on one path and by Go on the other (medium)
+### 19. A placeholder in a cast is typed by the cast on one path and by Go on the other (medium)
 
 `hashtextextended('orders.checkout:' || CAST(:buyer:int64 AS text) || ...)` ran on the wire path, which writes the
 number as the text the server asks for (DOCS, Known divergences, row 6), and failed on the sequential path without
@@ -268,7 +259,7 @@ path, found it. Workaround: the name is built in Go and passed as one `string`. 
 placeholder to the SQL type of its declared Go type (`$3::bigint`) wherever the statement does not, as finding 15 asks
 for `VALUES`, so that the two paths type it the same.
 
-### 21. A composed contract joined row by row runs once per row when the planner knows little (medium, performance)
+### 20. A composed contract joined row by row runs once per row when the planner knows little (medium, performance)
 
 The cart page joined each cart line to the priced offers (`pricing.PricedOffers`, itself a composition of three
 modules' queries) by the line's listing, in a `LEFT JOIN LATERAL (... OFFSET 0)`, then in a plain `LEFT JOIN`. With
@@ -281,7 +272,7 @@ handed the keys it will be probed with (finding 10, R1), so every consumer of a 
 `sqlgen.Query` slot that declares its probe (`:priced:sqlgen.Query(listing_id)`), expanded by the generator into that
 shape.
 
-### 22. A refusal that fails the transaction costs a second round trip (medium, documented)
+### 21. A refusal that fails the transaction costs a second round trip (medium, documented)
 
 A failed assertion or `Abort` inside a `Try` block is rolled back to the block's savepoint and the batch goes on to
 `COMMIT`: one round trip. A database error (a constraint: a coupon used up, a party's share, a full cart) and an
@@ -292,7 +283,7 @@ finds no row (an assertion in the block) instead of a counter's `CHECK` (which t
 refusal accepted at two round trips, as here. Wished: a batch that ends a failed transaction itself (a `ROLLBACK`
 the server runs only when the transaction failed, as the MySQL path's `IF(@sqlgen_f<0,'COMMIT','ROLLBACK')` does).
 
-### 23. A default PostgreSQL server JIT-compiles the recursive catalog statements (medium, performance, PostgreSQL)
+### 22. A default PostgreSQL server JIT-compiles the recursive catalog statements (medium, performance, PostgreSQL)
 
 The planner cannot know how far a `WITH RECURSIVE` walk goes, and puts a few of the catalog's recursive statements
 past `jit_above_cost` although they read a handful of rows, so a server with the default `jit = on` compiles them on
@@ -348,10 +339,17 @@ open-cart predicate (a unique partial index makes it one row), which costs a pro
 predicate in five statements.
 
 A forwarded value is also one scalar: `Arg[[]int64]` is refused. The sweep of due holds forwards the ids it locked to
-the statement that settles them (inventory's `LockPicked`, then `Settle`), so it forwards the text of a `bigint[]`
-(`CAST(ARRAY(...) AS text)`, an `Arg[string]`) and the consumer casts it back (`= ANY(CAST(:picked AS bigint[]))`).
-It works and is bounded (by the limit of the sweep), but the types say nothing. Proposed: forwarding of a
+the statement that settles them (inventory's `LockPicked`, then `Settle` or `Confirm`), so it forwards the text of a
+`bigint[]` (`CAST(ARRAY(...) AS text)`, an `Arg[string]`) and the consumer casts it back (`= ANY(CAST(:picked AS
+bigint[]))`). It works and is bounded (by the limit of the sweep), but the types say nothing. Proposed: forwarding of a
 one-column array result as `Arg[[]T]`.
+
+Nor can an `Arg` be bound in a `kind: subquery`, so a value one step learns cannot parameterise a query another
+module composes. A notification of a payment names the payment only, and what follows concerns its order, its
+holder and its redemption's reference: instead of forwarding them, `payments.CheckoutOf(payment)` is composed into
+each effect (`inventory.Release`, `pricing.Unredeem`, `orders.Conclude` take a query). It keeps the delivery at one
+round trip, and costs a probe of the intent per effect and a second shape of `Release` for a caller with a plain
+holder (`Holder.Query()`).
 
 ### C5. Futures of a failed pipeline all return the pipeline's error
 
@@ -388,6 +386,10 @@ finds the rule again by `errors.As` to `*AssertionError` and a string comparison
 constraint name the same way, so nothing is lost, but nothing is gained: a typed error is what the owner asked for.
 Proposed: `AssertRows(0).Fail(ErrAcyclic)` (the pipeline fails with an error that wraps `ErrAcyclic` and the
 `AssertionError`), so that `errors.Is` replaces the label.
+
+A refusal also cannot say why: the statement that moves a payment either moves one row or none, and the reason a
+notification was refused (another amount, an unknown payment, too late) is worked out again by a second statement
+(`payments.Classify`).
 
 ### R3. One statement, one snapshot, however many writes it makes (medium, documentation)
 
@@ -456,5 +458,8 @@ and reports when another backend waits for it.
   or a twin fails a guard, the block is rolled back, and the read after it finds the order the first placed, all in
   the same round trip (`*RolledBackError` keeps the guard's `AssertionError` for `errors.As`). A refusal is answered
   the same way, so the use case has one path: read the order, else report what refused it.
+- Nested `p.Try` blocks made a webhook one round trip with no read before it: the outer block turns a repeat into an
+  answer (the inbox's key refuses it), the inner one undoes a change the payment cannot take while the notification
+  stays, and the statements after them classify and read what came of it (`app.Payments.Notify`).
 - `testpg.Rehearsal`: a write case that ends with `p.Abort` runs every statement and leaves the data as it was, so
   the plan test measures the checkout on the cart it reads, not on the closed cart it leaves.

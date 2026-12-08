@@ -34,8 +34,9 @@ internal/audit      append-only audit log
 internal/pricing    effective-dated prices, promotions, coupons and their redemptions
 internal/inventory  stock balances over an append-only ledger, reservations with expiry, backorders
 internal/orders     carts, idempotent checkout, orders split by seller, what each line cost
+internal/payments   payment intents over append-only events, notifications, a simulated provider
 internal/search     product search and facets, composed from other modules' queries; no tables
-internal/app        cross-module use cases (onboard, publish, pages, cart, checkout)
+internal/app        cross-module use cases (onboard, publish, pages, cart, checkout, payment)
 internal/httpapi    the HTTP read API
 internal/seed       deterministic generator: tenants, ~145 products each, sellers, listings
 internal/migrate    the migration runner      internal/bootstrap  module order, roles, migrate
@@ -86,6 +87,11 @@ req, err := orders.NewRequest(key, cart.Cart.Revision, nil, due)
 placed, err := a.Checkout(ctx, tenant, buyer, req) // one round trip; a retry answers the same order
 // a price changed since the page: *orders.PriceChangedError says what the cart costs now
 
+pay := app.NewPayments(db, provider, secrets) // secrets: a marketplace's notification key
+// one step of a payment; repeat until intent.Status.Final()
+intent, err := pay.Advance(ctx, tenant, placed.Payment)
+delivery, err := pay.Notify(ctx, tenant, body, signature) // a notification of the provider
+
 // the same over HTTP; the marketplace is chosen by the host name
 api := httpapi.New(httpapi.Config{App: a, Tenant: httpapi.Hosts(shops), Timeout: 5 * time.Second})
 err = httpapi.NewServer(":8080", api).ListenAndServe()
@@ -97,5 +103,5 @@ Seed a demo shop: `seed.Run(ctx, operatorDB, seed.Demo())` (four marketplaces).
 
 ## What is not here yet
 
-Payments and durable workflows (DBOS), the ledger, fulfillment, the outbox and analytics: ARCHITECTURE.md
+Durable workflows (DBOS) that drive the payments, the ledger, fulfillment, the outbox and analytics: ARCHITECTURE.md
 section 14 lists the stages.

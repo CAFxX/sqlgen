@@ -69,6 +69,9 @@ var composed = map[string]map[string]string{
 		"Place": "composes PricedCart, pricing.Redeemed, inventory.Holding and tenants.Currency " +
 			"(app tests)",
 	},
+	"payments": {
+		"Open": "composes orders.PlacedOrder (app tests)",
+	},
 	"pricing": {
 		"EndOpenPrices":   "composes the asking prices of sellers.PriceHistory (pricing tests)",
 		"StartPrices":     "composes the asking prices of sellers.PriceHistory (pricing tests)",

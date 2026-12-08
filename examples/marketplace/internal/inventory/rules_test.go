@@ -197,7 +197,7 @@ func TestTheLedgerExplainsEveryChange(t *testing.T) {
 		func(o inventory.Ops) { get(o.Adjust(k.variant, k.seller, -2, w.ref("count")))(t) },
 		func(o inventory.Ops) { o.Reserve(holder(t, "a"), w.soon(), given(t, w.line(0, 0, 3))) },
 		func(o inventory.Ops) { o.Reserve(holder(t, "b"), w.soon(), given(t, w.line(0, 0, 2))) },
-		func(o inventory.Ops) { o.Release("b") },
+		func(o inventory.Ops) { o.Release(inventory.Holder("b").Query()) },
 		func(o inventory.Ops) { get(o.Commit("a", 1))(t) },
 		func(o inventory.Ops) { o.Reserve(holder(t, "c"), w.soon(), given(t, w.line(0, 0, 1))) },
 	}
