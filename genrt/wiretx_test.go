@@ -671,6 +671,11 @@ func (c forwardingConnector) Connect(context.Context) (driver.Conn, error) {
 	return c.wrap(&mockWireTxConn{mockWireConn{mockConn{cfg: c.cfg}}}), nil
 }
 
+// describesOnly is wire.ParamDescriber's DescribeParams alone.
+type describesOnly interface {
+	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
+}
+
 // Each wire method a wrapper forwards counts on its own: the connection takes the single-round-trip paths the
 // forwarded ones allow, and a pipeline that needs a dropped one runs sequentially. A change to the driver
 // contract must not take the wire path away from a connection that forwards only a part of it.
@@ -689,11 +694,26 @@ func TestPartiallyForwardedWireConnection(t *testing.T) {
 			wireTxPipeliner
 		}{c, c}
 	}
+	describeOnly := func(c *mockWireTxConn) driver.Conn { // DescribeParams without RoundsFloat4OnlyInBinary
+		return struct {
+			driver.Conn
+			wireTxPipeliner
+			describesOnly
+		}{c, c, c}
+	}
+	describing := func(c *mockWireTxConn) driver.Conn {
+		return struct {
+			driver.Conn
+			wireTxPipeliner
+			paramDescriber
+		}{c, c, c}
+	}
 	floats := &QueryDescriptor{StmtID: 9, StmtVerb: VerbUpdate, Segments: []string{"UPDATE items SET score = ", ""},
 		Slots: []Slot{{Kind: SlotScalar}}}
 	exec := func(p *Pipeline) { queueTestExec(p) }
-	// its argument needs wire.ParamDescriber; the Try block needs wire.TryPipeliner
-	typed := func(p *Pipeline) { fwdPlain(p, floats, float32(0.1)) }
+	// their arguments need wire.ParamDescriber (float32 on any server, the others on one that rounds a float4 only
+	// in binary, which a connection that cannot say is taken to be); the Try block needs wire.TryPipeliner
+	arg := func(v any) func(*Pipeline) { return func(p *Pipeline) { fwdPlain(p, floats, v) } }
 	block := func(p *Pipeline) { try(p, exec) }
 
 	standalone := func(db *sql.DB, cache *StmtCache, build func(*Pipeline)) error {
@@ -733,7 +753,12 @@ func TestPartiallyForwardedWireConnection(t *testing.T) {
 		{"ExecTxPipeline, standalone", txOnly, standalone, exec, 0, 1, wired},
 		{"ExecTxPipeline, PipelineTx", txOnly, ownTx, exec, 0, 1, wired},
 		{"ExecTxPipeline, caller's tx", txOnly, userTx, exec, 0, 0, FallbackNotWireConn},
-		{"no DescribeParams", txOnly, ownTx, typed, 0, 0, FallbackServer},
+		{"no describer, float32", txOnly, ownTx, arg(float32(0.1)), 0, 0, FallbackServer},
+		{"no describer, float64", txOnly, ownTx, arg(0.1), 0, 0, FallbackServer},
+		{"no describer, a large int", txOnly, ownTx, arg(int64(1<<24 + 1)), 0, 0, FallbackServer},
+		{"no describer, numbers a float32 holds", txOnly, ownTx, arg([]float64{0.5, 1 << 24}), 0, 1, wired},
+		{"half a describer, float64", describeOnly, ownTx, arg(0.1), 0, 0, FallbackServer},
+		{"a describer, float64", describing, ownTx, arg(0.1), 0, 1, wired},
 		{"no RunsTryBlocks", txOnly, ownTx, block, 0, 0, FallbackTry},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

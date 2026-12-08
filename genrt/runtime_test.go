@@ -306,6 +306,11 @@ func (w *mockWireConn) DescribeParams(ctx context.Context, sqls []string) ([][]s
 	return w.cfg.describe.DescribeParams(ctx, sqls)
 }
 
+// RoundsFloat4OnlyInBinary is what cfg.describe says; the mock server is a PostgreSQL otherwise.
+func (w *mockWireConn) RoundsFloat4OnlyInBinary() bool {
+	return w.cfg.describe != nil && w.cfg.describe.RoundsFloat4OnlyInBinary()
+}
+
 func (w *mockWireConn) ExecPipeline(ctx context.Context, ops []PipelineOp) error {
 	w.cfg.wireCalls.Add(1)
 	if w.cfg.wireHandler != nil {

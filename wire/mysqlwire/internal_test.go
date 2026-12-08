@@ -1740,9 +1740,8 @@ func TestUserConnLacks(t *testing.T) {
 	_, plain := c.(wire.Pipeliner)
 	_, preamble := c.(wire.PreamblePipeliner)
 	_, describes := c.(wire.ParamDescriber)
-	_, rounds := c.(wire.Float4Rounder)
-	if plain || preamble || describes || rounds {
-		t.Errorf("userConn implements Pipeliner %t, PreamblePipeliner %t, ParamDescriber %t, Float4Rounder %t",
-			plain, preamble, describes, rounds)
+	if plain || preamble || describes {
+		t.Errorf("userConn implements Pipeliner %t, PreamblePipeliner %t, ParamDescriber %t",
+			plain, preamble, describes)
 	}
 }

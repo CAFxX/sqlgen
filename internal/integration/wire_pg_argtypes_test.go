@@ -29,6 +29,7 @@ import (
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/integration/typq"
+	"github.com/CAFxX/sqlgen/wire"
 	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
@@ -550,6 +551,25 @@ func atDump(t *testing.T, db *sql.DB, table, col string) string {
 	return b.String()
 }
 
+// describeOnly is wire.ParamDescriber's DescribeParams alone, which a driver wrapper may forward by name.
+type describeOnly interface {
+	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
+}
+
+// rewrapConnector is a driver wrapper: wrap keeps some of each connection's methods.
+type rewrapConnector struct {
+	driver.Connector
+	wrap func(driver.Conn) driver.Conn
+}
+
+func (c rewrapConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.wrap(conn), nil
+}
+
 // TestRealEngineRealColumnFromGeneratedCode stores and finds float64 values in a REAL column through generated
 // code of dialect postgres, on the sequential path and in pipelines of every shape (a multi-row INSERT of
 // several row counts, gated or not, an IN list, an optional block, an If arm, a Try block, a forwarded value,
@@ -770,6 +790,37 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 			pl = q.Pipeline(ctx)
 			g := pl.FrCount(tie)
 			same(fmt.Sprintf("tie %v", tie), want, wantErr, g, pl.Flush())
+		}
+		// a driver wrapper that forwards only part of pgxwire: without a whole wire.ParamDescriber the runtime
+		// cannot know how the server rounds, and must store what the sequential path stores all the same
+		for i, wrap := range []func(driver.Conn) driver.Conn{
+			func(c driver.Conn) driver.Conn { // DescribeParams without RoundsFloat4OnlyInBinary
+				return struct {
+					driver.Conn
+					wire.TxPipeliner
+					describeOnly
+				}{c, c.(wire.TxPipeliner), c.(describeOnly)}
+			},
+			func(c driver.Conn) driver.Conn { // neither
+				return struct {
+					driver.Conn
+					wire.TxPipeliner
+				}{c, c.(wire.TxPipeliner)}
+			},
+		} {
+			partial := sql.OpenDB(rewrapConnector{pgxwire.Connector(cfg), wrap})
+			t.Cleanup(func() { _ = partial.Close() })
+			id := int64(6000 + i)
+			pl := typq.New(partial).Pipeline(ctx)
+			pl.FrIns([]typq.FrRow{{ID: id, V: 0.1}})
+			if err := pl.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			var alike bool
+			if err := db.QueryRowContext(ctx, "SELECT s.v = p.v FROM sg_fr s, sg_fr p WHERE s.id = 1 AND p.id = $1",
+				id).Scan(&alike); err != nil || !alike {
+				t.Errorf("partial wrapper %d: the pipeline stored another value than the sequential path (%v)", i, err)
+			}
 		}
 	})
 }
