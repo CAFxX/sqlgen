@@ -27,7 +27,6 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
-	"github.com/CAFxX/sqlgen/internal/testdb"
 	"github.com/CAFxX/sqlgen/pgxwire"
 	"github.com/CAFxX/sqlgen/runtime"
 )
@@ -208,11 +207,29 @@ func (d *DB) Open(tb testing.TB, role string, wire bool) *sql.DB {
 	return d.open(tb, role, wire)
 }
 
-// Turns counts the network turns of a pool (testdb.CountTurns).
+// Turns counts the network turns of a pool: a turn is an answer to what was written to the server.
 type Turns struct{ n atomic.Int64 }
 
 // Count is the number of turns so far.
 func (t *Turns) Count() int64 { return t.n.Load() }
+
+type turnConn struct {
+	net.Conn
+	t     *Turns
+	wrote atomic.Bool
+}
+
+func (c *turnConn) Write(p []byte) (int, error) { c.wrote.Store(true); return c.Conn.Write(p) }
+
+// Read counts the turn when the answer arrives, not when the read for it starts: pgx may be reading
+// before the request is written (its background reader, when a Write takes over 15ms).
+func (c *turnConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.wrote.Swap(false) {
+		c.t.n.Add(1)
+	}
+	return n, err
+}
 
 // OpenCounting is Open on a pgxwire pool whose connections count network turns.
 func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
@@ -223,7 +240,7 @@ func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
 			if err != nil {
 				return nil, err
 			}
-			return testdb.CountTurns(c, func() { turns.n.Add(1) }), nil
+			return &turnConn{Conn: c, t: turns}, nil
 		}
 	}), turns
 }
