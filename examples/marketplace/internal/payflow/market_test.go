@@ -249,6 +249,20 @@ func (m *market) workflowStatus(t testing.TB, workflow string) (status string) {
 	return status
 }
 
+// waits waits until the workflow has begun its first durable wait.
+func (m *market) waits(t testing.TB, workflow string) {
+	t.Helper()
+	eventually(t, "the workflow waits", func() bool {
+		var n int
+		if err := m.super.QueryRow(`SELECT count(*) FROM dbos.operation_outputs
+				WHERE workflow_uuid = $1 AND function_name = 'DBOS.sleep'`,
+			workflow).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	})
+}
+
 // eventually waits for a condition that nothing signals.
 func eventually(t testing.TB, what string, ok func() bool) {
 	t.Helper()

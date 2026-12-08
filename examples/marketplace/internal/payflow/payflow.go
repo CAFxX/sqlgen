@@ -60,9 +60,11 @@ type Config struct {
 	// Attempts bounds the workflow (500, about five days of waits): past it the workflow ends in
 	// error and the payment stays where it is, for reconciliation.
 	Attempts int
-	// AttemptTimeout bounds one attempt, the provider's calls included (30s).
+	// AttemptTimeout bounds one attempt, the provider's calls included (30s), not the wait for its
+	// turn.
 	AttemptTimeout time.Duration
-	// Concurrency bounds the workflows this worker runs at a time, waiting ones included (1000).
+	// Concurrency bounds the attempts under way at a time (1000). A waiting workflow takes none of
+	// it, and nothing here bounds how many wait: each open payment is held in memory.
 	Concurrency int
 	// Logger gets the worker's and DBOS's logs (slog.Default()).
 	Logger *slog.Logger
@@ -122,6 +124,7 @@ type Worker struct {
 	cfg      Config
 	payments Payments
 	dbos     dbos.Context
+	turns    chan struct{} // holds one value for each attempt under way
 }
 
 // Start launches a worker: it recovers the workflows its executor id left, then takes enqueued
@@ -145,16 +148,18 @@ func Start(pool *pgxpool.Pool, p Payments, cfg Config) (*Worker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("payflow: %w", err)
 	}
-	w := &Worker{cfg: cfg, payments: p, dbos: d}
+	w := &Worker{cfg: cfg, payments: p, dbos: d,
+		turns: make(chan struct{}, cfg.Concurrency)}
 	// DBOS__APPVERSION overrides the version: workflows of the fixed one would never be recovered.
 	if got := dbos.GetApplicationVersion(d); got != appVersion {
 		return nil, errors.Join(fmt.Errorf("payflow: DBOS's application version is %q, not %q: "+
 			"unset DBOS__APPVERSION", got, appVersion), w.Close())
 	}
 	dbos.RegisterWorkflow(d, w.run, dbos.WithWorkflowName(payments.WorkflowName))
+	// No worker concurrency of DBOS's: it counts waiting workflows, so that abandoned checkouts
+	// would keep new orders from being taken within their window.
 	if _, err := dbos.RegisterQueue(d, payments.QueueName,
-		dbos.WithQueueBasePollingInterval(cfg.Poll),
-		dbos.WithWorkerConcurrency(cfg.Concurrency)); err != nil {
+		dbos.WithQueueBasePollingInterval(cfg.Poll)); err != nil {
 		return nil, errors.Join(fmt.Errorf("payflow: register queue: %w", err), w.Close())
 	}
 	if err := dbos.Launch(d); err != nil {
@@ -191,8 +196,10 @@ func (w *Worker) Notify(ctx context.Context, tenant platform.TenantID, body []by
 // row-level security.
 type found struct {
 	Status  payments.Status
-	Version int           // 0: the payment could not be read
-	Left    time.Duration // of the payment window
+	Version int // 0: the payment could not be read
+	// Left is of the payment window, as of the attempt's last read of the payment: a wait cut
+	// short for it ends late by at most that attempt's duration.
+	Left time.Duration
 }
 
 // run is the workflow. It must be deterministic: it branches on what its steps recorded only. A
@@ -230,6 +237,14 @@ func (w *Worker) run(ctx dbos.Context, in payments.WorkflowInput) (payments.Stat
 // attempt is the one step: Advance. An attempt that fails is a result like any other (the next one
 // repeats it), so that the workflow ends in error only for a payment that does not exist.
 func (w *Worker) attempt(ctx context.Context, in payments.WorkflowInput) (found, error) {
+	// A shutdown ends the wait for a turn: DBOS records nothing of a step so interrupted, and the
+	// next worker makes it.
+	select {
+	case w.turns <- struct{}{}:
+		defer func() { <-w.turns }()
+	case <-ctx.Done():
+		return found{}, ctx.Err()
+	}
 	ctx, cancel := context.WithTimeout(ctx, w.cfg.AttemptTimeout)
 	defer cancel()
 	intent, err := w.payments.Advance(ctx, in.Tenant, in.Payment)
@@ -244,6 +259,5 @@ func (w *Worker) attempt(ctx context.Context, in payments.WorkflowInput) (found,
 	if intent.Version == 0 {
 		return found{}, nil
 	}
-	return found{Status: intent.Status, Version: intent.Version,
-		Left: time.Until(intent.ExpiresAt)}, nil
+	return found{Status: intent.Status, Version: intent.Version, Left: intent.Left}, nil
 }

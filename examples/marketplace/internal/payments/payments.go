@@ -164,9 +164,13 @@ type Intent struct {
 	Reference string
 	// Provider and ProviderPayment are "" until a provider answered.
 	Provider, ProviderPayment string
-	ExpiresAt                 time.Time // the end of the payment window
-	Overdue                   bool      // the window had run out when it was read
+	// Left is what remained of the payment window when it was read, by the database's clock, which
+	// alone decides when the window ends: not positive once it has.
+	Left time.Duration
 }
+
+// Overdue reports that the window had run out when the payment was read.
+func (i Intent) Overdue() bool { return i.Left <= 0 }
 
 // Reading is the future of an Intent.
 type Reading struct {
@@ -185,8 +189,8 @@ func (r Reading) Get() (Intent, error) {
 	}
 	return Intent{ID: row.PublicID, Status: Status(row.Status), Version: int(row.Version),
 		Amount: amount, Reference: row.CheckoutReference, Provider: deref(row.Provider),
-		ProviderPayment: deref(row.ProviderPaymentID), ExpiresAt: row.ExpiresAt,
-		Overdue: row.Overdue}, nil
+		ProviderPayment: deref(row.ProviderPaymentID),
+		Left:            time.Duration(row.LeftUs) * time.Microsecond}, nil
 }
 
 func deref(s *string) string {

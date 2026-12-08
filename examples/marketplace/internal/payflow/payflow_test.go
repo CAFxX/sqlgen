@@ -3,6 +3,7 @@ package payflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -56,15 +58,7 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 	workflow := payments.WorkflowID(m.Tenant, id)
 	hour := func(c *Config) { c.RetryFirst, c.RetryMax = time.Hour, time.Hour }
 	w := m.start(t, nil, hour)
-	eventually(t, "the workflow waits", func() bool {
-		var n int
-		if err := m.super.QueryRow(`SELECT count(*) FROM dbos.operation_outputs
-				WHERE workflow_uuid = $1 AND function_name = 'DBOS.sleep'`,
-			workflow).Scan(&n); err != nil {
-			t.Fatal(err)
-		}
-		return n == 1
-	})
+	m.waits(t, workflow)
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +98,10 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 		if err := json.Unmarshal(output, &recorded); err != nil {
 			t.Fatalf("%s: %v", output, err)
 		}
+		left, _ := recorded["Left"].(float64)
+		if of := time.Duration(left); of <= orders.PaymentWindow/2 || of > orders.PaymentWindow {
+			t.Fatalf("%v left of a window of %v", of, orders.PaymentWindow)
+		}
 		got := slices.Sorted(maps.Keys(recorded))
 		if !slices.Equal(got, []string{"Left", "Status", "Version"}) {
 			t.Fatalf("an attempt recorded %v", recorded)
@@ -111,6 +109,29 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 	}
 	if err := rows.Err(); err != nil || attempts == 0 {
 		t.Fatalf("%d attempts (%v)", attempts, err)
+	}
+}
+
+// A checkout its buyer abandons waits out the payment window: it keeps no other order's payment
+// from being taken, however low Concurrency is.
+func TestAWaitingPaymentKeepsNoOtherFromBeingTaken(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	abandoned := m.order(t)
+	m.fake.Script(func(op fakepay.Op, id platform.PublicID) fakepay.Fault {
+		if op == fakepay.Authorize && id == abandoned {
+			return fakepay.Pend
+		}
+		return fakepay.OK
+	})
+	w := m.start(t, nil, func(c *Config) {
+		c.Concurrency, c.RetryFirst, c.RetryMax = 1, time.Hour, time.Hour
+	})
+	m.waits(t, payments.WorkflowID(m.Tenant, abandoned))
+	next := m.order(t)
+	got, err := ended(w, payments.WorkflowID(m.Tenant, next))
+	if err != nil || got != payments.Captured {
+		t.Fatalf("ended %q, %v", got, err)
 	}
 }
 
@@ -231,6 +252,103 @@ func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 		if _, err := Start(pool, nil, cfg); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// answering is a Payments of which only Advance is called.
+type answering struct {
+	Payments
+	advance func(context.Context) (payments.Intent, error)
+}
+
+func (a answering) Advance(ctx context.Context, _ platform.TenantID,
+	_ platform.PublicID) (payments.Intent, error) {
+	return a.advance(ctx)
+}
+
+// Concurrency bounds the attempts under way, and the wait for a turn is none of an attempt's time.
+// A shutdown ends that wait with nothing attempted.
+func TestAttemptsTakeTurns(t *testing.T) {
+	t.Parallel()
+	for _, bound := range []int{1, 3} {
+		synctest.Test(t, func(t *testing.T) {
+			const attempts = 7
+			var (
+				mu                sync.Mutex
+				under, most, made int
+			)
+			count := func(by int) {
+				mu.Lock()
+				defer mu.Unlock()
+				under += by
+				most = max(most, under)
+				made += max(by, 0)
+			}
+			w := &Worker{cfg: Config{AttemptTimeout: time.Minute},
+				turns: make(chan struct{}, bound)}
+			w.payments = answering{advance: func(ctx context.Context) (payments.Intent, error) {
+				deadline, _ := ctx.Deadline()
+				if has := time.Until(deadline); has != time.Minute {
+					t.Errorf("an attempt began with %v of its minute", has)
+				}
+				count(1)
+				defer count(-1)
+				time.Sleep(40 * time.Second) // of the bubble's clock
+				return payments.Intent{Version: 1, Left: time.Second}, nil
+			}}
+			var all sync.WaitGroup
+			for range attempts {
+				all.Go(func() {
+					at, err := w.attempt(t.Context(), payments.WorkflowInput{})
+					if err != nil || at.Left != time.Second {
+						t.Errorf("found %+v, %v", at, err)
+					}
+				})
+			}
+			all.Wait()
+			if most != bound || made != attempts {
+				t.Fatalf("%d at once of %d attempts, bound %d", most, made, bound)
+			}
+
+			for range bound {
+				w.turns <- struct{}{}
+			}
+			stopping, stop := context.WithCancel(t.Context())
+			stopped := make(chan error)
+			go func() {
+				_, err := w.attempt(stopping, payments.WorkflowInput{})
+				stopped <- err
+			}()
+			synctest.Wait()
+			stop()
+			if err := <-stopped; !errors.Is(err, context.Canceled) || made != attempts {
+				t.Fatalf("stopped with %v, %d attempts", err, made)
+			}
+		})
+	}
+}
+
+// An attempt waiting for its turn when its worker stops is not lost with it.
+func TestAWorkerStoppedBeforeAnAttemptsTurnLeavesItToTheNext(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	one := func(c *Config) { c.Concurrency = 1 }
+	w := m.start(t, nil, one)
+	w.turns <- struct{}{} // an attempt that does not end
+	id := m.order(t)
+	workflow := payments.WorkflowID(m.Tenant, id)
+	eventually(t, "the workflow is taken", func() bool {
+		return m.workflowStatus(t, workflow) == "PENDING"
+	})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if status := m.workflowStatus(t, workflow); status != "PENDING" {
+		t.Fatalf("left %s", status)
+	}
+	got, err := ended(m.start(t, nil, one), workflow)
+	if err != nil || got != payments.Captured {
+		t.Fatalf("ended %q, %v", got, err)
 	}
 }
 

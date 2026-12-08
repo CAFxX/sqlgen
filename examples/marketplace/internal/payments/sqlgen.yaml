@@ -62,8 +62,9 @@ statements:
     sql: |
       SELECT i.public_id:platform.PublicID, i.status:string, i.version:int32,
              i.amount_minor:int64, i.currency:string, i.checkout_reference:string,
-             i.provider:*string, i.provider_payment_id:*string, i.expires_at:time.Time,
-             i.expires_at <= statement_timestamp() AS overdue:bool
+             i.provider:*string, i.provider_payment_id:*string,
+             (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8
+               AS left_us:int64
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
 

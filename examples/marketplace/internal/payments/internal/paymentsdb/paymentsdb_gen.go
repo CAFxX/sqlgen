@@ -165,8 +165,7 @@ type Row struct {
 	CheckoutReference string
 	Provider          *string
 	ProviderPaymentID *string
-	ExpiresAt         time.Time
-	Overdue           bool
+	LeftUs            int64
 }
 
 // Event is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -457,9 +456,8 @@ const (
 	IntentOfColCheckoutReference IntentOfCols = 1 << 5
 	IntentOfColProvider          IntentOfCols = 1 << 6
 	IntentOfColProviderPaymentID IntentOfCols = 1 << 7
-	IntentOfColExpiresAt         IntentOfCols = 1 << 8
-	IntentOfColOverdue           IntentOfCols = 1 << 9
-	IntentOfColsAll              IntentOfCols = (1 << 10) - 1
+	IntentOfColLeftUs            IntentOfCols = 1 << 8
+	IntentOfColsAll              IntentOfCols = (1 << 9) - 1
 )
 
 type paramsIntentOf struct {
@@ -472,7 +470,7 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "IntentOf",
 	Package:   "paymentsdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, i.expires_at, i.expires_at <= statement_timestamp() AS overdue\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
+	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -481,8 +479,8 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "i.expires_at", "i.expires_at <= statement_timestamp() AS overdue"},
-	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "expires_at", "overdue"},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
 })
 
 func expandIntentOfParams(dst *[]any, dialect genrt.Dialect, p paramsIntentOf) error {
@@ -534,7 +532,7 @@ func IntentOfQuery(tenantID int64, payment platform.PublicID, selectCols ...Inte
 func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
 	_ = colMask
 	var item Row
-	var scanBuf [10]any
+	var scanBuf [9]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -573,11 +571,7 @@ func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask 
 		scanCount++
 	}
 	if (effMask & (1 << 8)) != 0 {
-		scanBuf[scanCount] = &item.ExpiresAt
-		scanCount++
-	}
-	if (effMask & (1 << 9)) != 0 {
-		scanBuf[scanCount] = &item.Overdue
+		scanBuf[scanCount] = &item.LeftUs
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
