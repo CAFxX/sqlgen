@@ -104,12 +104,16 @@ func codeVerdict(e error) (v verdict, coded bool) {
 	if _, pkg := driverStruct(e); pkg == "modernc.org/sqlite" {
 		return sqliteVerdict(cd.Code()), true
 	}
-	// Another driver's: a MySQL error number, or SQLITE_BUSY / SQLITE_LOCKED (extended ones included).
-	v = mysqlVerdicts[cd.Code()] | bareCode
-	if cd.Code() < 1000 && sqliteVerdict(cd.Code())&transient != 0 {
-		v |= transient | notCommitted
+	return bareVerdict(cd.Code()) | bareCode, true
+}
+
+// bareVerdict is the verdict of the Code of a driver the runtime does not know: a MySQL error number, or
+// SQLITE_BUSY / SQLITE_LOCKED (extended ones included), which are below the 1000 where MySQL's numbers begin.
+func bareVerdict(code int) verdict {
+	if code < 1000 && sqliteVerdict(code)&transient != 0 {
+		return transient | notCommitted
 	}
-	return v, true
+	return mysqlVerdicts[code]
 }
 
 // driverStruct returns the struct behind e and the package that declares it; the zero Value if there is none.
@@ -268,7 +272,7 @@ func IsRetryableTxError(err error, duringCommit bool) bool {
 		return true
 	}
 	var cd interface{ Code() int }
-	if errors.As(err, &cd) && (mysqlVerdicts[cd.Code()]|sqliteVerdict(cd.Code()))&transient != 0 {
+	if errors.As(err, &cd) && bareVerdict(cd.Code())&transient != 0 {
 		return true
 	}
 	if walkErrors(err, func(e error) bool { return mysqlVerdicts[typedMySQLNumber(e)]&transient != 0 }) {

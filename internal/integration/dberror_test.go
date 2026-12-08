@@ -293,7 +293,7 @@ func TestDriverErrorVerdicts(t *testing.T) {
 		{"Code busy", codeError(5), "retry retry@commit stmt commit refused LLKK"},
 		{"Code busy recovery", codeError(261), "retry retry@commit stmt commit refused LLKK"},
 		{"Code deadlock", codeError(1213), "retry retry@commit stmt commit refused LLWK"},
-		{"Code storage engine", codeError(1030), "retry retry@commit stmt LLKK"},
+		{"Code storage engine", codeError(1030), "KKKK"},
 		{"Code other", codeError(7), "KKKK"},
 		{"Number deadlock", numberError(1213), "retry retry@commit app stmt commit refused LLWK"},
 		{"Number duplicate", numberError(1062), "refused KKKK"},
