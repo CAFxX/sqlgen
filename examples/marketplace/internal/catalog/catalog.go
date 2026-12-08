@@ -59,7 +59,6 @@ type (
 	CategoryNode        = catalogdb.CategoryNode
 	CategoryCrumb       = catalogdb.CategoryCrumb
 	AttributeDefinition = catalogdb.AttributeDefinition
-	AttributeOption     = catalogdb.AttributeOption
 	ProductAttribute    = catalogdb.ProductAttribute
 	ProductRef          = catalogdb.ProductRef
 	ProductDetail       = catalogdb.ProductDetail
@@ -239,12 +238,6 @@ func (o Ops) UpsertAttributeOptions(options []AttributeOptionInput) *runtime.Exe
 func (o Ops) ApplicableAttributes(category int64) *runtime.SliceFuture[AttributeDefinition] {
 	return o.pl.ApplicableAttributes(o.tenant, catalogdb.CategoryLineageQuery(int64(o.tenant),
 		category))
-}
-
-// ApplicableOptions lists the enum options of those attributes.
-func (o Ops) ApplicableOptions(category int64) *runtime.SliceFuture[AttributeOption] {
-	return o.pl.ApplicableAttributeOptions(o.tenant, catalogdb.CategoryLineageQuery(
-		int64(o.tenant), category))
 }
 
 // SetAttributes writes typed attribute values by natural key and returns the product of each value

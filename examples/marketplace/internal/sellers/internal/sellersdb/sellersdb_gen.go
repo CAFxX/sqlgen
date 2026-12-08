@@ -26,7 +26,7 @@ type Queries struct {
 	cache       *rt.StmtCache
 	txCache     *rt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[9]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[7]atomic.Pointer[rt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -36,7 +36,7 @@ func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
 		db:          db,
 		cache:       rt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([9]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([7]atomic.Pointer[rt.ManagedStmt]),
 	}
 }
 
@@ -192,22 +192,6 @@ type Seller struct {
 	DisplayName     string
 	Country         *string
 	City            *string
-}
-
-// SellerSummary is a row of the statements that return it. A field the call did not fill holds its zero value:
-// a column left out of the call's SelectCols mask.
-type SellerSummary struct {
-	ID          int64
-	Slug        string
-	Status      string
-	DisplayName string
-}
-
-// StateCount is a row of the statements that return it. A field the call did not fill holds its zero value:
-// a column left out of the call's SelectCols mask.
-type StateCount struct {
-	State    string
-	Listings int64
 }
 
 // ListingRef is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -962,450 +946,6 @@ func (pl *Pipeline) GetSeller(parties runtime.Query, tenantID int64, id int64, s
 	return (*runtime.RowFuture[Seller])(fut)
 }
 
-// ListSellersCols selects output columns of ListSellers: OR the ListSellersCol<X> constants together. The zero value
-// selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
-type ListSellersCols uint64
-
-const (
-	ListSellersColID          ListSellersCols = 1 << 0
-	ListSellersColSlug        ListSellersCols = 1 << 1
-	ListSellersColStatus      ListSellersCols = 1 << 2
-	ListSellersColDisplayName ListSellersCols = 1 << 3
-	ListSellersColsAll        ListSellersCols = (1 << 4) - 1
-)
-
-// ListSellersOrderCol is a sort column of ListSellers: ListSellersOrderBy<Col>.Asc() or .Desc() gives it a direction.
-type ListSellersOrderCol uint8
-
-// ListSellersOrderTerm is a sort column with a direction, accepted by ListSellersOrderOf.
-type ListSellersOrderTerm uint8
-
-func (c ListSellersOrderCol) Asc() ListSellersOrderTerm {
-	return ListSellersOrderTerm(rt.Asc(uint8(c)))
-}
-func (c ListSellersOrderCol) Desc() ListSellersOrderTerm {
-	return ListSellersOrderTerm(rt.Desc(uint8(c)))
-}
-
-const (
-	ListSellersOrderBySlug ListSellersOrderCol = 0
-	ListSellersOrderByID   ListSellersOrderCol = 1
-)
-
-// ListSellersOrder is the sort of ListSellers, built by ListSellersOrderOf. The zero ListSellersOrder is the order the statement lists:
-// every sort column, in that order, ascending. A cursor (ListSellersSeek) is only valid with the order it was built under.
-type ListSellersOrder struct{ o rt.Order }
-
-// ListSellersOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
-// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
-func ListSellersOrderOf(terms ...ListSellersOrderTerm) ListSellersOrder {
-	return ListSellersOrder{rt.PackOrder(2, terms...)}
-}
-
-// ListSellersSeek is the keyset cursor of ListSellers: the position after one row in the sort order it was built with
-// (ListSellersSeekAfter, ListSellersSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type ListSellersSeek struct{ s rt.Seek }
-
-// ListSellersSeekKey holds the values of the sort columns (slug, id) of the row a page follows, for
-// example the values of a decoded page token. Pass it to ListSellersSeekAt.
-type ListSellersSeekKey struct {
-	Slug string
-	ID   int64
-}
-
-// ListSellersSeekAt returns the cursor positioned after the row with the sort column values key, in order.
-func ListSellersSeekAt(order ListSellersOrder, key ListSellersSeekKey) ListSellersSeek {
-	return ListSellersSeek{rt.NewSeek(order.o, []any{key.Slug, key.ID})}
-}
-
-// ListSellersSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
-// when the rows are sorted by order. Use it with that same order as the statement's sort.
-func ListSellersSeekAfter(row SellerSummary, order ListSellersOrder) ListSellersSeek {
-	return ListSellersSeek{rt.NewSeek(order.o, []any{row.Slug, row.ID})}
-}
-
-type ListSellersParams struct {
-	Parties    runtime.Query
-	TenantID   int64
-	After      ListSellersSeek
-	Sort       ListSellersOrder
-	Limit      int64
-	SelectCols ListSellersCols
-}
-
-var descListSellers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:       "ListSellers",
-	Package:    "sellersdb",
-	StmtVerb:   rt.VerbSelect,
-	TopOrderBy: true,
-	SortKeys:   []string{"(s.slug)", "(s.id)"},
-	Segments:   []string{"SELECT ", "\n", "FROM sellers.sellers s\nJOIN (", ") AS pd ON pd.party_id = s.party_id\nWHERE s.tenant_id = ", " AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSeek},
-		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
-		{Kind: rt.SlotScalar},
-	},
-	SelectColExprs: []string{"s.id", "s.slug", "s.status", "pd.display_name"},
-	OrderCols:      []string{"slug", "id"},
-	OrderSQL:       []string{"s.slug", "s.id"},
-	SeekExprs:      []string{"s.slug", "s.id"},
-	NumSubs:        1,
-})
-
-func expandListSellersParams(dst *[]any, dialect rt.Dialect, p ListSellersParams) error {
-	_ = dialect
-	_ = p
-	if err := rt.CheckCols("sellersdb.ListSellers", uint64(p.SelectCols), uint64(ListSellersColsAll)); err != nil {
-		return err
-	}
-	if err := rt.AppendQueryArgs(&p.Parties, dst, sqlEngine, "sellersdb.ListSellers", "Parties"); err != nil {
-		return err
-	}
-	*dst = append(*dst, p.TenantID)
-	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "sellersdb.ListSellers", "After", "Sort", descListSellers.OrderCols, p.Sort.o, p.After.s); err != nil {
-			return err
-		}
-	}
-	if err := rt.CheckOrder("sellersdb.ListSellers", "Sort", descListSellers.OrderCols, p.Sort.o); err != nil {
-		return err
-	}
-	*dst = append(*dst, p.Limit)
-	return nil
-}
-
-func expandListSellersArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandListSellersParams(dst, dialect, params.(ListSellersParams))
-}
-
-func computeListSellersKey(p ListSellersParams) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	colMask = uint64(p.SelectCols & ListSellersColsAll)
-	if colMask != 0 {
-		colMask |= 0x3
-	}
-	if colMask == uint64(ListSellersColsAll) {
-		colMask = 0
-	}
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	hasSeek = p.After.s.IsActive()
-	orderSpec = p.Sort.o
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 9
-	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Parties)
-	vk := rt.MakeVariantKey(descListSellers.StmtID, colMask, flagMask, orderKey, d0)
-	return vk, colMask, flagMask, approxArgs
-}
-
-// ListSellersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ListSellersQuery(p ListSellersParams) runtime.Query {
-	_, colMask, flagMask, _ := computeListSellersKey(p)
-	var subsBuf [1]runtime.Query
-	subsBuf[0] = p.Parties
-	in := rt.RenderInput{
-		ColMask:   colMask,
-		FlagMask:  flagMask,
-		OrderSpec: p.Sort.o,
-		HasSeek:   p.After.s.IsActive(),
-		Subs:      subsBuf[:],
-	}
-	return rt.NewQuery(descListSellers, in, p, expandListSellersArgs)
-}
-
-func scanListSellersRow(scanner interface{ Scan(...any) error }, dst *SellerSummary, colMask uint64) error {
-	_ = colMask
-	var item SellerSummary
-	var scanBuf [4]any
-	scanCount := 0
-	effMask := colMask
-	if effMask == 0 {
-		effMask = uint64(ListSellersColsAll)
-	}
-	if (effMask & (1 << 0)) != 0 {
-		scanBuf[scanCount] = &item.ID
-		scanCount++
-	}
-	if (effMask & (1 << 1)) != 0 {
-		scanBuf[scanCount] = &item.Slug
-		scanCount++
-	}
-	if (effMask & (1 << 2)) != 0 {
-		scanBuf[scanCount] = &item.Status
-		scanCount++
-	}
-	if (effMask & (1 << 3)) != 0 {
-		scanBuf[scanCount] = &item.DisplayName
-		scanCount++
-	}
-	scanSlice := scanBuf[:scanCount]
-	if err := scanner.Scan(scanSlice...); err != nil {
-		return err
-	}
-	*dst = item
-	return nil
-}
-
-func (q *Queries) ListSellers(ctx context.Context, p ListSellersParams) ([]SellerSummary, error) {
-	return runtime.AppendTo(nil, q.ListSellersSeq(ctx, p))
-}
-
-func (q *Queries) ListSellersSeq(ctx context.Context, p ListSellersParams) iter.Seq2[SellerSummary, error] {
-	return func(yield func(SellerSummary, error) bool) {
-		var zero SellerSummary
-		vk, colMask, flagMask, approxArgs := computeListSellersKey(p)
-		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
-		if err := expandListSellersParams(argBuf, sqlDialect, p); err != nil {
-			yield(zero, err)
-			return
-		}
-		var subsBuf [1]runtime.Query
-		subsBuf[0] = p.Parties
-		in := rt.RenderInput{
-			ColMask:   colMask,
-			FlagMask:  flagMask,
-			OrderSpec: p.Sort.o,
-			HasSeek:   p.After.s.IsActive(),
-			Subs:      subsBuf[:],
-		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListSellers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListSellers, &in, (*argBuf)...)
-		if err != nil {
-			yield(zero, err)
-			return
-		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		var item SellerSummary
-		for sqlRows.Next() {
-			if err := scanListSellersRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-				yield(zero, err)
-				return
-			}
-			if !yield(item, nil) {
-				return
-			}
-		}
-		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		if err != nil {
-			yield(zero, err)
-		}
-	}
-}
-
-func (pl *Pipeline) ListSellers(p ListSellersParams) *runtime.SliceFuture[SellerSummary] {
-	vk, colMask, flagMask, approxArgs := computeListSellersKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandListSellersParams(argBuf, sqlDialect, p)
-	var subsBuf [1]runtime.Query
-	subsBuf[0] = p.Parties
-	in := rt.RenderInput{
-		ColMask:   colMask,
-		FlagMask:  flagMask,
-		OrderSpec: p.Sort.o,
-		HasSeek:   p.After.s.IsActive(),
-		Subs:      subsBuf[:],
-	}
-	fut := rt.QueueSlice(pl.p, descListSellers.StmtID, descListSellers, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *SellerSummary) error { return scanListSellersRow(rs, dst, colMask) },
-	)
-	return (*runtime.SliceFuture[SellerSummary])(fut)
-}
-
-// SellerListingCountsCols selects output columns of SellerListingCounts: OR the SellerListingCountsCol<X> constants together. The zero value
-// selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
-type SellerListingCountsCols uint64
-
-const (
-	SellerListingCountsColState    SellerListingCountsCols = 1 << 0
-	SellerListingCountsColListings SellerListingCountsCols = 1 << 1
-	SellerListingCountsColsAll     SellerListingCountsCols = (1 << 2) - 1
-)
-
-type paramsSellerListingCounts struct {
-	TenantID   int64
-	SellerID   int64
-	SelectCols SellerListingCountsCols
-}
-
-var descSellerListingCounts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:        "SellerListingCounts",
-	Package:     "sellersdb",
-	StmtVerb:    rt.VerbSelect,
-	TopOrderBy:  true,
-	SortKeys:    []string{"state"},
-	SortKeyMods: []string{""},
-	StaticSQL:   "SELECT state, COUNT(*) AS listings\nFROM sellers.listings\nWHERE tenant_id = $1 AND seller_id = $2\nGROUP BY state\nORDER BY state",
-	Segments:    []string{"SELECT ", "\n", "FROM sellers.listings\nWHERE tenant_id = ", " AND seller_id = ", "\nGROUP BY state\n", "ORDER BY state"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
-	},
-	SelectColExprs: []string{"state", "COUNT(*) AS listings"},
-})
-
-func expandSellerListingCountsParams(dst *[]any, dialect rt.Dialect, p paramsSellerListingCounts) error {
-	_ = dialect
-	_ = p
-	if err := rt.CheckCols("sellersdb.SellerListingCounts", uint64(p.SelectCols), uint64(SellerListingCountsColsAll)); err != nil {
-		return err
-	}
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.SellerID)
-	return nil
-}
-
-func expandSellerListingCountsArgs(dst *[]any, dialect rt.Dialect, params any) error {
-	return expandSellerListingCountsParams(dst, dialect, params.(paramsSellerListingCounts))
-}
-
-func computeSellerListingCountsKey(p paramsSellerListingCounts) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	colMask = uint64(p.SelectCols & SellerListingCountsColsAll)
-	if colMask == uint64(SellerListingCountsColsAll) {
-		colMask = 0
-	}
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
-	vk := rt.MakeVariantKey(descSellerListingCounts.StmtID, colMask, flagMask, orderKey)
-	return vk, colMask, flagMask, approxArgs
-}
-
-// SellerListingCountsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func SellerListingCountsQuery(tenantID int64, sellerID int64, selectCols ...SellerListingCountsCols) runtime.Query {
-	p := paramsSellerListingCounts{
-		TenantID:   tenantID,
-		SellerID:   sellerID,
-		SelectCols: rt.OrCols(selectCols),
-	}
-	_, colMask, flagMask, _ := computeSellerListingCountsKey(p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return rt.NewQuery(descSellerListingCounts, in, p, expandSellerListingCountsArgs)
-}
-
-func scanSellerListingCountsRow(scanner interface{ Scan(...any) error }, dst *StateCount, colMask uint64) error {
-	_ = colMask
-	var item StateCount
-	var scanBuf [2]any
-	scanCount := 0
-	effMask := colMask
-	if effMask == 0 {
-		effMask = uint64(SellerListingCountsColsAll)
-	}
-	if (effMask & (1 << 0)) != 0 {
-		scanBuf[scanCount] = &item.State
-		scanCount++
-	}
-	if (effMask & (1 << 1)) != 0 {
-		scanBuf[scanCount] = &item.Listings
-		scanCount++
-	}
-	scanSlice := scanBuf[:scanCount]
-	if err := scanner.Scan(scanSlice...); err != nil {
-		return err
-	}
-	*dst = item
-	return nil
-}
-
-func (q *Queries) SellerListingCounts(ctx context.Context, tenantID int64, sellerID int64, selectCols ...SellerListingCountsCols) ([]StateCount, error) {
-	return runtime.AppendTo(nil, q.SellerListingCountsSeq(ctx, tenantID, sellerID, selectCols...))
-}
-
-func (q *Queries) SellerListingCountsSeq(ctx context.Context, tenantID int64, sellerID int64, selectCols ...SellerListingCountsCols) iter.Seq2[StateCount, error] {
-	return func(yield func(StateCount, error) bool) {
-		var zero StateCount
-		p := paramsSellerListingCounts{
-			TenantID:   tenantID,
-			SellerID:   sellerID,
-			SelectCols: rt.OrCols(selectCols),
-		}
-		vk, colMask, flagMask, approxArgs := computeSellerListingCountsKey(p)
-		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
-		if err := expandSellerListingCountsParams(argBuf, sqlDialect, p); err != nil {
-			yield(zero, err)
-			return
-		}
-		in := rt.RenderInput{
-			ColMask:  colMask,
-			FlagMask: flagMask,
-		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSellerListingCounts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descSellerListingCounts, &in, (*argBuf)...)
-		if err != nil {
-			yield(zero, err)
-			return
-		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		var item StateCount
-		for sqlRows.Next() {
-			if err := scanSellerListingCountsRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-				yield(zero, err)
-				return
-			}
-			if !yield(item, nil) {
-				return
-			}
-		}
-		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
-		if err != nil {
-			yield(zero, err)
-		}
-	}
-}
-
-func (pl *Pipeline) SellerListingCounts(tenantID int64, sellerID int64, selectCols ...SellerListingCountsCols) *runtime.SliceFuture[StateCount] {
-	p := paramsSellerListingCounts{
-		TenantID:   tenantID,
-		SellerID:   sellerID,
-		SelectCols: rt.OrCols(selectCols),
-	}
-	vk, colMask, flagMask, approxArgs := computeSellerListingCountsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandSellerListingCountsParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[5]
-	}
-	fut := rt.QueueSlice(pl.p, descSellerListingCounts.StmtID, descSellerListingCounts, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *StateCount) error { return scanSellerListingCountsRow(rs, dst, colMask) },
-	)
-	return (*runtime.SliceFuture[StateCount])(fut)
-}
-
 // ImportListingsCols selects output columns of ImportListings: OR the ImportListingsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // runtime.ErrInvalidArgument.
@@ -1756,7 +1296,7 @@ func (q *Queries) GetListing(ctx context.Context, tenantID int64, id int64, sele
 		FlagMask: flagMask,
 	}
 	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetListing.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descGetListing, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetListing.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descGetListing, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1784,7 +1324,7 @@ func (pl *Pipeline) GetListing(tenantID int64, id int64, selectCols ...GetListin
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[6]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := rt.QueueRow(pl.p, descGetListing.StmtID, descGetListing, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs rt.RowScanner, dst *Listing) error { return scanGetListingRow(rs, dst, colMask) },
@@ -1848,7 +1388,7 @@ func (q *Queries) ChangeListingPrice(ctx context.Context, priceMinor int64, tena
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descChangeListingPrice.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descChangeListingPrice, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descChangeListingPrice.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descChangeListingPrice, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) ChangeListingPrice(priceMinor int64, tenantID int64, id int64) *runtime.ExecFuture {
@@ -1866,7 +1406,7 @@ func (pl *Pipeline) ChangeListingPrice(priceMinor int64, tenantID int64, id int6
 	}
 	var slot *atomic.Pointer[rt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[7]
+		slot = &pl.q.fastSlots[6]
 	}
 	fut := pl.p.QueueExec(descChangeListingPrice.StmtID, descChangeListingPrice, in, vk, slot, argBuf, expandErr)
 	return (*runtime.ExecFuture)(fut)
@@ -2405,81 +1945,6 @@ func (pl *Pipeline) PublishBlockers(tenantID int64, id int64, variants runtime.Q
 		func(rs rt.RowScanner, dst *PublishBlocker) error { return scanPublishBlockersRow(rs, dst, colMask) },
 	)
 	return (*runtime.SliceFuture[PublishBlocker])(fut)
-}
-
-type paramsEndListing struct {
-	TenantID int64
-	ID       int64
-}
-
-var descEndListing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
-	Name:      "EndListing",
-	Package:   "sellersdb",
-	StmtVerb:  rt.VerbUpdate,
-	StaticSQL: "UPDATE sellers.listings SET state = 'ended', updated_at = now()\nWHERE tenant_id = $1 AND id = $2 AND state <> 'ended'",
-	Segments:  []string{"UPDATE sellers.listings SET state = 'ended', updated_at = now()\nWHERE ", "tenant_id = ", " AND id = ", " AND state <> 'ended'", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotBranchGuardOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotBranchGuardClose},
-	},
-})
-
-func expandEndListingParams(dst *[]any, dialect rt.Dialect, p paramsEndListing) error {
-	_ = dialect
-	_ = p
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.ID)
-	return nil
-}
-
-func computeEndListingKey(p paramsEndListing) (rt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	var flagMask uint64
-	var orderSpec rt.Order
-	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
-	vk := rt.MakeVariantKey(descEndListing.StmtID, colMask, flagMask, orderKey)
-	return vk, colMask, flagMask, approxArgs
-}
-
-func (q *Queries) EndListing(ctx context.Context, tenantID int64, id int64) (sql.Result, error) {
-	p := paramsEndListing{
-		TenantID: tenantID,
-		ID:       id,
-	}
-	vk, colMask, flagMask, approxArgs := computeEndListingKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
-	_ = expandEndListingParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descEndListing.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descEndListing, &in, (*argBuf)...)
-}
-
-func (pl *Pipeline) EndListing(tenantID int64, id int64) *runtime.ExecFuture {
-	p := paramsEndListing{
-		TenantID: tenantID,
-		ID:       id,
-	}
-	vk, colMask, flagMask, approxArgs := computeEndListingKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	expandErr := expandEndListingParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[8]
-	}
-	fut := pl.p.QueueExec(descEndListing.StmtID, descEndListing, in, vk, slot, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
 }
 
 // ProductOffersCols selects output columns of ProductOffers: OR the ProductOffersCol<X> constants together. The zero value

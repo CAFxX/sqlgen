@@ -108,6 +108,19 @@ func ids(rows []item) []int64 {
 	return out
 }
 
+// resetItems puts sg_items back to the rows every case starts from.
+func resetItems(t *testing.T, db *sql.DB) {
+	t.Helper()
+	mustExec(t, db, "DELETE FROM sg_items")
+	mustExec(t, db, "INSERT INTO sg_items VALUES (1,1,'a',10,'new'),(2,1,'b',60,'new'),(3,1,'c',20,'new')")
+}
+
+// duplicateKey reports whether err is an engine's refusal of a duplicate key.
+func duplicateKey(err error) bool {
+	var st interface{ SQLState() string }
+	return errors.As(err, &st) && st.SQLState() == "23505" || myErrNum(err) == 1062
+}
+
 func ctxT(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -496,6 +509,30 @@ func TestRealEnginePreparedStatementPromotion(t *testing.T) {
 		}
 		if err := a.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
+		}
+
+		// On a pool with a limit a transaction never waits for a prepare. The other connection of the two is held
+		// here, so a prepare can only get the transaction's once that ends: one made inside it would never return.
+		// Its statements are prepared in the background instead, and later transactions are served prepared.
+		db.SetMaxOpenConns(2)
+		held, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
+		b := newAPI(e, db)
+		defer b.Close()
+		deadlock, cancel := context.WithTimeout(ctx, 30*time.Second) // only reached on a deadlock
+		defer cancel()
+		// A prepare takes the connection before the next transaction can, so a few turns suffice; the bound
+		// leaves room for a slow machine and ends the test at once if no prepare ever succeeds.
+		for turns := 0; b.CacheStats().PreparedHits == 0; turns++ {
+			if turns == 200 {
+				t.Fatalf("no statement of a transaction was served prepared: %+v", b.CacheStats())
+			}
+			if _, _, err := b.ReadInTx(deadlock, searchArgs{}, []int64{1}); err != nil {
+				t.Fatalf("transaction %d with no free connection: %v (%+v)", turns, err, b.CacheStats())
+			}
 		}
 	})
 }

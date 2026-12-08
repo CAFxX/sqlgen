@@ -73,11 +73,11 @@ func myUserTxFlows() []myUserTxFlow {
 			p.AddScoreOne(1, 1)
 			p.InsertItem(2, 1, "dup", 0, "x")
 			p.AddScoreOne(1000, 3) // never runs
-		}, myIsDup, myUserTxState(11, 20, 30, 40)},
+		}, duplicateKey, myUserTxState(11, 20, 30, 40)},
 		{"duplicate key in an asserted operation", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1)
 			p.InsertItem(2, 1, "dup", 0, "x").AssertRows(1)
-		}, myIsDup, myUserTxState(11, 20, 30, 40)},
+		}, duplicateKey, myUserTxState(11, 20, 30, 40)},
 		{"the caller's own error 1146 is returned unchanged, never mistaken for a guard", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1)
 			myQueue(p, myMissingDesc).AssertRows(1)
@@ -534,7 +534,7 @@ func TestRealEngineMySQLWirePacketLimitFallsBackToSequential(t *testing.T) {
 			myBigPipeline(p, n) // all ids exist now: the first insert is a duplicate key
 			return nil
 		})
-		if !myIsDup(err) {
+		if !duplicateKey(err) {
 			t.Fatalf("oversized duplicate: %v", err)
 		}
 		// standalone Flush and a Flush in a user-managed transaction fall back too

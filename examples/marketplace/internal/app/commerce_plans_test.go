@@ -49,8 +49,11 @@ func TestCommerceWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 		})
 }
 
+// readCase queues the reads of one use of a module.
+type readCase func(p *runtime.Pipeline) error
+
 // commerceReads are the reads of pricing and inventory.
-func commerceReads(tb testing.TB, d *testpg.DB, tn seed.Tenant) map[string]testpg.ReadCase {
+func commerceReads(tb testing.TB, d *testpg.DB, tn seed.Tenant) map[string]readCase {
 	tb.Helper()
 	code, err := pricing.ParseCouponCode(tn.Coupons[0])
 	if err != nil {
@@ -65,19 +68,19 @@ func commerceReads(tb testing.TB, d *testpg.DB, tn seed.Tenant) map[string]testp
 	history := tn.Listings[0]
 	stocked, item := stockedVariants(tb, d.Open(tb, platform.RoleOperator, false), tn.ID)
 	now := time.Now()
-	quote := func(at time.Time, listings []int64) testpg.ReadCase {
+	quote := func(at time.Time, listings []int64) readCase {
 		return func(p *runtime.Pipeline) error {
 			_, err := pricing.In(p, tn.ID).Quote(pricing.At(at), listings)
 			return err
 		}
 	}
-	stock := func(variants []int64) testpg.ReadCase {
+	stock := func(variants []int64) readCase {
 		return func(p *runtime.Pipeline) error {
 			_, err := inventory.In(p, tn.ID).StockOf(variants)
 			return err
 		}
 	}
-	return map[string]testpg.ReadCase{
+	return map[string]readCase{
 		"a quote of many listings now":   quote(now, some),
 		"a quote of one listing":         quote(now, some[:1]),
 		"a quote in the past":            quote(now.Add(-30*24*time.Hour), some),

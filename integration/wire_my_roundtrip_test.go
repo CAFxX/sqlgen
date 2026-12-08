@@ -469,8 +469,6 @@ func myIsAssertion(err error) bool {
 	return errors.As(err, &ae) && errors.Is(err, runtime.ErrAssertionFailed)
 }
 
-func myIsDup(err error) bool { return myErrNum(err) == 1062 }
-
 var myErrAbortStop = errors.New("turn-count abort")
 
 func myTurnCases() []myTurnCase {
@@ -529,15 +527,15 @@ func myTurnCases() []myTurnCase {
 		{"standalone Flush", false, 1, 4, flush(ok), nil, 0},
 		{"PipelineTx, failed assertion", false, 1, 0, ptx(failAssert), myIsAssertion, 0},
 		{"PipelineTx, Abort in a taken branch", false, 1, 0, ptx(abort), isStop, 0},
-		{"PipelineTx, duplicate key mid-batch", false, 2, 0, ptx(dupKey), myIsDup, 0},
+		{"PipelineTx, duplicate key mid-batch", false, 2, 0, ptx(dupKey), duplicateKey, 0},
 		{"standalone Flush, failed assertion", false, 1, 0, flush(failAssert), myIsAssertion, 0},
-		{"standalone Flush, duplicate key mid-batch", false, 2, 0, flush(dupKey), myIsDup, 0},
+		{"standalone Flush, duplicate key mid-batch", false, 2, 0, flush(dupKey), duplicateKey, 0},
 		// a transaction the caller began: the sequential path on both pools (a statement each: the read, then
 		// the update of the taken branch)
 		{"user-managed tx Flush", true, 0, 2, flush(ok), nil, 0},
 		{"user-managed tx Flush, failed assertion", true, 0, 2, flush(failAssert), myIsAssertion, 0},
 		{"user-managed tx Flush, Abort in a taken branch", true, 0, 2, flush(abort), isStop, 0},
-		{"user-managed tx Flush, duplicate key mid-batch", true, 0, 2, flush(dupKey), myIsDup, 0},
+		{"user-managed tx Flush, duplicate key mid-batch", true, 0, 2, flush(dupKey), duplicateKey, 0},
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
@@ -275,18 +274,27 @@ func closeCycle(t *testing.T, op *sql.DB, tenant platform.TenantID, a, b int64) 
 }
 
 // The category tree is acyclic by the module's writes, not by a constraint: a cycle written around
-// the module (the control plane, the owner) must not make the reads that walk the tree run until
-// the deadline. Each read of a tree or of a lineage ends, whichever way it walks, and still answers
-// what it can: the categories a and b are each other's parent, the active product p is in b, the
-// active product q in the unrelated category c (a read of the subtree of a that looks for q's
-// category in it never finds it, and so has to walk all of it).
+// the module (the control plane, the owner) must not make the reads that walk the tree run on. A
+// walk that does is refused by the bound of the work (testpg.PlatformBoundingWork). Each read of a
+// tree or of a lineage ends, whichever way it walks, and still answers what it can: the categories
+// a and b are each other's parent, the active product p is in b, the active product q in the
+// unrelated category c (a read of the subtree of a that looks for q's category in it never finds
+// it, and so has to walk all of it).
 func TestReadsOfACycleEnd(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	app := d.Platform(t, platform.RoleApp)
+	app := d.PlatformBoundingWork(t)
 	op := d.Open(t, platform.RoleOperator, false)
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
+	// the bound is in force: a walk that never ends is refused
+	const endless = `WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x FROM r)
+		SELECT count(*) FROM r`
+	var rows int
+	err := app.SQL().QueryRowContext(ctx, endless).Scan(&rows)
+	if platform.SQLState(err) != "53400" {
+		t.Fatalf("an endless walk: %d rows (%v), want it refused", rows, err)
+	}
 
 	var refs *runtime.SliceFuture[catalog.ProductRef]
 	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
@@ -324,21 +332,9 @@ func TestReadsOfACycleEnd(t *testing.T) {
 	a, b := ok(t, fa.Get), ok(t, fb.Get)
 	closeCycle(t, op, tenant, a.ID, b.ID)
 
-	// readWithin runs one read pipeline under a deadline that no read of two categories needs.
-	readWithin := func(t *testing.T, fn func(c catalog.Ops)) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		if err := app.Read(ctx, tenant, func(p *runtime.Pipeline) error {
-			fn(catalog.In(p, tenant))
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	t.Run("Tree", func(t *testing.T) {
 		var tree *runtime.SliceFuture[catalog.CategoryNode]
-		readWithin(t, func(c catalog.Ops) { tree = c.Tree(a.ID) })
+		read(t, app, tenant, func(c catalog.Ops) { tree = c.Tree(a.ID) })
 		got := ok(t, tree.Get)
 		if len(got) != 2 || got[0].Slug != "a" || got[0].Depth != 0 || got[1].Slug != "b" ||
 			got[1].Depth != 1 {
@@ -347,7 +343,7 @@ func TestReadsOfACycleEnd(t *testing.T) {
 	})
 	t.Run("Breadcrumb", func(t *testing.T) {
 		var crumbs *runtime.SliceFuture[catalog.CategoryCrumb]
-		readWithin(t, func(c catalog.Ops) { crumbs = c.Breadcrumb(runtime.Val(b.ID)) })
+		read(t, app, tenant, func(c catalog.Ops) { crumbs = c.Breadcrumb(runtime.Val(b.ID)) })
 		got := ok(t, crumbs.Get)
 		if len(got) != 2 || got[0].Slug != "a" || got[1].Slug != "b" {
 			t.Errorf("the path to b: %+v, want a then b", got)
@@ -356,7 +352,7 @@ func TestReadsOfACycleEnd(t *testing.T) {
 	t.Run("CategoryFacet and CategorySubtree", func(t *testing.T) {
 		pa := d.PublicID(t, "catalog.categories", a.ID)
 		var all, below *runtime.SliceFuture[catalog.CategoryCount]
-		readWithin(t, func(c catalog.Ops) {
+		read(t, app, tenant, func(c catalog.Ops) {
 			all = c.CategoryFacet(&pa, catalog.Matches(tenant, catalog.MatchFilter{}))
 			// the scope is the subtree of a, which is a cycle as well
 			below = c.CategoryFacet(&pa,
@@ -379,11 +375,10 @@ func TestReadsOfACycleEnd(t *testing.T) {
 func TestWritesAmidACycleEnd(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	app := d.Platform(t, platform.RoleApp)
+	app := d.PlatformBoundingWork(t)
 	op := d.Open(t, platform.RoleOperator, false)
 	tenant := d.NewTenant(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx := context.Background()
 
 	var refs *runtime.SliceFuture[catalog.ProductRef]
 	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {

@@ -266,6 +266,26 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 func (d *DB) PlatformWithParam(tb testing.TB, role, name, value string) *platform.DB {
 	tb.Helper()
 	db := d.open(tb, role, true, func(cfg *pgx.ConnConfig) { cfg.RuntimeParams[name] = value })
+	return wired(tb, db)
+}
+
+// PlatformBoundingWork is the application's Platform on sessions that may keep only a little of a
+// statement's rows on disk: a recursive walk that does not end is refused (SQLSTATE 53400) after
+// the same work on any machine under any load, where a deadline would also fail a slow correct one.
+func (d *DB) PlatformBoundingWork(tb testing.TB) *platform.DB {
+	tb.Helper()
+	return wired(tb, d.open(tb, platform.RoleApp, true, func(cfg *pgx.ConnConfig) {
+		// temp_file_limit is a superuser's to set; the session then takes the application's role
+		cfg.User = d.base.User.Username()
+		cfg.Password, _ = d.base.User.Password()
+		cfg.RuntimeParams["role"] = platform.RoleApp
+		cfg.RuntimeParams["work_mem"] = "64kB"
+		cfg.RuntimeParams["temp_file_limit"] = "1MB"
+	}))
+}
+
+// wired is the *platform.DB over db: pipelines must take the single-round-trip path.
+func wired(tb testing.TB, db *sql.DB) *platform.DB {
 	p := platform.New(db, runtime.WithWire(runtime.WireRequired))
 	tb.Cleanup(func() { p.Close() })
 	return p
@@ -275,9 +295,7 @@ func (d *DB) PlatformWithParam(tb testing.TB, role, name, value string) *platfor
 // path (runtime.WireRequired): a test that would fall back fails instead of passing slowly.
 func (d *DB) Platform(tb testing.TB, role string) *platform.DB {
 	tb.Helper()
-	p := platform.New(d.Open(tb, role, true), runtime.WithWire(runtime.WireRequired))
-	tb.Cleanup(func() { p.Close() })
-	return p
+	return wired(tb, d.Open(tb, role, true))
 }
 
 // PlatformSequential is Platform on the plain pgx driver: every pipeline runs statement by
@@ -293,9 +311,7 @@ func (d *DB) PlatformSequential(tb testing.TB, role string) *platform.DB {
 func (d *DB) PlatformCounting(tb testing.TB, role string) (*platform.DB, *Turns) {
 	tb.Helper()
 	db, turns := d.OpenCounting(tb, role)
-	p := platform.New(db, runtime.WithWire(runtime.WireRequired))
-	tb.Cleanup(func() { p.Close() })
-	return p, turns
+	return wired(tb, db), turns
 }
 
 var tenantSeq atomic.Int64

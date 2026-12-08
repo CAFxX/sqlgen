@@ -23,6 +23,8 @@ compliance, real providers, microservices, a graph database, universal EAV, even
 One database, one deployment (a modular monolith). A **module** owns: its tables (in a PostgreSQL schema of the
 same name), its migrations, its `sqlgen.yaml` and generated package, its public contract file, and its tests.
 
+A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <database> SET jit = off`; DOGFOOD 23).
+
 | Module | Schema | Owns | Stage | Depends on |
 |---|---|---|---|---|
 | platform | `platform` | tenant context, RLS helpers, migration ledger, the database handle and transactions | 1 | none |
@@ -93,7 +95,7 @@ noted) and why they are safe to reference:
 | `tenants.users (tenant_id, id)` | audit (actor), later orders | users are disabled, not deleted |
 | `catalog.variants (tenant_id, id)` | sellers.listings, later inventory, orders | retired by product status, never deleted |
 | `catalog.products`, `catalog.categories` | later pricing, orders snapshots | same |
-| `sellers.listings (tenant_id, id)`, `sellers.sellers` | later pricing, inventory, orders | listings end, never deleted |
+| `sellers.listings (tenant_id, id)`, `sellers.sellers` | later pricing, inventory, orders | listings are never deleted |
 
 Rules: the **referencing** module's migration declares the constraint (it needs the integrity, it owns the
 column); the referenced module commits to never changing or deleting those rows (no cascades across modules: every
@@ -117,11 +119,11 @@ it (an order line cannot point at a listing of another marketplace).
 - **The tenant comes from trusted context only**: authenticated request context into `platform.TenantID`, an
   opaque type. No function takes "a tenant id from the request body"; every operation takes a `TenantID` its caller
   obtained from the session.
-- **Every tenant-plane statement carries its tenant predicate** (`WHERE tenant_id = :tenant_id`; only the control-plane
-  statements that list tenants do not), so the planner uses the tenant-first indexes and a missing RLS context can never
-  widen a result. A secondary index need not lead with the tenant, and `catalog.product_relations_incoming`
-  `(to_product_id, tenant_id, relation)` deliberately does not: led by `tenant_id` it would rival the primary key of
-  `product_relations` for the links going out of a product, which it can narrow by tenant alone (7.5).
+- **Every tenant-plane statement carries its tenant predicate** (`WHERE tenant_id = :tenant_id`), so the
+  planner uses the tenant-first indexes and a missing RLS context can never widen a result. A secondary index need not
+  lead with the tenant, and `catalog.product_relations_incoming` `(to_product_id, tenant_id, relation)` deliberately
+  does not: led by `tenant_id` it would rival the primary key of `product_relations` for the links going out of a
+  product, which it can narrow by tenant alone (7.5).
 - **Row-level security as defense in depth.** Every tenant table has `ENABLE` and `FORCE ROW LEVEL SECURITY` and one
   policy, `USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint)`, for reads and (having no
   `WITH CHECK` of its own) for writes. Its module's migration spells out two plain statements per table (the
@@ -556,11 +558,10 @@ Use it only when a pipeline cannot express the work; prefer set-based SQL (`INSE
 
 ### 7.3 Reads
 
-Independent reads that belong to one application operation are **one read pipeline** (`platform.DB.Read`): one
-snapshot (REPEATABLE READ, READ ONLY; `TestPageIsOneSnapshot`), one round trip, any number of modules. A
-tenant-scoped read cannot do without it: the tenant context needs the transaction. The pool needs two connections or
-more: on a pool of one, every read costs three turns (DOGFOOD 13). Two things let a page that looks sequential stay
-one pipeline:
+Independent reads that belong to one application operation are **one read pipeline** (`platform.DB.Read`): one snapshot
+(REPEATABLE READ, READ ONLY; `TestPageIsOneSnapshot`), one round trip, any number of modules. A tenant-scoped read
+cannot do without it: the tenant context needs the transaction. Two things let a page that looks sequential stay one
+pipeline:
 
 - **Forwarding.** `app.ProductPage` takes a public id: the first step resolves it (and aborts the page when nothing on
   sale has it), the next eight receive the `bigint` as `runtime.Arg`, and the breadcrumb receives a second forwarded
@@ -661,17 +662,19 @@ LATERAL (...) OFFSET 0`, which no plan can fold back into a join; the facets kee
 answered by the other direction's index reads every link of the marketplace. Two things together keep each in its own,
 neither enough alone: the index of the incoming links leads with `to_product_id` (4), and the two products of a link
 have `STATISTICS 0`. With the index led by `tenant_id`, a sample of one link makes the two indexes cost the same; with
-statistics, a sample of other marketplaces' links can say that a product narrows nothing, which PostgreSQL 18 answers by
-skipping over an index's first column (the bundle guards are tested against such samples). And
-`testpg.WorkGrowsWithTheData` holds every statement of a module's reads (search, `pricing/plans_test.go`,
-`inventory/plans_test.go`) to a bound on the work of its plan per row of the marketplace (`testpg.Explainer`: the sum
-over plan nodes of loops times rows read, a statement that runs past five seconds counting as infinite) under four
+statistics, a sample of other marketplaces' links can say that a product narrows nothing, which PostgreSQL 18 answers
+by skipping over an index's first column (the bundle guards are tested against such samples). And
+`testpg.EachKnowledge` holds every query (`SELECT` or `WITH`, run under `EXPLAIN ANALYZE` and rolled back) of the
+search and of the guards of catalog writes (`search/plans_test.go`), and of pricing, inventory and the checkout
+(`app/commerce_plans_test.go`) to a bound on the work of its plan per row of the marketplace (`testpg.Explainer`: the
+sum over plan nodes of loops times rows read, a statement that runs past five seconds counting as infinite) under four
 states of planner knowledge: nothing analyzed, analyzed while empty, analyzed with other marketplaces only, analyzed
-after the fill. At about a thousand products every search statement runs in 1 to 4 ms (median) in all four. The quote of
-180 listings is the dearest of the new reads (about 130 units of work per row of a marketplace that has no more rows
-than listings): an index probe per listing for its price and one for its promotion, as many as there are listings quoted
-and no more (`pricing.MaxQuoteListings` bounds them). The writes are not measured this way (EXPLAIN ANALYZE would run
-them); their shape is a few probes by key under the locks of the rows they change.
+after the fill. At about a thousand products every search statement runs in 1 to 4 ms (median) in all four. The quote
+of 180 listings is the dearest of the new reads (about 130 units of work per row of a marketplace that has no more rows
+than listings): an index probe per listing for its price and one for its promotion, as many as there are listings
+quoted and no more (`pricing.MaxQuoteListings` bounds them; `TestQuoteWorkIsPerQuotedListing` holds the work per quoted
+listing). A plain `INSERT` or `UPDATE` is not measured this way; its shape is a few probes by key under the locks of
+the rows it changes.
 
 ### 7.6 Pricing and inventory as steps of other pipelines
 
@@ -920,8 +923,8 @@ client of the modules, not a shortcut around them.
    `checkout:<buyer>:<key>`, a namespace of their own. The write-off while promised is still open (section 15).
 4. **Payments and DBOS**: event-sourced payments, webhook inbox, `dbos.enqueue_workflow` from the checkout
    transaction, durable messages, idempotent effects.
-5. **Ledger and fulfillment**: double-entry journals with a database-enforced balance, shipments, returns, refunds,
-   payouts.
+5. **Ledger and fulfillment**: double-entry journals that balance by construction (a posting row carries the debit
+   account, the credit account and one amount), shipments, returns, refunds, payouts.
 6. **Background and analytics**: imports, outbox dispatch, reconciliation, projections, streaming exports.
 
 ## 15. Open decisions
@@ -941,9 +944,6 @@ client of the modules, not a shortcut around them.
 - **A write-off while units are promised** (inventory): an adjustment that would leave more promised than the shelf
   and the backorder limit cover is refused (`AdjustRefused`). Ending the cheapest holds, or backordering their
   orders, is a decision of the order's lifecycle (stage 4 or 5).
-- **An expected total in the checkout request**: the request names the cart's revision, not the prices; a price or a
-  promotion that changed since the buyer saw the cart is charged as it is now. A guard on the total the buyer saw
-  (one more condition of `Place`, refused typed) would make that visible.
 - **One coupon per checkout**: the request carries at most one; stacking needs an order between coupons.
 - **Holder kinds**: the checkout's holds are named `checkout:<buyer>:<key>`; a typed `Holder` per kind of holder
   (a checkout, a manual hold) would make collisions impossible rather than unlikely.
