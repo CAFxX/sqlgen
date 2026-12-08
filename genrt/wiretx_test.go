@@ -660,3 +660,128 @@ func TestWrapConnectorIsIdempotent(t *testing.T) {
 		t.Fatal("WrapConnector wrapped its own result again")
 	}
 }
+
+// forwardingConnector stands for a third-party driver wrapper: wrap keeps some of a wire connection's methods.
+type forwardingConnector struct {
+	*mockConnector
+	wrap func(*mockWireTxConn) driver.Conn
+}
+
+func (c forwardingConnector) Connect(context.Context) (driver.Conn, error) {
+	return c.wrap(&mockWireTxConn{mockWireConn{mockConn{cfg: c.cfg}}}), nil
+}
+
+// describesOnly is wire.ParamDescriber's DescribeParams alone.
+type describesOnly interface {
+	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
+}
+
+// Each wire method a wrapper forwards counts on its own: the connection takes the single-round-trip paths the
+// forwarded ones allow, and a pipeline that needs a dropped one runs sequentially. A change to the driver
+// contract must not take the wire path away from a connection that forwards only a part of it.
+func TestPartiallyForwardedWireConnection(t *testing.T) {
+	t.Parallel()
+	nothing := func(c *mockWireTxConn) driver.Conn { return struct{ driver.Conn }{c} }
+	plainOnly := func(c *mockWireTxConn) driver.Conn {
+		return struct {
+			driver.Conn
+			wirePipeliner
+		}{c, c}
+	}
+	txOnly := func(c *mockWireTxConn) driver.Conn {
+		return struct {
+			driver.Conn
+			wireTxPipeliner
+		}{c, c}
+	}
+	describeOnly := func(c *mockWireTxConn) driver.Conn { // DescribeParams without RoundsFloat4OnlyInBinary
+		return struct {
+			driver.Conn
+			wireTxPipeliner
+			describesOnly
+		}{c, c, c}
+	}
+	describing := func(c *mockWireTxConn) driver.Conn {
+		return struct {
+			driver.Conn
+			wireTxPipeliner
+			paramDescriber
+		}{c, c, c}
+	}
+	floats := &QueryDescriptor{StmtID: 9, StmtVerb: VerbUpdate, Segments: []string{"UPDATE items SET score = ", ""},
+		Slots: []Slot{{Kind: SlotScalar}}}
+	exec := func(p *Pipeline) { queueTestExec(p) }
+	// their arguments need wire.ParamDescriber (float32 on any server, the others on one that rounds a float4 only
+	// in binary, which a connection that cannot say is taken to be); the Try block needs wire.TryPipeliner
+	arg := func(v any) func(*Pipeline) { return func(p *Pipeline) { fwdPlain(p, floats, v) } }
+	block := func(p *Pipeline) { try(p, exec) }
+
+	standalone := func(db *sql.DB, cache *StmtCache, build func(*Pipeline)) error {
+		p := NewPipeline(context.Background(), db, cache, nil, true, EnginePostgres)
+		build(p)
+		return p.Flush()
+	}
+	ownTx := func(db *sql.DB, cache *StmtCache, build func(*Pipeline)) error {
+		return pipelineTx(context.Background(), db, cache, nil, nil, func(p *Pipeline) error { build(p); return nil })
+	}
+	userTx := func(db *sql.DB, cache *StmtCache, build func(*Pipeline)) error {
+		tx, err := db.Begin()
+		if err != nil {
+			return err
+		}
+		tc := NewTxStmtCache(tx)
+		p := NewPipeline(context.Background(), db, cache, tc, true, EnginePostgres)
+		build(p)
+		return errors.Join(p.Flush(), tc.Close(), tx.Rollback())
+	}
+
+	const wired = NumFallbackReasons // not a fallback
+	for _, tc := range []struct {
+		name          string
+		wrap          func(*mockWireTxConn) driver.Conn
+		flush         func(*sql.DB, *StmtCache, func(*Pipeline)) error
+		build         func(*Pipeline)
+		plain, wireTx int64 // calls of ExecPipeline and ExecTxPipeline
+		fallback      FallbackReason
+	}{
+		{"nothing, standalone", nothing, standalone, exec, 0, 0, FallbackNotWireConn},
+		{"nothing, PipelineTx", nothing, ownTx, exec, 0, 0, FallbackNotWireConn},
+		{"nothing, caller's tx", nothing, userTx, exec, 0, 0, FallbackNotWireConn},
+		{"ExecPipeline, standalone", plainOnly, standalone, exec, 1, 0, wired},
+		{"ExecPipeline, PipelineTx", plainOnly, ownTx, exec, 1, 0, wired},
+		{"ExecPipeline, caller's tx", plainOnly, userTx, exec, 1, 0, wired},
+		{"ExecTxPipeline, standalone", txOnly, standalone, exec, 0, 1, wired},
+		{"ExecTxPipeline, PipelineTx", txOnly, ownTx, exec, 0, 1, wired},
+		{"ExecTxPipeline, caller's tx", txOnly, userTx, exec, 0, 0, FallbackNotWireConn},
+		{"no describer, float32", txOnly, ownTx, arg(float32(0.1)), 0, 0, FallbackServer},
+		{"no describer, float64", txOnly, ownTx, arg(0.1), 0, 0, FallbackServer},
+		{"no describer, a large int", txOnly, ownTx, arg(int64(1<<24 + 1)), 0, 0, FallbackServer},
+		{"no describer, numbers a float32 holds", txOnly, ownTx, arg([]float64{0.5, 1 << 24}), 0, 1, wired},
+		{"half a describer, float64", describeOnly, ownTx, arg(0.1), 0, 0, FallbackServer},
+		{"a describer, float64", describing, ownTx, arg(0.1), 0, 1, wired},
+		{"no RunsTryBlocks", txOnly, ownTx, block, 0, 0, FallbackTry},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &mockDriverConfig{}
+			db := sql.OpenDB(WrapConnector(forwardingConnector{&mockConnector{cfg: cfg}, tc.wrap}))
+			t.Cleanup(func() { _ = db.Close() })
+			cache := NewStmtCache()
+			t.Cleanup(func() { _ = cache.Close() })
+			if err := tc.flush(db, cache, tc.build); err != nil {
+				t.Fatal(err)
+			}
+			if p, x := cfg.wireCalls.Load(), cfg.wireTxCalls.Load(); p != tc.plain || x != tc.wireTx {
+				t.Errorf("ExecPipeline %d, ExecTxPipeline %d, want %d, %d", p, x, tc.plain, tc.wireTx)
+			}
+			st := cache.Stats()
+			if tc.fallback == wired {
+				if st.SequentialPipelines != 0 || reasonSum(st) != 0 {
+					t.Errorf("fell back: %+v", st)
+				}
+			} else if st.SequentialPipelines != 1 || st.FallbackReasons[tc.fallback] != 1 || reasonSum(st) != 1 {
+				t.Errorf("want one %v fallback, got %+v", tc.fallback, st)
+			}
+		})
+	}
+}

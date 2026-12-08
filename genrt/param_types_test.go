@@ -25,6 +25,8 @@ type fakeDescriber struct {
 
 var dollarRe = regexp.MustCompile(`\$(\d+)`)
 
+func (d *fakeDescriber) RoundsFloat4OnlyInBinary() bool { return false }
+
 func (d *fakeDescriber) DescribeParams(_ context.Context, sqls []string) ([][]string, error) {
 	d.calls++
 	d.sqls = append(d.sqls, sqls...)

@@ -68,10 +68,11 @@ type faRounderConn struct{ *mockWireConn }
 
 func (faRounderConn) RoundsFloat4OnlyInBinary() bool { return true }
 
-// The describer says, and a connection wrapped by WrapConnector forwards what its driver's connection says.
+// The describer says, a connection without one is taken to round only in binary, and a connection wrapped by
+// WrapConnector forwards what its driver's connection says.
 func TestFloat4OnlyBinary(t *testing.T) {
 	t.Parallel()
-	if float4OnlyBinary(nil) || float4OnlyBinary(&fakeDescriber{}) ||
+	if !float4OnlyBinary(nil) || float4OnlyBinary(&fakeDescriber{}) ||
 		float4OnlyBinary(&typesDescriber{}) || !float4OnlyBinary(&typesDescriber{float4Binary: true}) {
 		t.Error("float4OnlyBinary does not follow the describer")
 	}
@@ -79,7 +80,7 @@ func TestFloat4OnlyBinary(t *testing.T) {
 	if !(&pipelineConnWrapper{
 		Conn: faRounderConn{&mockWireConn{mockConn: mockConn{cfg: cfg}}}}).RoundsFloat4OnlyInBinary() ||
 		(&pipelineConnWrapper{Conn: &mockWireConn{mockConn: mockConn{cfg: cfg}}}).RoundsFloat4OnlyInBinary() ||
-		(&pipelineConnWrapper{Conn: &mockConn{cfg: cfg}}).RoundsFloat4OnlyInBinary() {
+		!(&pipelineConnWrapper{Conn: &mockConn{cfg: cfg}}).RoundsFloat4OnlyInBinary() {
 		t.Error("the wrapper does not forward RoundsFloat4OnlyInBinary")
 	}
 }

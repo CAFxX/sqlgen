@@ -176,6 +176,8 @@ func (c *logWireConn) RunsTryBlocks() bool { return c.d.tries }
 
 type logTryConn struct{ logWireConn }
 
+func (c *logTryConn) RoundsFloat4OnlyInBinary() bool { return false }
+
 func (c *logTryConn) DescribeParams(ctx context.Context, sqls []string) ([][]string, error) {
 	return (&fakeDescriber{}).DescribeParams(ctx, sqls)
 }

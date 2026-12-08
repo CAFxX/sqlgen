@@ -53,7 +53,7 @@ func TestRoundsFloat4OnlyInBinary(t *testing.T) {
 		}
 		defer conn.Close()
 		if err := conn.Raw(func(dc any) error {
-			if got := dc.(wire.Float4Rounder).RoundsFloat4OnlyInBinary(); got != e.crdb {
+			if got := dc.(wire.ParamDescriber).RoundsFloat4OnlyInBinary(); got != e.crdb {
 				t.Errorf("RoundsFloat4OnlyInBinary = %v", got)
 			}
 			return nil
