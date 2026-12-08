@@ -511,14 +511,27 @@ func TestRealEnginePreparedStatementPromotion(t *testing.T) {
 			t.Fatalf("Close: %v", err)
 		}
 
-		// On a pool with a limit a transaction never waits for a prepare: its statements are prepared in the
-		// background. Each turn is one more transaction, until one is served prepared (ctx bounds the wait).
-		db.SetMaxOpenConns(2) // the transaction's connection, and one for the prepare
+		// On a pool with a limit a transaction never waits for a prepare. The other connection of the two is held
+		// here, so a prepare can only get the transaction's once that ends: one made inside it would never return.
+		// Its statements are prepared in the background instead, and later transactions are served prepared.
+		db.SetMaxOpenConns(2)
+		held, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
 		b := newAPI(e, db)
 		defer b.Close()
-		for b.CacheStats().PreparedHits == 0 {
-			if _, _, err := b.ReadInTx(ctx, searchArgs{}, []int64{1}); err != nil {
-				t.Fatalf("no statement of a transaction was served prepared: %v (%+v)", err, b.CacheStats())
+		deadlock, cancel := context.WithTimeout(ctx, 30*time.Second) // only reached on a deadlock
+		defer cancel()
+		// A prepare takes the connection before the next transaction can, so a few turns suffice; the bound
+		// leaves room for a slow machine and ends the test at once if no prepare ever succeeds.
+		for turns := 0; b.CacheStats().PreparedHits == 0; turns++ {
+			if turns == 200 {
+				t.Fatalf("no statement of a transaction was served prepared: %+v", b.CacheStats())
+			}
+			if _, _, err := b.ReadInTx(deadlock, searchArgs{}, []int64{1}); err != nil {
+				t.Fatalf("transaction %d with no free connection: %v (%+v)", turns, err, b.CacheStats())
 			}
 		}
 	})
