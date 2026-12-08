@@ -1818,7 +1818,7 @@ var descUnredeem = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 3, WithEnd: 87, WithMain: 88,
-	Segments: []string{"WITH returned AS (\n  UPDATE pricing.redemptions SET returned_at = statement_timestamp()\n  WHERE tenant_id = ", " AND returned_at IS NULL\n    AND reference = ANY (ARRAY(SELECT s.reference FROM (", ") AS s))\n  RETURNING coupon_id, party_id\n), party AS (\n  UPDATE pricing.coupon_parties cp SET redeemed_count = cp.redeemed_count - 1\n  FROM returned x\n  WHERE cp.tenant_id = ", " AND cp.coupon_id = x.coupon_id AND cp.party_id = x.party_id\n  RETURNING cp.coupon_id\n)\nUPDATE pricing.coupons c SET redeemed_count = c.redeemed_count - 1\nFROM party WHERE ", "c.tenant_id = ", " AND c.id = party.coupon_id", ""},
+	Segments: []string{"WITH returned AS (\n  UPDATE pricing.redemptions r SET returned_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.returned_at IS NULL\n    AND r.reference = ANY (ARRAY(SELECT s.reference FROM (", ") AS s))\n  RETURNING r.coupon_id, r.party_id\n), party AS (\n  UPDATE pricing.coupon_parties cp SET redeemed_count = cp.redeemed_count - 1\n  FROM returned x\n  WHERE cp.tenant_id = ", " AND cp.coupon_id = x.coupon_id AND cp.party_id = x.party_id\n  RETURNING cp.coupon_id\n)\nUPDATE pricing.coupons c SET redeemed_count = c.redeemed_count - 1\nFROM party WHERE ", "c.tenant_id = ", " AND c.id = party.coupon_id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},

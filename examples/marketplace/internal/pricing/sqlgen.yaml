@@ -199,10 +199,10 @@ statements:
     kind: exec
     sql: |
       WITH returned AS (
-        UPDATE pricing.redemptions SET returned_at = statement_timestamp()
-        WHERE tenant_id = :tenant_id:int64 AND returned_at IS NULL
-          AND reference = ANY (ARRAY(SELECT s.reference FROM (:reference:sqlgen.Query) AS s))
-        RETURNING coupon_id, party_id
+        UPDATE pricing.redemptions r SET returned_at = statement_timestamp()
+        WHERE r.tenant_id = :tenant_id:int64 AND r.returned_at IS NULL
+          AND r.reference = ANY (ARRAY(SELECT s.reference FROM (:reference:sqlgen.Query) AS s))
+        RETURNING r.coupon_id, r.party_id
       ), party AS (
         UPDATE pricing.coupon_parties cp SET redeemed_count = cp.redeemed_count - 1
         FROM returned x

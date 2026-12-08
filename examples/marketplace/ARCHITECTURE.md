@@ -23,7 +23,7 @@ compliance, real providers, microservices, a graph database, universal EAV, even
 One database, one deployment (a modular monolith). A **module** owns: its tables (in a PostgreSQL schema of the
 same name), its migrations, its `sqlgen.yaml` and generated package, its public contract file, and its tests.
 
-A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <database> SET jit = off`; DOGFOOD 23).
+A deployment turns PostgreSQL's JIT off for the database (`ALTER DATABASE <database> SET jit = off`; DOGFOOD 22).
 
 | Module | Schema | Owns | Stage | Depends on |
 |---|---|---|---|---|

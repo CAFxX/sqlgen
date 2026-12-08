@@ -294,8 +294,8 @@ statements:
         INSERT INTO orders.order_events (tenant_id, order_id, sequence, kind, occurred_at)
         SELECT :tenant_id, o.id, 1, 'placed', o.placed_at FROM placed o
       ), closed AS (
-        UPDATE orders.carts cart SET status = 'checked_out', updated_at = now()
-        FROM placed o WHERE cart.tenant_id = :tenant_id AND cart.id = o.cart_id
+        UPDATE orders.carts c SET status = 'checked_out', updated_at = now()
+        FROM placed o WHERE c.tenant_id = :tenant_id AND c.id = o.cart_id
       )
       SELECT o.id AS order_id:*int64 FROM verdict v LEFT JOIN placed o ON true
     conds:
@@ -381,16 +381,15 @@ statements:
       LIMIT :limit:int64
 
   # An order leaves 'placed' once: the status moves and the event that says so is appended in one
-  # statement. No row when the order (:order, a query with a column order_id) is not placed. (The
-  # updated table has no alias: DOGFOOD.md, finding 19.)
+  # statement. No row when the order (:order, a query with a column order_id) is not placed.
   - name: Conclude
     kind: exec
     sql: |
       WITH concluded AS (
-        UPDATE orders.orders SET status = :status:string
-        WHERE tenant_id = :tenant_id:int64 AND status = 'placed'
-          AND id = ANY (ARRAY(SELECT s.order_id FROM (:order:sqlgen.Query) AS s))
-        RETURNING id
+        UPDATE orders.orders o SET status = :status:string
+        WHERE o.tenant_id = :tenant_id:int64 AND o.status = 'placed'
+          AND o.id = ANY (ARRAY(SELECT s.order_id FROM (:order:sqlgen.Query) AS s))
+        RETURNING o.id
       )
       INSERT INTO orders.order_events (tenant_id, order_id, sequence, kind, occurred_at)
       SELECT :tenant_id, c.id,

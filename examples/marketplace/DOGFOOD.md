@@ -249,22 +249,7 @@ its work in a function body that is not part of the plan `EXPLAIN ANALYZE` shows
 (`TestMigrationsStoreNoCode`), so its plans show all of their work; an application that does would need `auto_explain`
 with `log_nested_statements` to see it. Proposed for the generator: nothing.
 
-### 19. The check for unfiltered writes reads another CTE's condition as the `UPDATE`'s (medium, false positive)
-
-The statement that places an order ends with `closed AS (UPDATE orders.carts c SET ... FROM placed o WHERE
-c.tenant_id = :tenant_id AND c.id = o.cart_id)`; an earlier CTE of it joins `coupon c ON c.seller_id IS NULL OR
-c.seller_id = l.seller_id`. The generator refused it ("the UPDATE has no condition ... that restricts it however the
-options fall"), and accepted it as soon as either alias was renamed: the analysis of the `UPDATE`'s condition takes
-the alias's `OR` from the other CTE. Workaround: the `UPDATE`'s alias is `cart`. Wished: aliases resolved per CTE
-(each `WITH` item is its own scope).
-
-It came back in stage 4, in a CTE that updates the rows of a composed query and then writes another table
-(`orders.Conclude`: `UPDATE ... WHERE ... id IN (SELECT ... FROM (:order:sqlgen.Query) ...)` followed by an `INSERT`;
-`pricing.Unredeem`: two counters' updates after it): the words of the statements that follow (`insert`, `into`, the
-schema's name, the alias, `set`) were counted with the composed value, and the generator reported that no condition
-restricts the `UPDATE`. Reordering the conditions did not help. Workaround: the updated table has no alias.
-
-### 20. A placeholder in a cast is typed by the cast on one path and by Go on the other (medium)
+### 19. A placeholder in a cast is typed by the cast on one path and by Go on the other (medium)
 
 `hashtextextended('orders.checkout:' || CAST(:buyer:int64 AS text) || ...)` ran on the wire path, which writes the
 number as the text the server asks for (DOCS, Known divergences, row 6), and failed on the sequential path without
@@ -274,7 +259,7 @@ path, found it. Workaround: the name is built in Go and passed as one `string`. 
 placeholder to the SQL type of its declared Go type (`$3::bigint`) wherever the statement does not, as finding 15 asks
 for `VALUES`, so that the two paths type it the same.
 
-### 21. A composed contract joined row by row runs once per row when the planner knows little (medium, performance)
+### 20. A composed contract joined row by row runs once per row when the planner knows little (medium, performance)
 
 The cart page joined each cart line to the priced offers (`pricing.PricedOffers`, itself a composition of three
 modules' queries) by the line's listing, in a `LEFT JOIN LATERAL (... OFFSET 0)`, then in a plain `LEFT JOIN`. With
@@ -287,7 +272,7 @@ handed the keys it will be probed with (finding 10, R1), so every consumer of a 
 `sqlgen.Query` slot that declares its probe (`:priced:sqlgen.Query(listing_id)`), expanded by the generator into that
 shape.
 
-### 22. A refusal that fails the transaction costs a second round trip (medium, documented)
+### 21. A refusal that fails the transaction costs a second round trip (medium, documented)
 
 A failed assertion or `Abort` inside a `Try` block is rolled back to the block's savepoint and the batch goes on to
 `COMMIT`: one round trip. A database error (a constraint: a coupon used up, a party's share, a full cart) and an
@@ -298,7 +283,7 @@ finds no row (an assertion in the block) instead of a counter's `CHECK` (which t
 refusal accepted at two round trips, as here. Wished: a batch that ends a failed transaction itself (a `ROLLBACK`
 the server runs only when the transaction failed, as the MySQL path's `IF(@sqlgen_f<0,'COMMIT','ROLLBACK')` does).
 
-### 23. A default PostgreSQL server JIT-compiles the recursive catalog statements (medium, performance, PostgreSQL)
+### 22. A default PostgreSQL server JIT-compiles the recursive catalog statements (medium, performance, PostgreSQL)
 
 The planner cannot know how far a `WITH RECURSIVE` walk goes, and puts a few of the catalog's recursive statements
 past `jit_above_cost` although they read a handful of rows, so a server with the default `jit = on` compiles them on
