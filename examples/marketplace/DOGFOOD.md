@@ -414,7 +414,7 @@ The tree-dependent writes and the seller suspension are only sound at READ COMMI
 in the catalog and `Suspend` had none, which the review found). `platform.DB.Write` is READ COMMITTED and `Read` is not,
 which is the real guard; the statement defends against a pipeline someone runs on another transaction. A checkout
 runs three of them (orders', pricing's and inventory's, each guarding its own steps) where one would do. Proposed: a
-pipeline-level `runtime.RequireIsolation(level)` that the runtime checks from the transaction's own options, with no
+pipeline-level `sqlgen.RequireIsolation(level)` that the runtime checks from the transaction's own options, with no
 round trip.
 
 ### R6. A check over a collection is one statement, bounded by what a statement binds (low)
