@@ -1,0 +1,526 @@
+package genrt
+
+const (
+	DialectQuestion	Dialect	= iota
+	DialectDollar
+)
+const (
+	EnginePostgres	Engine	= iota + 1
+	EngineCockroachDB
+	EngineMySQL
+	EngineMariaDB
+	EngineSQLite
+)
+const (
+	FallbackOther	FallbackReason	= iota
+	FallbackNotWireConn
+	FallbackUserTx
+	FallbackStatement
+	FallbackArgument
+	FallbackTxOptions
+	FallbackPacketSize
+	FallbackServer
+	FallbackSession
+	FallbackWireOff
+	FallbackTry
+	FallbackProbing
+	NumFallbackReasons
+)
+const (
+	SlotScalar	SlotKind	= iota
+	SlotSlice
+	SlotTupleSlice
+	SlotQuery
+	SlotSelectCols
+	SlotOptBlock
+	SlotSeek
+	SlotOrder
+	SlotBranchGuardOpen
+	SlotBranchGuardClose
+	SlotBranchGuardWhere
+	SlotInsertValuesOpen
+	SlotInsertValuesClose
+	SlotInsertTupleValuesOpen
+	SlotInsertTupleValuesClose
+	SlotColPreds
+	SlotSelectGuardOpen
+	SlotSelectGuardClose
+	SlotSelectGuardHaving
+)
+const (
+	StateAbsent	EntryState	= iota
+	StatePartial
+	StatePrepared
+)
+const (
+	TryStepPlain	TryStepKind	= iota
+	TryStepOpen
+	TryStepClose
+	TryStepVerdict
+	TryStepSkip
+	TryStepSync
+)
+const (
+	VerbOther	StmtVerb	= iota
+	VerbSelect
+	VerbInsert
+	VerbUpdate
+	VerbDelete
+)
+const (
+	WireFlavorPostgres	WireFlavor	= iota
+	WireFlavorMySQL
+)
+const (
+	WirePreferred	WireMode	= iota
+	WireRequired
+	WireOff
+)
+const (
+	WireResultCommandTag	WireResultKind	= iota
+	WireResultRows
+	WireResultGuarded
+	WireResultDiscard
+)
+const GeneratedCodeV4 = true
+const MaxOrderCols = 12
+const PredMarker = '\x00'
+func (c *IfChain[P]) Else(fn func(P)) *IfChain[P]
+func (c *IfChain[P]) ElseIf(cond PipelineCond, fn func(P)) *IfChain[P]
+func (c *IfChain[P]) Skipped() bool
+func (c *IfChain[P]) Taken(i int) bool
+func (c *StmtCache) Close() error
+func (c *StmtCache) Exec(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (sql.Result, error)
+func (c *StmtCache) LookupState(key VariantKey, sqlStr string) EntryState
+func (c *StmtCache) MaxRowsPerBatch(dialect Dialect, scalarCount, tupleFields int) int
+func (c *StmtCache) PlanBatchChunk(stmtID uint32, colMask, flagMask uint64, remainingRows, maxRowsPerStmt int, isFirstChunk bool) int
+func (c *StmtCache) Query(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (*sql.Rows, *ManagedStmt, error)
+func (c *StmtCache) QueryRow(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (*sql.Row, *ManagedStmt, error)
+func (c *StmtCache) Stats() CacheStats
+func (c PipelineCond) And(other PipelineCond) PipelineCond
+func (c PipelineCond) Not() PipelineCond
+func (c PipelineCond) Or(other PipelineCond) PipelineCond
+func (d *QueryDescriptor) QualifiedName() string
+func (e *ArgError) Error() string
+func (e *ArgError) Unwrap() error
+func (e *AssertionError) Error() string
+func (e *AssertionError) Unwrap() error
+func (e *CollectionTooLargeError) Error() string
+func (e *CollectionTooLargeError) Unwrap() error
+func (e *CommitError) Error() string
+func (e *CommitError) Unwrap() error
+func (e *PipelineRanError) Error() string
+func (e *PipelineRanError) Unwrap() error
+func (e *RolledBackError) Error() string
+func (e *RolledBackError) Is(target error) bool
+func (e *RolledBackError) Unwrap() error
+func (e *TxFailedError) Error() string
+func (e *TxFailedError) Is(target error) bool
+func (e *TxFailedError) Unwrap() error
+func (e *WireRequiredError) Error() string
+func (e *WireRequiredError) Unwrap() error
+func (e Engine) String() string
+func (f *ExecFuture) AssertFound() *ExecFuture
+func (f *ExecFuture) AssertRows(n int64) *ExecFuture
+func (f *ExecFuture) Found() PipelineCond
+func (f *ExecFuture) Label(label string) *ExecFuture
+func (f *ExecFuture) LastInsertIDArg() Arg[int64]
+func (f *ExecFuture) NotFound() PipelineCond
+func (f *ExecFuture) Result() (sql.Result, error)
+func (f *ExecFuture) RowsAffected() (int64, error)
+func (f *ExecFuture) RowsEq(n int64) PipelineCond
+func (f *ExecFuture) RowsGe(n int64) PipelineCond
+func (f *ExecFuture) RowsGt(n int64) PipelineCond
+func (f *ExecFuture) RowsLe(n int64) PipelineCond
+func (f *ExecFuture) RowsLt(n int64) PipelineCond
+func (f *RowFuture[T]) Arg() Arg[T]
+func (f *RowFuture[T]) AssertFound() *RowFuture[T]
+func (f *RowFuture[T]) AssertRows(n int64) *RowFuture[T]
+func (f *RowFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any) PipelineCond
+func (f *RowFuture[T]) Found() PipelineCond
+func (f *RowFuture[T]) Get() (T, error)
+func (f *RowFuture[T]) Label(label string) *RowFuture[T]
+func (f *RowFuture[T]) NotFound() PipelineCond
+func (f *RowFuture[T]) RowsEq(n int64) PipelineCond
+func (f *RowFuture[T]) RowsGe(n int64) PipelineCond
+func (f *RowFuture[T]) RowsGt(n int64) PipelineCond
+func (f *RowFuture[T]) RowsLe(n int64) PipelineCond
+func (f *RowFuture[T]) RowsLt(n int64) PipelineCond
+func (f *SliceFuture[T]) AssertFound() *SliceFuture[T]
+func (f *SliceFuture[T]) AssertRows(n int64) *SliceFuture[T]
+func (f *SliceFuture[T]) CondOf(desc *QueryDescriptor, sqlPred string, args ...any) PipelineCond
+func (f *SliceFuture[T]) Found() PipelineCond
+func (f *SliceFuture[T]) Get() ([]T, error)
+func (f *SliceFuture[T]) Label(label string) *SliceFuture[T]
+func (f *SliceFuture[T]) NotFound() PipelineCond
+func (f *SliceFuture[T]) RowsEq(n int64) PipelineCond
+func (f *SliceFuture[T]) RowsGe(n int64) PipelineCond
+func (f *SliceFuture[T]) RowsGt(n int64) PipelineCond
+func (f *SliceFuture[T]) RowsLe(n int64) PipelineCond
+func (f *SliceFuture[T]) RowsLt(n int64) PipelineCond
+func (m *ManagedStmt) Release() error
+func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error)
+func (m *MySQLBatch) CommitPos() int
+func (m *MySQLBatch) HasSummary() bool
+func (m *MySQLBatch) HasTryBlocks() bool
+func (m *MySQLBatch) ResultSetOps() []int
+func (m *MySQLBatch) SummaryLen() int
+func (m *MySQLBatch) TrimColumns(i int) int
+func (m *MySQLBatch) TryResume(number uint16, message string, sets, at int) (sql string, next int, ok bool)
+func (m *MySQLBatch) UsesPrepare() bool
+func (op *PipelineOp) WireResult() WireResultKind
+func (p *Pipeline) Abort(err error)
+func (p *Pipeline) BindForwarded()
+func (p *Pipeline) Flush() error
+func (p *Pipeline) QueueExec(stmtID uint32, desc *QueryDescriptor, in RenderInput, key VariantKey, fastSlot *atomic.Pointer[ManagedStmt], argBuf *[]any, expandErr error) *ExecFuture
+func (p *Pipeline) QueueExecNoop() *ExecFuture
+func (p *Pipeline) Slot(stmtID uint32) *atomic.Pointer[ManagedStmt]
+func (p Parts) End()
+func (q Query) IsValid() bool
+func (r BatchExecResult) LastInsertId() (int64, error)
+func (r BatchExecResult) RowsAffected() (int64, error)
+func (r FallbackReason) String() string
+func (s *TryStep) Caught(err error) bool
+func (s Seek) IsActive() bool
+func (t *Try[P]) Committed() PipelineCond
+func (t *Try[P]) Else(fn func(P)) *Try[P]
+func (t *Try[P]) Err() error
+func (t *Try[P]) Label(label string) *Try[P]
+func (t *Try[P]) RolledBack() PipelineCond
+func (tc *TxStmtCache) Close() error
+func (tc *TxStmtCache) ObserveRow(ctx context.Context, engine Engine, row *sql.Row, err error) error
+func (tc *TxStmtCache) Tx() *sql.Tx
+func AcquireArgsCap(minCap int) *[]any
+func AcquireIndices(n int) *[]int
+func AddResult(r *BatchExecResult, res sql.Result)
+func AppendQueryArgs(q *Query, dst *[]any, engine Engine, stmt, field string) error
+func AppendSeekArgs(dst *[]any, dialect Dialect, stmt, seekField, orderField string, orderCols []string, orderSpec Order, s Seek) error
+func ArgumentError(stmt, field, problem string) error
+func Asc(colIdx uint8) uint8
+func BeginParts(tc *TxStmtCache, outlives bool) Parts
+func BindArg[T any](p *Pipeline, stmt, field string, a Arg[T]) any
+func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) string
+func CheckCols(stmt string, mask, all uint64) error
+func CheckOrder(stmt, field string, orderCols []string, orderSpec Order) error
+func CommitTx(ctx context.Context, tx *sql.Tx) error
+func ComputeBatchShapeTag(colMask, flagMask uint64) uint64
+func DBClose(d *DB) error
+func DBInTx(ctx context.Context, d *DB, opts []TxOption, attempt func(Tx) error) error
+func DBPipeline(ctx context.Context, d *DB, build func(*Pipeline) error) error
+func DBPipelineTx(ctx context.Context, d *DB, opts []TxOption, build func(*Pipeline) error) error
+func DBStats(d *DB) CacheStats
+func DefaultRetryPolicy() TxRetryPolicy
+func Desc(colIdx uint8) uint8
+func EmptySliceError(stmt, field string) error
+func EncodeOrderKey(orderSpec Order, hasSeek bool) uint64
+func EvalCond(c *PipelineCond) bool
+func FastSlot(colMask uint64, slot *atomic.Pointer[ManagedStmt]) *atomic.Pointer[ManagedStmt]
+func If[P any](p *Pipeline, cond PipelineCond, fn func(P), handle func(*Pipeline) P) *IfChain[P]
+func IsRetryableTxError(err error, duringCommit bool) bool
+func IsSQLNull(t reflect.Type) bool
+func JoinTx(d *DB, tx *sql.Tx) Tx
+func LeadingCommand(sql string) string
+func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...uint64) VariantKey
+func MarkWireDriver(d driver.Driver) driver.Driver
+func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int
+func NewInvalidQuery(err error) Query
+func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxStmtCache, usePrepared bool, engine Engine) *Pipeline
+func NewQuery(desc *QueryDescriptor, in RenderInput, params any, expand func(dst *[]any, dialect Dialect, params any) error) Query
+func NewSeek(orderSpec Order, vals []any) Seek
+func NewStmtCache(opts ...CacheOption) *StmtCache
+func NewTxStmtCache(tx *sql.Tx) *TxStmtCache
+func NotApplicable(reason FallbackReason, format string, args ...any) error
+func NotApplicableCause(reason FallbackReason, err error, format string, args ...any) error
+func OpenDB(db *sql.DB, opts []CacheOption) DB
+func OrCols[T ~uint64](cols []T) T
+func PackOrder[T ~uint8](numCols int, terms ...T) Order
+func QuerySQL(q Query, dialect Dialect) string
+func QueryShapeTag(q Query) uint64
+func QueueRow[T any](p *Pipeline, stmtID uint32, desc *QueryDescriptor, in RenderInput, key VariantKey, fastSlot *atomic.Pointer[ManagedStmt], argBuf *[]any, expandErr error, scan func(RowScanner, *T) error) *RowFuture[T]
+func QueueSliceNoop[T any](p *Pipeline, desc *QueryDescriptor) *SliceFuture[T]
+func QueueSlice[T any](p *Pipeline, stmtID uint32, desc *QueryDescriptor, in RenderInput, key VariantKey, fastSlot *atomic.Pointer[ManagedStmt], argBuf *[]any, expandErr error, scan func(RowScanner, *T) error) *SliceFuture[T]
+func QueueTry[P any](p *Pipeline, fn func(P), handle func(*Pipeline) P) *Try[P]
+func RefuseViewFlush(p *Pipeline) error
+func RegisterDescriptor(engine Engine, d *QueryDescriptor) *QueryDescriptor
+func ReleaseArgs(buf *[]any)
+func ReleaseIndices(buf *[]int)
+func ReleaseRows(tc *TxStmtCache, engine Engine, rows **sql.Rows, ms **ManagedStmt)
+func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, error)
+func RenderWithCondColumns(desc *QueryDescriptor, in *RenderInput, dialect Dialect, own []any) (string, []any)
+func RunPipelineTx(ctx context.Context, db *sql.DB, cache *StmtCache, existingTxCache *TxStmtCache, usePrepared bool, engine Engine, txOpts *sql.TxOptions, opts []TxOption, build func(p *Pipeline) error) error
+func RunTxWithRetry(ctx context.Context, db *sql.DB, existingTxCache *TxStmtCache, txOpts *sql.TxOptions, opts []TxOption, attemptFn func(txCache *TxStmtCache) error) error
+func TargetOf(h Handle) Target
+func TranslateWireError(op *PipelineOp, err error) error
+func TxClose(t *Tx) error
+func TxInTx(ctx context.Context, t *Tx, attempt func(Tx) error) error
+func TxIsolation(level sql.IsolationLevel) TxOption
+func TxReadOnly() TxOption
+func TxRun(ctx context.Context, t *Tx, build func(*Pipeline)) (err error)
+func TxSQL(t *Tx) *sql.Tx
+func Val[T any](v T) Arg[T]
+func ValidPipeline(p *Pipeline) bool
+func WithMaxBatchParams(n int) CacheOption
+func WithMaxPreparedStmts(n int) CacheOption
+func WithMaxSQLVariants(n int) CacheOption
+func WithPrepared(enabled bool) CacheOption
+func WithTxRetry(policy TxRetryPolicy) TxOption
+func WithWire(mode WireMode) CacheOption
+func WrapConnector(base driver.Connector) driver.Connector
+type ArgError struct {
+	Statement	string
+	Package		string
+	Op		int
+	Label		string
+	Producer	string
+	ProducerPackage	string
+	ProducerOp	int
+	ProducerLabel	string
+	Got		int64
+	GotKnown	bool
+	LastInsertID	bool
+}
+type Arg[T any] struct{}
+type AssertionError struct {
+	Statement	string
+	Package		string
+	Op		int
+	Label		string
+	Want, Got	int64
+	GotKnown	bool
+}
+type BatchExecResult struct{}
+type BranchGate struct {
+	CondID		int
+	WantTrue	bool
+	Cond		*PipelineCond
+}
+type CacheOption func(*cacheConfig)
+type CacheStats struct {
+	PreparedHits		uint64
+	PartialHits		uint64
+	Misses			uint64
+	Promotions		uint64
+	Demotions		uint64
+	Evictions		uint64
+	RejectedAdmits		uint64
+	ActivePrepared		int
+	ActivePartial		int
+	PartialBytes		int
+	WirePipelines		uint64
+	SequentialPipelines	uint64
+	FallbackReasons		[NumFallbackReasons]uint64
+	WireDescribes		uint64
+	SQLKeyed		uint64
+	Invalidations		uint64
+}
+type ColPred struct {
+	SQL	string
+	Args	[]any
+}
+type CollectionTooLargeError struct {
+	Statement	string
+	Package		string
+	Items, Limit	int
+	Pipeline	bool
+}
+type CommitError struct{ Err error }
+type DB struct{}
+type Dialect uint8
+type Engine uint8
+type EntryState uint8
+type ExecFuture struct{}
+type FallbackReason uint8
+type Handle interface {
+
+}// contains filtered or unexported methods
+
+type IfChain[P any] struct{}
+type ManagedStmt struct{}
+type MySQLBatch struct{ SQL string }
+type MySQLFlavor struct {
+	Loc			*time.Location
+	Charset			string
+	Returning		bool
+	HexLiteralIsNumber	bool
+	Forwarding		bool
+	PreparesSavepoints	bool
+}
+type MySQLRenderOptions struct {
+	Flavor	*MySQLFlavor
+	InTx	bool
+	TxOpts	*sql.TxOptions
+}
+type OpDecorators struct {
+	AssertRows	int64
+	IsAbort		bool
+	ProduceCond	*PipelineCond
+	CondID		int
+	ExtraConds	[]ProducedCond
+	LeafRecs	[]ProducedCond
+	ValRecs		[]ValRec
+}
+type Order uint64
+type Parts struct{}
+type Pipeline struct{}
+type PipelineCond struct{}
+type PipelineOp struct {
+	Desc		*QueryDescriptor
+	Input		RenderInput
+	Decorators	OpDecorators
+	ExtraConds	[]ProducedCond
+	SQL		string
+	Args		[]any
+	CheckSQL	string
+	Try		*WireTry
+	HasResultCols	bool
+	IsSingleRow	bool
+	ScanWireRows	func(rows *sql.Rows) (int64, error)
+	OnSkipped	func()
+	OnDone		func(rowCount int64, err error)
+	AbortErr	error
+	RowCount	int64
+	Skipped		bool
+	CondVal		bool
+	CondSet		bool
+	Err		error
+}
+type PipelineRanError struct {
+	Statement	string
+	Package		string
+	Op		int
+}
+type Preamble struct {
+	SQL	[]string
+	Sent	bool
+	Done	int
+}
+type ProducedCond struct {
+	CondID		int
+	Cond		*PipelineCond
+	Val, Set	bool
+}
+type Query struct{}
+type QueryDescriptor struct {
+	Name				string
+	Package				string
+	StmtID				uint32
+	StmtVerb			StmtVerb
+	StaticSQL			string
+	UngatableValues			bool
+	Segments			[]string
+	Slots				[]Slot
+	SelectColExprs			[]string
+	OrderCols			[]string
+	OrderSQL			[]string
+	SeekExprs			[]string
+	ResultCols			[]string
+	ResultExpr			string
+	HasReturning			bool
+	DataModCTE			bool
+	HoistWith			bool
+	WithSeg, WithEnd, WithMain	int
+	TopOrderBy			bool
+	SortKeys			[]string
+	SortKeyMods			[]string
+	NumSlices			int
+	NumTuples			int
+	NumSubs				int
+}
+type RenderInput struct {
+	ColMask		uint64
+	FlagMask	uint64
+	OrderSpec	Order
+	HasSeek		bool
+	SliceLens	[]int
+	TupleLens	[]int
+	Subs		[]Query
+	BranchGates	[]BranchGate
+	ColPreds	[]ColPred
+}
+type RolledBackError struct {
+	Label	string
+	Cause	error
+}
+type RowFuture[T any] struct{}
+type RowScanner interface{ Scan(dest ...any) error }
+type Seek struct{}
+type SliceFuture[T any] struct{}
+type Slot struct {
+	Kind	SlotKind
+	FlagBit	uint8
+	Tuple	*TupleDescriptor
+	Inner	*QueryDescriptor
+}
+type SlotKind uint8
+type StmtCache struct{}
+type StmtVerb uint8
+type Target struct {
+	DB	*sql.DB
+	Cache	*StmtCache
+	TxCache	*TxStmtCache
+}
+type TryStep struct {
+	SQL		string
+	Kind		TryStepKind
+	Savepoint	string
+	Op		*PipelineOp
+	Undo		string
+}
+type TryStepKind uint8
+type Try[P any] struct{}
+type TupleDescriptor struct {
+	Segments	[]string
+	NumFields	int
+}
+type Tx struct{}
+type TxFailedError struct {
+	Cause	error
+	Aborted	bool
+}
+type TxOption func(txCfg) txCfg
+type TxRetryPolicy struct {
+	MaxRetries	int
+	BaseDelay	time.Duration
+	MaxDelay	time.Duration
+}
+type TxStmtCache struct{}
+type ValRec struct {
+	ID		int
+	Col, Expr	string
+	LastInsertID	bool
+}
+type VariantKey [4]uint64
+type WireFlavor uint8
+type WireMode uint8
+type WireRequiredError struct {
+	Reason	FallbackReason
+	Detail	string
+}
+type WireResultKind uint8
+type WireTry struct {
+	Before, After	[]TryStep
+	Caught		bool
+	Undo		string
+}
+var (
+	ErrEmptySliceParam	error	= &invalidArgumentError{"slice parameter cannot be empty", ErrInvalidArgument}
+	ErrUninitializedQuery	error	= &invalidArgumentError{"curried Query argument is uninitialized", ErrInvalidArgument}
+	ErrAssertionFailed		= errors.New("sqlgen: pipeline row-count assertion failed")
+	ErrNilArgument			= errors.New("sqlgen: nil iterator or callback argument")
+	ErrFutureNotReady		= errors.New("sqlgen: pipeline future read before the pipeline was flushed")
+	ErrPipelineRan			= errors.New("sqlgen: operation queued on a pipeline that already ran")
+	ErrBranchNotTaken		= errors.New("sqlgen: pipeline if/else branch was not taken")
+	ErrInvalidArgument		= errors.New("sqlgen: invalid argument")
+	ErrCollectionTooLarge		= errors.New("sqlgen: collection too large for one statement")
+)
+var (
+	ErrTxRollbackOnly	= errors.New("sqlgen: the transaction can only be rolled back")
+	ErrTxAborted		= errors.New("sqlgen: the transaction is aborted")
+)
+var ErrArgUnresolved = errors.New("sqlgen: forwarded pipeline argument unresolved")
+var ErrCommitOutcomeUnknown = errors.New("sqlgen: commit outcome unknown: the transaction may or may not have been committed")
+var ErrCommittedResultUnreadable = errors.New("sqlgen: the pipeline's transaction committed, but reading its results failed")
+var ErrFlushInPipelineTx = errors.New("sqlgen: Flush must not be called inside PipelineTx; the transaction flushes the pipeline itself")
+var ErrLastInsertIDNotAvailable = errors.New("sqlgen: LastInsertId is not available on the $N dialects (PostgreSQL, CockroachDB, YugabyteDB); use INSERT ... RETURNING")
+var ErrRolledBack = errors.New("sqlgen: the Try block was rolled back")
+var ErrWireNotApplicable = errors.New("sqlgen: pipeline not applicable to the single-round-trip path")

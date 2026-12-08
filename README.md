@@ -106,6 +106,8 @@ listed in DOCS "Known divergences".
 make check            # gofmt, go vet (every module), fixtures and generated code up to date
 make gen              # regenerate the engine fixtures (integration/fixtures templates), then
                       # every generated package
+make api              # rewrite the checked-in exported API of the public packages
+                      # (internal/repolint/testdata/api), which make test compares with the source
 make test             # hermetic tests (SQLite + mock driver): at full size with the coverage
                       # gate, and under -race
 make engines-up       # start every real engine in containers (docker compose);

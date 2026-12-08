@@ -1,0 +1,19 @@
+package wire
+
+func RowsFromDriverRows(ctx context.Context, dRows driver.Rows) (*sql.Rows, error)
+type Flavored interface{ WireFlavor() genrt.WireFlavor }
+type Float4Rounder interface{ RoundsFloat4OnlyInBinary() bool }
+type ParamDescriber interface {
+	DescribeParams(ctx context.Context, sqls []string) ([][]string, error)
+}
+type Pipeliner interface {
+	ExecPipeline(ctx context.Context, ops []genrt.PipelineOp) error
+}
+type PreamblePipeliner interface {
+	Pipeliner
+	ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops []genrt.PipelineOp) error
+}
+type TryPipeliner interface{ RunsTryBlocks() bool }
+type TxPipeliner interface {
+	ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []genrt.PipelineOp) error
+}

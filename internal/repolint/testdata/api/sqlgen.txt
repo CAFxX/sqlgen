@@ -1,0 +1,145 @@
+package sqlgen
+
+const (
+	FallbackOther		= genrt.FallbackOther
+	FallbackNotWireConn	= genrt.FallbackNotWireConn
+	FallbackUserTx		= genrt.FallbackUserTx
+	FallbackStatement	= genrt.FallbackStatement
+	FallbackArgument	= genrt.FallbackArgument
+	FallbackTxOptions	= genrt.FallbackTxOptions
+	FallbackPacketSize	= genrt.FallbackPacketSize
+	FallbackServer		= genrt.FallbackServer
+	FallbackSession		= genrt.FallbackSession
+	FallbackWireOff		= genrt.FallbackWireOff
+	FallbackTry		= genrt.FallbackTry
+	FallbackProbing		= genrt.FallbackProbing
+	NumFallbackReasons	= genrt.NumFallbackReasons
+)
+const (
+	WirePreferred	= genrt.WirePreferred
+	WireRequired	= genrt.WireRequired
+	WireOff		= genrt.WireOff
+)
+func (c *IfChain[P]) Else(fn func(P)) *IfChain[P]
+func (c *IfChain[P]) ElseIf(cond PipelineCond, fn func(P)) *IfChain[P]
+func (c *IfChain[P]) Skipped() bool
+func (c *IfChain[P]) Taken(i int) bool
+func (c PipelineCond) And(other PipelineCond) PipelineCond
+func (c PipelineCond) Not() PipelineCond
+func (c PipelineCond) Or(other PipelineCond) PipelineCond
+func (d *DB) CacheStats() CacheStats
+func (d *DB) Close() error
+func (d *DB) InTx(ctx context.Context, fn func(tx *Tx) error, opts ...TxOption) error
+func (d *DB) Join(tx *sql.Tx) *Tx
+func (d *DB) Pipeline(ctx context.Context, fn func(p *Pipeline) error) error
+func (d *DB) PipelineTx(ctx context.Context, fn func(p *Pipeline) error, opts ...TxOption) error
+func (f *ExecFuture) AssertFound() *ExecFuture
+func (f *ExecFuture) AssertRows(n int64) *ExecFuture
+func (f *ExecFuture) Found() PipelineCond
+func (f *ExecFuture) Label(label string) *ExecFuture
+func (f *ExecFuture) LastInsertIDArg() Arg[int64]
+func (f *ExecFuture) NotFound() PipelineCond
+func (f *ExecFuture) Result() (sql.Result, error)
+func (f *ExecFuture) RowsAffected() (int64, error)
+func (f *ExecFuture) RowsEq(n int64) PipelineCond
+func (f *ExecFuture) RowsGe(n int64) PipelineCond
+func (f *ExecFuture) RowsGt(n int64) PipelineCond
+func (f *ExecFuture) RowsLe(n int64) PipelineCond
+func (f *ExecFuture) RowsLt(n int64) PipelineCond
+func (f *RowFuture[T]) Arg() Arg[T]
+func (f *RowFuture[T]) AssertFound() *RowFuture[T]
+func (f *RowFuture[T]) AssertRows(n int64) *RowFuture[T]
+func (f *RowFuture[T]) Found() PipelineCond
+func (f *RowFuture[T]) Get() (T, error)
+func (f *RowFuture[T]) Label(label string) *RowFuture[T]
+func (f *RowFuture[T]) NotFound() PipelineCond
+func (f *RowFuture[T]) RowsEq(n int64) PipelineCond
+func (f *RowFuture[T]) RowsGe(n int64) PipelineCond
+func (f *RowFuture[T]) RowsGt(n int64) PipelineCond
+func (f *RowFuture[T]) RowsLe(n int64) PipelineCond
+func (f *RowFuture[T]) RowsLt(n int64) PipelineCond
+func (f *SliceFuture[T]) AssertFound() *SliceFuture[T]
+func (f *SliceFuture[T]) AssertRows(n int64) *SliceFuture[T]
+func (f *SliceFuture[T]) Found() PipelineCond
+func (f *SliceFuture[T]) Get() ([]T, error)
+func (f *SliceFuture[T]) Label(label string) *SliceFuture[T]
+func (f *SliceFuture[T]) NotFound() PipelineCond
+func (f *SliceFuture[T]) RowsEq(n int64) PipelineCond
+func (f *SliceFuture[T]) RowsGe(n int64) PipelineCond
+func (f *SliceFuture[T]) RowsGt(n int64) PipelineCond
+func (f *SliceFuture[T]) RowsLe(n int64) PipelineCond
+func (f *SliceFuture[T]) RowsLt(n int64) PipelineCond
+func (p *Pipeline) Abort(err error)
+func (p *Pipeline) If(cond PipelineCond, fn func(*Pipeline)) *IfChain[*Pipeline]
+func (p *Pipeline) Try(fn func(*Pipeline)) *Try[*Pipeline]
+func (t *Try[P]) Committed() PipelineCond
+func (t *Try[P]) Else(fn func(P)) *Try[P]
+func (t *Try[P]) Err() error
+func (t *Try[P]) Label(label string) *Try[P]
+func (t *Try[P]) RolledBack() PipelineCond
+func (t *Tx) Close() error
+func (t *Tx) InTx(ctx context.Context, fn func(tx *Tx) error) error
+func (t *Tx) Run(ctx context.Context, fn func(p *Pipeline)) error
+func (t *Tx) SQL() *sql.Tx
+func AppendTo[T any](dst []T, seq iter.Seq2[T, error]) ([]T, error)
+func DefaultRetryPolicy() TxRetryPolicy
+func FromSeq[T any](seq iter.Seq[T]) iter.Seq2[T, error]
+func FromSlice[T any](items []T) iter.Seq2[T, error]
+func Isolation(level sql.IsolationLevel) TxOption
+func MapSeq2[In, Out any](seq iter.Seq2[In, error], fn func(In) (Out, error)) iter.Seq2[Out, error]
+func Null[T any]() Arg[*T]
+func Open(db *sql.DB, opts ...CacheOption) *DB
+func ReadOnly() TxOption
+func Val[T any](v T) Arg[T]
+func WithMaxBatchParams(n int) CacheOption
+func WithMaxPreparedStmts(n int) CacheOption
+func WithMaxSQLVariants(n int) CacheOption
+func WithPrepared(enabled bool) CacheOption
+func WithTxRetry(policy TxRetryPolicy) TxOption
+func WithWire(mode WireMode) CacheOption
+func WrapConnector(base driver.Connector) driver.Connector
+type ArgError = genrt.ArgError
+type Arg[T any] = genrt.Arg[T]
+type AssertionError = genrt.AssertionError
+type CacheOption = genrt.CacheOption
+type CacheStats = genrt.CacheStats
+type CollectionTooLargeError = genrt.CollectionTooLargeError
+type DB struct{}
+type ExecFuture genrt.ExecFuture
+type FallbackReason = genrt.FallbackReason
+type Handle interface{ genrt.Handle }
+type IfChain[P any] genrt.IfChain[P]
+type Pipeline genrt.Pipeline
+type PipelineCond genrt.PipelineCond
+type PipelineRanError = genrt.PipelineRanError
+type Query = genrt.Query
+type RolledBackError = genrt.RolledBackError
+type RowFuture[T any] genrt.RowFuture[T]
+type SliceFuture[T any] genrt.SliceFuture[T]
+type Try[P any] genrt.Try[P]
+type Tx struct{}
+type TxFailedError = genrt.TxFailedError
+type TxOption = genrt.TxOption
+type TxRetryPolicy = genrt.TxRetryPolicy
+type WireMode = genrt.WireMode
+type WireRequiredError = genrt.WireRequiredError
+var (
+	ErrEmptySliceParam		= genrt.ErrEmptySliceParam
+	ErrUninitializedQuery		= genrt.ErrUninitializedQuery
+	ErrAssertionFailed		= genrt.ErrAssertionFailed
+	ErrNilArgument			= genrt.ErrNilArgument
+	ErrFutureNotReady		= genrt.ErrFutureNotReady
+	ErrPipelineRan			= genrt.ErrPipelineRan
+	ErrBranchNotTaken		= genrt.ErrBranchNotTaken
+	ErrRolledBack			= genrt.ErrRolledBack
+	ErrInvalidArgument		= genrt.ErrInvalidArgument
+	ErrCollectionTooLarge		= genrt.ErrCollectionTooLarge
+	ErrArgUnresolved		= genrt.ErrArgUnresolved
+	ErrCommittedResultUnreadable	= genrt.ErrCommittedResultUnreadable
+	ErrCommitOutcomeUnknown		= genrt.ErrCommitOutcomeUnknown
+	ErrTxRollbackOnly		= genrt.ErrTxRollbackOnly
+	ErrTxAborted			= genrt.ErrTxAborted
+	ErrFlushInPipelineTx		= genrt.ErrFlushInPipelineTx
+	ErrLastInsertIDNotAvailable	= genrt.ErrLastInsertIDNotAvailable
+	ErrWireNotApplicable		= genrt.ErrWireNotApplicable
+)

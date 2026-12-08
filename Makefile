@@ -37,7 +37,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -74,6 +74,11 @@ check:
 gen:
 	cd internal/integration && go run ./fixtures
 	scripts/sqlgen-all.sh
+
+# Rewrite the snapshots of the public packages' exported API (internal/repolint/testdata/api), which a test
+# compares with the source.
+api:
+	SQLGEN_UPDATE_API=1 go test -count=1 -run '^TestPublicAPI$$' ./internal/repolint
 
 # The flagship marketplace example (nested module ./examples/marketplace) against PostgreSQL 18: every test
 # creates a throwaway database (dropped afterwards) on the server named by SQLGEN_POSTGRES18_DSN, and

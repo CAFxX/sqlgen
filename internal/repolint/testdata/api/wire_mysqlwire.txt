@@ -1,0 +1,5 @@
+package mysqlwire
+
+func Connector(cfg *mysql.Config) (driver.Connector, error)
+func NewConnector(dsn string) (driver.Connector, error)
+func OpenDB(dsn string) (*sql.DB, error)
