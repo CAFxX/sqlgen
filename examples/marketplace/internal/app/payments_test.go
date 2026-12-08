@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/CAFxX/sqlgen"
@@ -934,34 +936,63 @@ func TestNotificationsThatDoNotFit(t *testing.T) {
 	w.check(t)
 }
 
-// A notification that is not signed with the marketplace's secret, or is not one, is not stored.
+// A notification that is not signed with the secret of the marketplace it is delivered to, is not
+// one, or is too large, is not stored.
 func TestNotificationsAreVerifiedBeforeAnythingIsStored(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	s := w.sell(t, "", map[int]int64{0: 1})
+	// Every marketplace has its own secret, and one has none.
+	other, silent := w.d.NewTenant(t), w.d.NewTenant(t)
+	pay := app.NewPayments(w.db, w.fake, func(tenant platform.TenantID) []byte {
+		return map[platform.TenantID][]byte{w.Tenant: []byte(secret),
+			other: []byte("the other's")}[tenant]
+	})
 	good := map[string]any{"id": "1", "type": "declined", "payment": s.Payment,
 		"provider_payment": "p", "amount_minor": 700, "currency": "EUR"}
 	m := notification(t, secret, good)
+	// sized is a signed notification of exactly n bytes, about no payment of anyone.
+	sized := func(n int) fakepay.Message {
+		fields := maps.Clone(good)
+		fields["payment"], fields["pad"] = platform.PublicID{1}, ""
+		fields["pad"] = strings.Repeat("x", n-len(notification(t, secret, fields).Body))
+		return notification(t, secret, fields)
+	}
+	stored := func() (n int) {
+		t.Helper()
+		if err := w.super.QueryRow(`SELECT count(*) FROM payments.inbox
+			WHERE tenant_id IN ($1, $2, $3)`, w.Tenant, other, silent).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 	for name, tc := range map[string]struct {
+		to      platform.TenantID
 		message fakepay.Message
 		want    error
 	}{
-		"another secret": {notification(t, "guess", good), payments.ErrSignature},
-		"no signature":   {fakepay.Message{Body: m.Body}, payments.ErrSignature},
-		"an altered body": {fakepay.Message{Body: append(slices.Clone(m.Body), ' '),
+		"another secret": {w.Tenant, notification(t, "guess", good), payments.ErrSignature},
+		"no signature":   {w.Tenant, fakepay.Message{Body: m.Body}, payments.ErrSignature},
+		"an altered body": {w.Tenant, fakepay.Message{Body: append(slices.Clone(m.Body), ' '),
 			Signature: m.Signature}, payments.ErrSignature},
-		"not one": {notification(t, secret, map[string]any{"id": "1"}),
+		"another marketplace":       {other, m, payments.ErrSignature},
+		"a marketplace without one": {silent, m, payments.ErrSignature},
+		"not one": {w.Tenant, notification(t, secret, map[string]any{"id": "1"}),
+			payments.ErrNotification},
+		"too large": {w.Tenant, sized(payments.MaxNotificationBytes + 1),
 			payments.ErrNotification},
 	} {
-		_, err := w.pay.Notify(ctx, w.Tenant, tc.message.Body, tc.message.Signature)
+		_, err := pay.Notify(ctx, tc.to, tc.message.Body, tc.message.Signature)
 		if !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
 		}
 	}
-	var stored int
-	if err := w.DB().QueryRow(`SELECT count(*) FROM payments.inbox WHERE tenant_id = $1`,
-		w.Tenant).Scan(&stored); err != nil || stored != 0 {
-		t.Errorf("%d notifications stored (%v)", stored, err)
+	if n := stored(); n != 0 {
+		t.Errorf("%d notifications stored", n)
+	}
+	largest := w.notify(t, sized(payments.MaxNotificationBytes))
+	if largest.Outcome != payments.Rejected || stored() != 1 {
+		t.Errorf("the largest notification: %+v, %d stored", largest, stored())
 	}
 	w.check(t)
 }
