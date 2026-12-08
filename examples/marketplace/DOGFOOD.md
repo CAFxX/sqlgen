@@ -191,7 +191,7 @@ Proposed: `{?Name: ... | otherwise ...}`.
 ### 13. On a pool of one connection a one-round-trip read takes three turns (low, documented)
 
 With `db.SetMaxOpenConns(1)` a warm product, category or front page took 3 turns instead of 1 (a cold product page 4
-instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`genrt/pipeline.go`) never
+instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`genrt/flush.go`) never
 borrowed the only connection of a pool for a batch (`MaxOpenConnections == 1`), so `PipelineTx` began an ordinary
 transaction and sent the operations inside it: `BEGIN`, the batch, `COMMIT`. DOCS 3.4 listed it. Nothing told the
 application: the flush still counted as a wire pipeline, so `sqlgen.WireRequired` accepted it and `CacheStats` looked
