@@ -2,17 +2,17 @@
 // over the modules' typed steps, run as ONE transaction (and, on the wire path, one network round
 // trip):
 //
-//	err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+//	err := db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 //	    cat, sel := catalog.In(p, tenant), sellers.In(p, tenant)
 //	    id := sel.OpenSeller(...)            // a step: returns a future
 //	    sel.SetFulfillmentLocation(id.Arg()) // a later step takes the value (on the server)
-//	    p.If(cond, func(p *runtime.Pipeline) { ... })
+//	    p.If(cond, func(p *sqlgen.Pipeline) { ... })
 //	    return nil                           // only queues: the pipeline runs on return
 //	})
 //
 // Rules of the idiom: the orchestrator owns the transaction (platform.DB.Read / Write); modules
 // contribute steps (In(p, tenant).Step(...)) and never reach into each other's tables; values flow
-// between steps as runtime.Arg; p is the shared *runtime.Pipeline (no module owns it: every
+// between steps as sqlgen.Arg; p is the shared *sqlgen.Pipeline (no module owns it: every
 // module's In takes it), so branches are p.If on a future's condition, and the arm's closure
 // receives the same type; an assertion on a step (AssertRows, AssertFound) aborts and rolls back
 // the whole pipeline; the callback is pure queuing, so the retry policy of Write can run it again.
@@ -22,12 +22,12 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // App holds the use cases of the marketplace.
@@ -60,8 +60,8 @@ type OnboardedSeller struct{ PartyID, SellerID int64 }
 // location) rolls everything back.
 func (a *App) OnboardSeller(ctx context.Context, tenant platform.TenantID,
 	in SellerApplication) (OnboardedSeller, error) {
-	var party, seller *runtime.RowFuture[int64]
-	err := a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var party, seller *sqlgen.RowFuture[int64]
+	err := a.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		people, sel, log := tenants.In(p, tenant), sellers.In(p, tenant), audit.In(p, tenant)
 
 		ref := optional(in.ExternalRef)
@@ -101,14 +101,14 @@ type PublishResult struct {
 // choosing between the two outcomes.
 func (a *App) PublishListing(ctx context.Context, tenant platform.TenantID, listing int64,
 	actor *int64) (PublishResult, error) {
-	var live *runtime.SliceFuture[sellers.PublishedListing]
-	var blockers *runtime.SliceFuture[sellers.PublishBlocker]
-	err := a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var live *sqlgen.SliceFuture[sellers.PublishedListing]
+	var blockers *sqlgen.SliceFuture[sellers.PublishBlocker]
+	err := a.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		live = sellers.In(p, tenant).Publish([]int64{listing})
-		p.If(live.Found(), func(p *runtime.Pipeline) {
-			audit.In(p, tenant).Record(actor, "listing.published", "listing", runtime.Val(listing),
+		p.If(live.Found(), func(p *sqlgen.Pipeline) {
+			audit.In(p, tenant).Record(actor, "listing.published", "listing", sqlgen.Val(listing),
 				audit.NoDetails).AssertRows(1)
-		}).Else(func(p *runtime.Pipeline) {
+		}).Else(func(p *sqlgen.Pipeline) {
 			blockers = sellers.In(p, tenant).PublishBlockers(listing)
 		})
 		return nil
@@ -128,11 +128,11 @@ func (a *App) PublishListing(ctx context.Context, tenant platform.TenantID, list
 // transaction.
 func (a *App) PublishListings(ctx context.Context, tenant platform.TenantID, listings []int64,
 	actor *int64) error {
-	return a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	return a.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		sel, log := sellers.In(p, tenant), audit.In(p, tenant)
 		sel.Publish(listings).AssertRows(int64(len(listings))).Label("publish batch")
 		for _, id := range listings {
-			log.Record(actor, "listing.published", "listing", runtime.Val(id), audit.NoDetails)
+			log.Record(actor, "listing.published", "listing", sqlgen.Val(id), audit.NoDetails)
 		}
 		return nil
 	})
@@ -143,11 +143,11 @@ func (a *App) PublishListings(ctx context.Context, tenant platform.TenantID, lis
 func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, seller int64,
 	reason string, actor *int64) (paused int64, err error) {
 	var suspension *sellers.Suspension
-	err = a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	err = a.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		sel, log := sellers.In(p, tenant), audit.In(p, tenant)
 		suspension = sel.Suspend(seller, reason)
 		details, _ := json.Marshal(map[string]string{"reason": reason})
-		log.Record(actor, "seller.suspended", "seller", runtime.Val(seller), details)
+		log.Record(actor, "seller.suspended", "seller", sqlgen.Val(seller), details)
 		return nil
 	})
 	if err != nil {
@@ -163,13 +163,13 @@ func (a *App) SuspendSeller(ctx context.Context, tenant platform.TenantID, selle
 // change to the price in force (a retry) changes nothing and records nothing.
 func (a *App) ChangePrice(ctx context.Context, tenant platform.TenantID, listing, priceMinor int64,
 	actor *int64) error {
-	return a.db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	return a.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		changed := sellers.In(p, tenant).ChangePrice(listing, priceMinor,
 			pricing.FollowAskingPrices)
-		p.If(changed.Found(), func(p *runtime.Pipeline) {
+		p.If(changed.Found(), func(p *sqlgen.Pipeline) {
 			details, _ := json.Marshal(map[string]int64{"price_minor": priceMinor})
 			audit.In(p, tenant).Record(actor, "listing.price_changed", "listing",
-				runtime.Val(listing), details)
+				sqlgen.Val(listing), details)
 		})
 		return nil
 	})

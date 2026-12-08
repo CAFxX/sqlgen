@@ -8,11 +8,11 @@ import (
 	"os"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -26,8 +26,8 @@ func TestRecordWithForwardedSubjectAndHistory(t *testing.T) {
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
 
-	var party, user *runtime.RowFuture[int64]
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var party, user *sqlgen.RowFuture[int64]
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		people, log := tenants.In(p, tenant), audit.In(p, tenant)
 		party = people.RegisterPerson("Ada", "Lovelace", nil)
 		user = people.CreateUser(party.Arg(), "ada@example.com")
@@ -39,10 +39,10 @@ func TestRecordWithForwardedSubjectAndHistory(t *testing.T) {
 	subject, _ := party.Get()
 	actor, _ := user.Get()
 
-	var history *runtime.SliceFuture[audit.Entry]
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var history *sqlgen.SliceFuture[audit.Entry]
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		log := audit.In(p, tenant)
-		log.Record(&actor, "party.renamed", "party", runtime.Val(subject), json.RawMessage(
+		log.Record(&actor, "party.renamed", "party", sqlgen.Val(subject), json.RawMessage(
 			`{"to":"Ada King"}`)).AssertRows(1)
 		history = log.History("party", subject, 10)
 		return nil

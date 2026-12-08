@@ -20,11 +20,11 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/mysqlwire"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
-	"github.com/CAFxX/sqlgen/runtime/wire"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 var myNetSeq atomic.Int64
@@ -102,8 +102,8 @@ func myWarmCompanion(t testing.TB, db *sql.DB) {
 			return fmt.Errorf("%T is not a wire.TxPipeliner", dc)
 		}
 		err := tp.ExecTxPipeline(ctx, nil,
-			[]rt.PipelineOp{{Desc: myWarmDesc, Decorators: rt.OpDecorators{AssertRows: -1}}})
-		if errors.Is(err, rt.ErrWireNotApplicable) {
+			[]genrt.PipelineOp{{Desc: myWarmDesc, Decorators: genrt.OpDecorators{AssertRows: -1}}})
+		if errors.Is(err, genrt.ErrWireNotApplicable) {
 			return nil
 		}
 		return err
@@ -155,15 +155,16 @@ func myConnID(t testing.TB, db *sql.DB) int64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cache := rt.NewStmtCache()
+	cache := genrt.NewStmtCache()
 	defer cache.Close()
-	var f *rt.RowFuture[int64]
-	if err := rt.RunPipelineTx(ctx, db, cache, nil, true, rt.EngineMySQL, nil, nil, func(p *rt.Pipeline) error {
-		f = rt.QueueRow[int64](p, myConnIDDesc.StmtID, myConnIDDesc, rt.RenderInput{},
-			rt.MakeVariantKey(myConnIDDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil,
-			func(s rt.RowScanner, d *int64) error { return s.Scan(d) })
-		return nil
-	}); err != nil {
+	var f *genrt.RowFuture[int64]
+	if err := genrt.RunPipelineTx(ctx, db, cache, nil, true, genrt.EngineMySQL, nil, nil,
+		func(p *genrt.Pipeline) error {
+			f = genrt.QueueRow[int64](p, myConnIDDesc.StmtID, myConnIDDesc, genrt.RenderInput{},
+				genrt.MakeVariantKey(myConnIDDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil,
+				func(s genrt.RowScanner, d *int64) error { return s.Scan(d) })
+			return nil
+		}); err != nil {
 		t.Fatal(err)
 	}
 	id, err := f.Get()
@@ -175,9 +176,9 @@ func myConnID(t testing.TB, db *sql.DB) int64 {
 
 // myConnIDOp is an operation that stores the CONNECTION_ID() of the session it runs on in *id, for a batch
 // sent through wire.TxPipeliner directly.
-func myConnIDOp(id *int64) rt.PipelineOp {
-	return rt.PipelineOp{
-		Desc: myConnIDDesc, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1},
+func myConnIDOp(id *int64) genrt.PipelineOp {
+	return genrt.PipelineOp{
+		Desc: myConnIDDesc, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1},
 		ScanWireRows: func(rows *sql.Rows) (int64, error) {
 			var n int64
 			for rows.Next() {
@@ -202,44 +203,44 @@ func myErrNum(err error) uint16 {
 
 // --- hand-written statement descriptors -------------------------------------------------------------
 
-func myStaticDesc(id uint32, name string, verb rt.StmtVerb, sql string) *rt.QueryDescriptor {
-	return &rt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: sql, Segments: []string{sql}}
+func myStaticDesc(id uint32, name string, verb genrt.StmtVerb, sql string) *genrt.QueryDescriptor {
+	return &genrt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: sql, Segments: []string{sql}}
 }
 
 var (
 	// DO SLEEP(?): a long-running operation (an exec: it has no result set, which keeps the batch simple).
-	mySleepDesc = &rt.QueryDescriptor{
-		Name: "Sleep", StmtID: 9001, StmtVerb: rt.VerbOther,
-		StaticSQL: "DO SLEEP(?)", Segments: []string{"DO SLEEP(", ")"}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+	mySleepDesc = &genrt.QueryDescriptor{
+		Name: "Sleep", StmtID: 9001, StmtVerb: genrt.VerbOther,
+		StaticSQL: "DO SLEEP(?)", Segments: []string{"DO SLEEP(", ")"}, Slots: []genrt.Slot{{Kind: genrt.SlotScalar}},
 	}
 	// DO GET_LOCK(?, 60) parks the pipeline until the test releases the user lock; DO RELEASE_LOCK(?) gives
 	// it back (a condition to wait on instead of a sleep).
-	myParkDesc = &rt.QueryDescriptor{
-		Name: "Park", StmtID: 9009, StmtVerb: rt.VerbOther,
+	myParkDesc = &genrt.QueryDescriptor{
+		Name: "Park", StmtID: 9009, StmtVerb: genrt.VerbOther,
 		StaticSQL: "DO GET_LOCK(?, 60)", Segments: []string{"DO GET_LOCK(", ", 60)"},
-		Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+		Slots: []genrt.Slot{{Kind: genrt.SlotScalar}},
 	}
-	myUnparkDesc = &rt.QueryDescriptor{
-		Name: "Unpark", StmtID: 9010, StmtVerb: rt.VerbOther,
+	myUnparkDesc = &genrt.QueryDescriptor{
+		Name: "Unpark", StmtID: 9010, StmtVerb: genrt.VerbOther,
 		StaticSQL: "DO RELEASE_LOCK(?)", Segments: []string{"DO RELEASE_LOCK(", ")"},
-		Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+		Slots: []genrt.Slot{{Kind: genrt.SlotScalar}},
 	}
 	// DO SLEEP(5) alone returns 1 and no error when KILL QUERY interrupts it; as part of a larger statement
 	// the interruption is error 1317.
-	myKillableDesc = myStaticDesc(9005, "Killable", rt.VerbUpdate,
+	myKillableDesc = myStaticDesc(9005, "Killable", genrt.VerbUpdate,
 		"UPDATE sg_items SET score = score WHERE id = 2 AND SLEEP(5) = 0")
-	myConnIDDesc     = myStaticDesc(9006, "ConnID", rt.VerbSelect, "SELECT CONNECTION_ID()")
-	myDeallocDesc    = myStaticDesc(9007, "Dealloc", rt.VerbOther, "DEALLOCATE PREPARE sqlgen_s")
-	myWarmDesc       = myStaticDesc(9008, "Warm", rt.VerbOther, "DO 0")
-	myBadSyntaxDesc  = myStaticDesc(9002, "BadSyntax", rt.VerbUpdate, "UPDATE sg_items SETT score = 1")
-	myMissingDesc    = myStaticDesc(9003, "MissingTable", rt.VerbUpdate, "UPDATE sg_missing_table SET x = 1")
-	myTouchStructArg = &rt.QueryDescriptor{
-		Name: "TouchStructArg", StmtID: 9004, StmtVerb: rt.VerbUpdate,
+	myConnIDDesc     = myStaticDesc(9006, "ConnID", genrt.VerbSelect, "SELECT CONNECTION_ID()")
+	myDeallocDesc    = myStaticDesc(9007, "Dealloc", genrt.VerbOther, "DEALLOCATE PREPARE sqlgen_s")
+	myWarmDesc       = myStaticDesc(9008, "Warm", genrt.VerbOther, "DO 0")
+	myBadSyntaxDesc  = myStaticDesc(9002, "BadSyntax", genrt.VerbUpdate, "UPDATE sg_items SETT score = 1")
+	myMissingDesc    = myStaticDesc(9003, "MissingTable", genrt.VerbUpdate, "UPDATE sg_missing_table SET x = 1")
+	myTouchStructArg = &genrt.QueryDescriptor{
+		Name: "TouchStructArg", StmtID: 9004, StmtVerb: genrt.VerbUpdate,
 		StaticSQL: "UPDATE sg_items SET score = score + ? WHERE id = ?",
 		Segments:  []string{"UPDATE sg_items SET score = score + ", " WHERE ", "id = ", "", ""},
-		Slots: []rt.Slot{
-			{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardOpen},
-			{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardClose},
+		Slots: []genrt.Slot{
+			{Kind: genrt.SlotScalar}, {Kind: genrt.SlotBranchGuardOpen},
+			{Kind: genrt.SlotScalar}, {Kind: genrt.SlotBranchGuardClose},
 		},
 	}
 )
@@ -333,19 +334,19 @@ func TestRealEngineMySQLParkingSurvivesStatementsThatAreNotUTF8(t *testing.T) {
 }
 
 func myRawArgs(args ...any) *[]any {
-	b := rt.AcquireArgsCap(len(args))
+	b := genrt.AcquireArgsCap(len(args))
 	*b = append(*b, args...)
 	return b
 }
 
 // myQueue queues a hand-written exec statement on p.
-func myQueue(p *myq.Pipeline, desc *rt.QueryDescriptor, args ...any) *runtime.ExecFuture {
-	return (*runtime.ExecFuture)((*rt.Pipeline)(p.Runtime()).QueueExec(desc.StmtID, desc, rt.RenderInput{},
-		rt.MakeVariantKey(desc.StmtID, 0, 0, 0), nil, myRawArgs(args...), nil))
+func myQueue(p *myq.Pipeline, desc *genrt.QueryDescriptor, args ...any) *sqlgen.ExecFuture {
+	return (*sqlgen.ExecFuture)((*genrt.Pipeline)(p.Runtime()).QueueExec(desc.StmtID, desc, genrt.RenderInput{},
+		genrt.MakeVariantKey(desc.StmtID, 0, 0, 0), nil, myRawArgs(args...), nil))
 }
 
 // myQueueSleep queues DO SLEEP(secs).
-func myQueueSleep(p *myq.Pipeline, secs int64) *runtime.ExecFuture {
+func myQueueSleep(p *myq.Pipeline, secs int64) *sqlgen.ExecFuture {
 	return myQueue(p, mySleepDesc, secs)
 }
 
@@ -466,8 +467,8 @@ func (c myTurnCase) wireTurns(e engine) int64 {
 }
 
 func myIsAssertion(err error) bool {
-	var ae *runtime.AssertionError
-	return errors.As(err, &ae) && errors.Is(err, runtime.ErrAssertionFailed)
+	var ae *sqlgen.AssertionError
+	return errors.As(err, &ae) && errors.Is(err, sqlgen.ErrAssertionFailed)
 }
 
 var myErrAbortStop = errors.New("turn-count abort")

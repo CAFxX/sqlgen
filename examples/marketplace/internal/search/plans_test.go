@@ -3,12 +3,12 @@ package search_test
 import (
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/search"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // What a search reads must not depend on what the planner knows of the marketplace. A planner that
@@ -26,9 +26,9 @@ const searchRows = `SELECT
 func TestSearchWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 	t.Parallel()
 	testpg.EachKnowledge(t, searchRows, func(t *testing.T, d *testpg.DB, tn seed.Tenant,
-		run func(string, bool, func(*runtime.Pipeline))) {
+		run func(string, bool, func(*sqlgen.Pipeline))) {
 		for name, r := range searches(t, d, tn.Categories["electronics"]) {
-			run(name, true, func(p *runtime.Pipeline) { search.In(p, tn.ID).Search(r) })
+			run(name, true, func(p *sqlgen.Pipeline) { search.In(p, tn.ID).Search(r) })
 		}
 	})
 }
@@ -40,7 +40,7 @@ func TestSearchWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 func TestWriteGuardWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 	t.Parallel()
 	testpg.EachKnowledge(t, searchRows, func(t *testing.T, d *testpg.DB, tn seed.Tenant,
-		run func(string, bool, func(*runtime.Pipeline))) {
+		run func(string, bool, func(*sqlgen.Pipeline))) {
 		var products []catalog.ProductInput
 		for category, slugs := range tn.ByCategory {
 			for _, slug := range slugs {
@@ -48,10 +48,10 @@ func TestWriteGuardWorkGrowsWithTheDataWhateverThePlannerKnows(t *testing.T) {
 					CategorySlug: category})
 			}
 		}
-		run("a re-import of every product", false, func(p *runtime.Pipeline) {
+		run("a re-import of every product", false, func(p *sqlgen.Pipeline) {
 			catalog.In(p, tn.ID).ImportProducts(products)
 		})
-		run("a move of a subtree", false, func(p *runtime.Pipeline) {
+		run("a move of a subtree", false, func(p *sqlgen.Pipeline) {
 			// still under electronics: the attributes of what it holds still apply
 			keyboards := tn.Categories["keyboards"]
 			catalog.In(p, tn.ID).MoveCategory(tn.Categories["audio"], &keyboards)

@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/a"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/b"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 type transient struct{}
@@ -59,7 +59,7 @@ func TestPackagesShareOneRetriedInTx(t *testing.T) {
 			inner++
 			_, err := c.Touch(ctx, "c", 3)
 			return err
-		}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+		}, sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 		if err != nil {
 			return err
 		}
@@ -67,7 +67,7 @@ func TestPackagesShareOneRetriedInTx(t *testing.T) {
 			return transient{}
 		}
 		return nil
-	}, runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: 2}))
+	}, sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: 2}))
 	if err != nil || attempts != 2 || inner != 2 {
 		t.Fatalf("err = %v, attempts = %d, inner = %d; want 2 attempts of one scope, nothing retried inside", err, attempts, inner)
 	}
@@ -95,7 +95,7 @@ func TestPackagesShareOneRetriedInTx(t *testing.T) {
 			return err
 		}
 		return errStop
-	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+	}, sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 	if !errors.Is(err, errStop) || attempts != 1 {
 		t.Fatalf("err = %v, attempts = %d", err, attempts)
 	}
@@ -128,11 +128,11 @@ func TestJoinedViewsRefuseTxOptions(t *testing.T) {
 		cat := qb.WithTx(o.Tx())
 		defer cat.Close()
 		ran := false
-		if err := cat.InTx(ctx, ro, func(c *b.Queries) error { ran = true; return nil }); !errors.Is(err, runtime.ErrInvalidArgument) || ran {
+		if err := cat.InTx(ctx, ro, func(c *b.Queries) error { ran = true; return nil }); !errors.Is(err, sqlgen.ErrInvalidArgument) || ran {
 			t.Errorf("InTx with options on a joined view: err = %v, ran = %v", err, ran)
 		}
 		err := cat.PipelineTx(ctx, ro, func(p *b.Pipeline) error { ran = true; return nil })
-		if !errors.Is(err, runtime.ErrInvalidArgument) || ran {
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) || ran {
 			t.Errorf("PipelineTx with options on a joined view: err = %v, ran = %v", err, ran)
 		}
 		return nil

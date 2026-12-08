@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
@@ -18,7 +19,6 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -61,9 +61,9 @@ func newSeller(t *testing.T, a *app.App, tenant platform.TenantID, n string) app
 // compared.
 func sellerState(t *testing.T, db *platform.DB, tenant platform.TenantID, seller int64) string {
 	t.Helper()
-	var s *runtime.RowFuture[sellers.Seller]
-	var h *runtime.SliceFuture[audit.Entry]
-	if err := db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+	var s *sqlgen.RowFuture[sellers.Seller]
+	var h *sqlgen.SliceFuture[audit.Entry]
+	if err := db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		s, h = sellers.In(p, tenant).Seller(seller), audit.In(p, tenant).History("seller", seller,
 			10)
 		return nil
@@ -132,14 +132,14 @@ func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 		// The guard of ActivateSeller, not a constraint of an earlier step: the party and the
 		// seller are created, the location is not, and the activation's row-count assertion aborts
 		// all of it.
-		err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		err := db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 			people, sel := tenants.In(p, tenant), sellers.In(p, tenant)
 			party := people.RegisterPerson("No", "Where", ptr("ref-nowhere"))
 			seller := sel.OpenSeller(party.Arg(), "nowhere").AssertFound()
 			sel.Activate(seller.Arg()).AssertRows(1).Label("activate seller")
 			return nil
 		})
-		var ae *runtime.AssertionError
+		var ae *sqlgen.AssertionError
 		if !errors.As(err, &ae) || ae.Label != "activate seller" || ae.Got != 0 {
 			t.Fatalf("err = %v, want the activation assertion", err)
 		}
@@ -161,8 +161,8 @@ func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
 func listing(t *testing.T, d *testpg.DB, db *platform.DB, tenant platform.TenantID, seller int64,
 	sku string, price int64) (id, product int64) {
 	t.Helper()
-	var f *runtime.SliceFuture[sellers.ListingRef]
-	if err := db.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var f *sqlgen.SliceFuture[sellers.ListingRef]
+	if err := db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		f = sellers.In(p, tenant).ImportListings(seller, []sellers.ListingInput{
 			{VariantSKU: sku, SellerSKU: "L-" + sku, Condition: sellers.ConditionNew,
 				PriceMinor: price}}, pricing.FollowAskingPrices).AssertRows(1)
@@ -201,7 +201,7 @@ func TestPublishListing(t *testing.T) {
 		if _, err := a.SuspendSeller(ctx, tn.ID, dark.SellerID, "under review", nil); err != nil {
 			t.Fatal(err)
 		}
-		if err := db.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		if err := db.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 			catalog.In(p, tn.ID).Retire(retiredProduct).AssertRows(1)
 			return nil
 		}); err != nil {
@@ -225,8 +225,8 @@ func TestPublishListing(t *testing.T) {
 			}
 			out[name] = fmt.Sprint(r.Published, why)
 		}
-		var h *runtime.SliceFuture[audit.Entry]
-		db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		var h *sqlgen.SliceFuture[audit.Entry]
+		db.Read(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 			h = audit.In(p, tn.ID).History("listing", okListing, 10)
 			return nil
 		})
@@ -347,7 +347,7 @@ func TestSuspendSeller(t *testing.T) {
 
 	// A second suspension finds the seller already suspended and writes nothing.
 	_, err := a.SuspendSeller(ctx, tn.ID, seller, "again", nil)
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	if !errors.As(err, &ae) || ae.Label != "suspend seller" {
 		t.Fatalf("suspending twice: %v", err)
 	}
@@ -363,9 +363,9 @@ func TestSuspendSeller(t *testing.T) {
 		ids = append(ids, id)
 	}
 	r.Close()
-	if err := db.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+	if err := db.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 		s := sellers.In(p, tn.ID)
-		s.Activate(runtime.Val(seller)).AssertRows(1)
+		s.Activate(sqlgen.Val(seller)).AssertRows(1)
 		s.Publish(ids).AssertRows(int64(len(ids)))
 		return nil
 	}); err != nil {
@@ -394,7 +394,7 @@ func TestPublishListingsIsAllOrNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := a.PublishListings(ctx, tn.ID, ids, nil)
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	if !errors.As(err, &ae) || ae.Label != "publish batch" || ae.Want != 3 || ae.Got != 2 {
 		t.Fatalf("err = %v", err)
 	}
@@ -461,8 +461,8 @@ func TestAskingPriceWritesLeaveThePastAlone(t *testing.T) {
 	})
 	instants, prices = append(instants, clock()), append(prices, 2000)
 	for i, at := range instants {
-		var f *runtime.SliceFuture[pricing.Quoted]
-		if err := db.Read(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		var f *sqlgen.SliceFuture[pricing.Quoted]
+		if err := db.Read(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 			var err error
 			f, err = pricing.In(p, tn.ID).Quote(pricing.At(at), []int64{id})
 			return err

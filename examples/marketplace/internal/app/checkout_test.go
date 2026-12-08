@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // ---- A shop to buy in ----
@@ -54,7 +54,7 @@ func get[T any](v T, err error) func(testing.TB) T {
 	}
 }
 
-func (s *shop) write(t testing.TB, queue func(p *runtime.Pipeline) error) {
+func (s *shop) write(t testing.TB, queue func(p *sqlgen.Pipeline) error) {
 	t.Helper()
 	if err := s.db.Write(ctx, s.Tenant, queue); err != nil {
 		t.Fatal(err)
@@ -87,7 +87,7 @@ func (s *shop) receive(t testing.TB, it item, units int64) {
 	}
 	lines := get(inventory.NewLines(inventory.Line{Variant: it.variant, Seller: it.seller,
 		Quantity: units}))(t)
-	s.write(t, func(p *runtime.Pipeline) error {
+	s.write(t, func(p *sqlgen.Pipeline) error {
 		_, err := inventory.In(p, s.Tenant).Receive(lines, fmt.Sprint("r", references.Add(1)))
 		return err
 	})
@@ -132,7 +132,7 @@ func (s *shop) promotion(t testing.TB, d pricing.Discount, seller *int64, code s
 	t.Helper()
 	win := get(pricing.NewWindow(time.Now().Add(-time.Hour), nil))(t)
 	spec := get(pricing.NewPromotion("promotion "+code, d, win, seller, code != ""))(t)
-	s.write(t, func(p *runtime.Pipeline) error {
+	s.write(t, func(p *sqlgen.Pipeline) error {
 		id := pricing.In(p, s.Tenant).CreatePromotion(spec)
 		if code != "" {
 			coupon := get(pricing.NewCoupon(get(pricing.ParseCouponCode(code))(t), max,
@@ -157,8 +157,8 @@ type cartLine struct {
 // fill puts the lines in the buyer's cart in one pipeline and returns the cart's revision.
 func (s *shop) fill(t testing.TB, buyer int64, lines ...cartLine) int64 {
 	t.Helper()
-	var rev *runtime.RowFuture[int64]
-	s.write(t, func(p *runtime.Pipeline) (err error) {
+	var rev *sqlgen.RowFuture[int64]
+	s.write(t, func(p *sqlgen.Pipeline) (err error) {
 		for _, l := range lines {
 			rev, err = orders.In(p, s.Tenant).PutInCart(buyer, l.it.listing, l.quantity)
 			if err != nil {
@@ -395,8 +395,8 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 		t.Fatalf("another buyer read the order: %v", err)
 	}
 	holds := get(func() ([]inventory.Reservation, error) {
-		var f *runtime.SliceFuture[inventory.Reservation]
-		err := s.db.Read(ctx, s.Tenant, func(p *runtime.Pipeline) error {
+		var f *sqlgen.SliceFuture[inventory.Reservation]
+		err := s.db.Read(ctx, s.Tenant, func(p *sqlgen.Pipeline) error {
 			f = inventory.In(p, s.Tenant).ReservationsOf(get(inventory.NewHolder(
 				fmt.Sprintf("checkout:%d:order-1", buyer)))(t))
 			return nil

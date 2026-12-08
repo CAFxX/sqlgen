@@ -8,12 +8,12 @@ import (
 	"iter"
 
 	"github.com/CAFxX/sqlgen/integration/<%.Pkg%>"
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 type <%.Pkg%>API struct{ q *<%.Pkg%>.Queries }
 
-func new<%.Title%>API(db *sql.DB, opts ...runtime.CacheOption) api { return &<%.Pkg%>API{q: <%.Pkg%>.New(db, opts...)} }
+func new<%.Title%>API(db *sql.DB, opts ...sqlgen.CacheOption) api { return &<%.Pkg%>API{q: <%.Pkg%>.New(db, opts...)} }
 
 func toNew<%.Title%>(rows []item) []<%.Pkg%>.NewItem {
 	out := make([]<%.Pkg%>.NewItem, len(rows))
@@ -127,21 +127,21 @@ func (a *<%.Pkg%>API) Delete(ctx context.Context, ids []int64) (int64, error) {
 	}
 	return res.RowsAffected()
 }
-func (a *<%.Pkg%>API) Transfer(ctx context.Context, first, second, amount int64, pol runtime.TxRetryPolicy) error {
+func (a *<%.Pkg%>API) Transfer(ctx context.Context, first, second, amount int64, pol sqlgen.TxRetryPolicy) error {
 	return a.q.InTx(ctx, nil, func(q *<%.Pkg%>.Queries) error {
 		if _, err := q.AddScoreOne(ctx, -amount, first); err != nil {
 			return err
 		}
 		_, err := q.AddScoreOne(ctx, amount, second)
 		return err
-	}, runtime.WithTxRetry(pol))
+	}, sqlgen.WithTxRetry(pol))
 }
-func (a *<%.Pkg%>API) PipelineTransfer(ctx context.Context, from, to, amount int64, pol runtime.TxRetryPolicy) error {
+func (a *<%.Pkg%>API) PipelineTransfer(ctx context.Context, from, to, amount int64, pol sqlgen.TxRetryPolicy) error {
 	return a.q.PipelineTx(ctx, nil, func(p *<%.Pkg%>.Pipeline) error {
 		p.AddScoreOne(-amount, from).AssertRows(1)
 		p.AddScoreOne(amount, to).AssertRows(1)
 		return nil
-	}, runtime.WithTxRetry(pol))
+	}, sqlgen.WithTxRetry(pol))
 }
 func (a *<%.Pkg%>API) OrgStats(ctx context.Context, minItems int64, status string) ([]orgStat, error) {
 	rows, err := a.q.OrgStats(ctx, <%.Pkg%>.TopOrgsQuery(minItems), status)
@@ -162,5 +162,5 @@ func (a *<%.Pkg%>API) EachByIDs(ctx context.Context, ids []int64, fn func(item) 
 	}
 	return nil
 }
-func (a *<%.Pkg%>API) CacheStats() runtime.CacheStats { return a.q.CacheStats() }
+func (a *<%.Pkg%>API) CacheStats() sqlgen.CacheStats { return a.q.CacheStats() }
 func (a *<%.Pkg%>API) Close() error                   { return a.q.Close() }

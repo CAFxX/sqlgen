@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders/internal/ordersdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // The checkout itself is the application's use case: internal/app tests it with the modules it
@@ -116,14 +116,14 @@ func TestAPlacementSellsOnlyWhatIsHeld(t *testing.T) {
 	shop := d.NewShop(t)
 	offer := shop.Offers(t, shop.Product(t, "Mug", 1000))[0]
 	app := d.Platform(t, platform.RoleApp)
-	write := func(queue func(p *runtime.Pipeline) error) error {
+	write := func(queue func(p *sqlgen.Pipeline) error) error {
 		return app.Write(context.Background(), shop.Tenant, queue)
 	}
 	lines := func(q int64) inventory.Lines {
 		return get(inventory.NewLines(inventory.Line{Variant: offer.Variant, Seller: shop.Seller,
 			Quantity: q}))(t)
 	}
-	if err := write(func(p *runtime.Pipeline) error {
+	if err := write(func(p *sqlgen.Pipeline) error {
 		_, err := inventory.In(p, shop.Tenant).Receive(lines(10), "stock")
 		return err
 	}); err != nil {
@@ -133,9 +133,9 @@ func TestAPlacementSellsOnlyWhatIsHeld(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			buyer := shop.Party(t, name)
-			var revision *runtime.RowFuture[int64]
-			var total *runtime.RowFuture[orders.CartTotal]
-			if err := write(func(p *runtime.Pipeline) (err error) {
+			var revision *sqlgen.RowFuture[int64]
+			var total *sqlgen.RowFuture[orders.CartTotal]
+			if err := write(func(p *sqlgen.Pipeline) (err error) {
 				revision, err = orders.In(p, shop.Tenant).PutInCart(buyer, offer.Listing, 2)
 				total = orders.In(p, shop.Tenant).CartTotal(buyer, nil)
 				return err
@@ -146,8 +146,8 @@ func TestAPlacementSellsOnlyWhatIsHeld(t *testing.T) {
 			due := get(orders.NewMoney(tt.TotalMinor, tt.Currency))(t)
 			r := get(orders.NewRequest(get(orders.ParseIdempotencyKey("k"))(t),
 				get(revision.Get())(t), nil, due))(t)
-			var placed *runtime.RowFuture[*int64]
-			err := write(func(p *runtime.Pipeline) error {
+			var placed *sqlgen.RowFuture[*int64]
+			err := write(func(p *sqlgen.Pipeline) error {
 				placing := orders.In(p, shop.Tenant).Checkout(buyer, r)
 				if held > 0 {
 					if _, err := inventory.In(p, shop.Tenant).Reserve(placing.Holder(), time.Hour,
@@ -233,8 +233,8 @@ func TestACheckoutWaitsForAChangeOfTheCart(t *testing.T) {
 	buyer := shop.Party(t, "buyer")
 	listing := shop.Offers(t, shop.Product(t, "Mug", 1000))[0].Listing
 	app := d.Platform(t, platform.RoleApp)
-	var revision *runtime.RowFuture[int64]
-	if err := app.Write(context.Background(), shop.Tenant, func(p *runtime.Pipeline) (err error) {
+	var revision *sqlgen.RowFuture[int64]
+	if err := app.Write(context.Background(), shop.Tenant, func(p *sqlgen.Pipeline) (err error) {
 		revision, err = orders.In(p, shop.Tenant).PutInCart(buyer, listing, 1)
 		return err
 	}); err != nil {
@@ -242,13 +242,13 @@ func TestACheckoutWaitsForAChangeOfTheCart(t *testing.T) {
 	}
 	r := get(orders.NewRequest(get(orders.ParseIdempotencyKey("k"))(t), get(revision.Get())(t),
 		nil, get(orders.NewMoney(1000, "EUR"))(t)))(t)
-	open := func(tx *sql.Tx) (*runtime.Pipeline, func() error) {
+	open := func(tx *sql.Tx) (*sqlgen.Pipeline, func() error) {
 		pl := ordersdb.New(app.SQL()).WithTx(tx).Pipeline(context.Background())
 		return pl.Runtime(), pl.Flush
 	}
-	err := testpg.Race(t, app.SQL(), app, shop.Tenant, open, func(p *runtime.Pipeline) {
+	err := testpg.Race(t, app.SQL(), app, shop.Tenant, open, func(p *sqlgen.Pipeline) {
 		get(orders.In(p, shop.Tenant).PutInCart(buyer, listing, 2))(t)
-	}, func(p *runtime.Pipeline) {
+	}, func(p *sqlgen.Pipeline) {
 		orders.In(p, shop.Tenant).Checkout(buyer, r)
 	})
 	if refusal, _ := orders.AsRefusal(err); refusal != orders.CartChanged {

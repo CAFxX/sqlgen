@@ -120,7 +120,7 @@ func blockCond(pVar string, bit uint8) string {
 }
 
 // signature returns the parameter list (after ctx) of a method of the statement, and the arguments that
-// forward it. pipeline is the Pipeline method, where a required Arg[T] parameter takes a runtime.Arg[T].
+// forward it. pipeline is the Pipeline method, where a required Arg[T] parameter takes a sqlgen.Arg[T].
 func (cs *compiledStmt) signature(pipeline bool) (sig, call string) {
 	var sigs, calls []string
 	add := func(s, c string) { sigs, calls = append(sigs, s), append(calls, c) }
@@ -137,7 +137,7 @@ func (cs *compiledStmt) signature(pipeline bool) (sig, call string) {
 		for _, p := range cs.requiredParams() {
 			t := p.GoType
 			if pipeline && p.IsArg {
-				t = "runtime.Arg[" + t + "]"
+				t = "sqlgen.Arg[" + t + "]"
 			}
 			add(p.ParamName+" "+t, p.ParamName)
 		}
@@ -183,7 +183,7 @@ func (cs *compiledStmt) paramsLiteral(pipeline bool) string {
 		}
 	}
 	if cs.colsAreVariadic() {
-		fields = append(fields, "SelectCols: rt.OrCols(selectCols)")
+		fields = append(fields, "SelectCols: genrt.OrCols(selectCols)")
 	}
 	return cs.paramsType() + "{" + joinFields(fields) + "}"
 }
@@ -228,7 +228,7 @@ func emitOptionTypes(b *bytes.Buffer, cs *compiledStmt) {
 	}
 	opt := cs.optionType()
 	fmt.Fprintf(b, "// %s is an option of %s: it switches on one optional block of its SQL, with the block's values.\n", opt, cs.Name)
-	fmt.Fprintf(b, "// Its values are made by %s%s. A block without its option is\n// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.\n", strings.Join(names, ", "), also)
+	fmt.Fprintf(b, "// Its values are made by %s%s. A block without its option is\n// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.\n", strings.Join(names, ", "), also)
 	fmt.Fprintf(b, "type %s interface {\n", opt)
 	if cs.hasBlockArgs() {
 		fmt.Fprintf(b, "\t%s\n", cs.pipeOptionType())
@@ -252,7 +252,7 @@ func emitOptionTypes(b *bytes.Buffer, cs *compiledStmt) {
 		fmt.Fprintf(b, "type forwarded%s struct {\n", cs.Name)
 		for _, p := range cs.Params {
 			if p.IsArg && p.Block >= 0 {
-				fmt.Fprintf(b, "\t%s runtime.Arg[%s]\n", p.FieldName, p.GoType)
+				fmt.Fprintf(b, "\t%s sqlgen.Arg[%s]\n", p.FieldName, p.GoType)
 			}
 		}
 		b.WriteString("}\n\n")
@@ -284,7 +284,7 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 				typ += "Arg"
 			}
 			fmt.Fprintf(&cases, "\t\tcase %s:\n", typ)
-			fmt.Fprintf(&cases, "\t\t\tif %s {\n\t\t\t\treturn %srt.ArgumentError(%q, %q, \"option passed twice\")\n\t\t\t}\n", blockCond("p", bl.Bit), retErr, cs.qualName(), bl.Name)
+			fmt.Fprintf(&cases, "\t\t\tif %s {\n\t\t\t\treturn %sgenrt.ArgumentError(%q, %q, \"option passed twice\")\n\t\t\t}\n", blockCond("p", bl.Bit), retErr, cs.qualName(), bl.Name)
 			fmt.Fprintf(&cases, "\t\t\tp.blocks |= 1 << %d\n", bl.Bit)
 			names := optionArgNames(params)
 			for i, p := range params {
@@ -294,7 +294,7 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 				case forwarding && p.IsArg:
 					fmt.Fprintf(&cases, "\t\t\tf_.%s = o_.%s\n", p.FieldName, field)
 				case pipeline && p.IsArg:
-					fmt.Fprintf(&cases, "\t\t\tp.%s = o_.%s\n\t\t\tf_.%s = runtime.Val(o_.%s)\n", p.FieldName, field, p.FieldName, field)
+					fmt.Fprintf(&cases, "\t\t\tp.%s = o_.%s\n\t\t\tf_.%s = sqlgen.Val(o_.%s)\n", p.FieldName, field, p.FieldName, field)
 				default:
 					fmt.Fprintf(&cases, "\t\t\tp.%s = o_.%s\n", p.FieldName, field)
 				}
@@ -303,7 +303,7 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 	}
 	if cs.colsAreOption() {
 		usesValue = true
-		fmt.Fprintf(&cases, "\t\tcase %sCols:\n\t\t\tif err := rt.CheckCols(%q, uint64(o_), uint64(%sColsAll)); err != nil {\n\t\t\t\treturn %serr\n\t\t\t}\n\t\t\tp.SelectCols |= o_\n", cs.Name, cs.qualName(), cs.Name, retErr)
+		fmt.Fprintf(&cases, "\t\tcase %sCols:\n\t\t\tif err := genrt.CheckCols(%q, uint64(o_), uint64(%sColsAll)); err != nil {\n\t\t\t\treturn %serr\n\t\t\t}\n\t\t\tp.SelectCols |= o_\n", cs.Name, cs.qualName(), cs.Name, retErr)
 	}
 	fmt.Fprintf(b, "// %s returns p with the options of a call of %s applied.\n", name, cs.Name)
 	fmt.Fprintf(b, "func %s(p %s, opts []%s) %s {\n", name, cs.paramsType(), optType, results)
@@ -317,7 +317,7 @@ func emitApplyOptions(b *bytes.Buffer, cs *compiledStmt, pipeline bool) {
 		b.WriteString("\t\tswitch opt_.(type) {\n")
 	}
 	b.Write(cases.Bytes())
-	fmt.Fprintf(b, "\t\tdefault:\n\t\t\treturn %srt.ArgumentError(%q, \"opts\", \"nil option, or a value no option constructor of this package made\")\n", retErr, cs.qualName())
+	fmt.Fprintf(b, "\t\tdefault:\n\t\t\treturn %sgenrt.ArgumentError(%q, \"opts\", \"nil option, or a value no option constructor of this package made\")\n", retErr, cs.qualName())
 	fmt.Fprintf(b, "\t\t}\n\t}\n\treturn %s\n}\n\n", retOK)
 }
 
@@ -425,7 +425,7 @@ func emitBlockOption(b *bytes.Buffer, o *blockOption) {
 			n, t := names[i], p.GoType
 			field := optionField(n)
 			if forwarding && p.IsArg {
-				t = "runtime.Arg[" + t + "]"
+				t = "sqlgen.Arg[" + t + "]"
 			}
 			fields = append(fields, field+" "+t)
 			sig = append(sig, n+" "+t)
@@ -450,7 +450,7 @@ func emitBlockOption(b *bytes.Buffer, o *blockOption) {
 			ret = "interface {\n" + strings.Join(ifaces, "\n") + "\n}"
 		}
 		if forwarding {
-			fmt.Fprintf(b, "// %s is %s for the Pipeline method: an Arg[T] parameter takes a runtime.Arg[T], a value\n// (runtime.Val, or runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An\n// unset Arg fails the pipeline.\n", name, o.name)
+			fmt.Fprintf(b, "// %s is %s for the Pipeline method: an Arg[T] parameter takes a sqlgen.Arg[T], a value\n// (sqlgen.Val, or sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An\n// unset Arg fails the pipeline.\n", name, o.name)
 		} else {
 			fmt.Fprintf(b, "// %s switches on the optional block {?%s: ...} of %s.\n", name, o.name, strings.Join(users, ", "))
 		}

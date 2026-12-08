@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // BenchmarkPipelineArg measures queueing operations whose parameters are declared Arg[T]: values and
@@ -12,8 +12,8 @@ import (
 func BenchmarkPipelineArg(b *testing.B) {
 	ctx := context.Background()
 	_, q := setupE2EDB(b)
-	queue := func(p *Pipeline) *runtime.RowFuture[int64] {
-		sum := p.FwdSumQty(ForOrderArg(runtime.Val(int64(1))))
+	queue := func(p *Pipeline) *sqlgen.RowFuture[int64] {
+		sum := p.FwdSumQty(ForOrderArg(sqlgen.Val(int64(1))))
 		p.FwdSumQty(ForOrderArg(sum.Arg()))
 		return p.FwdCountLines(FwdCountLinesPipelineParams{OrderID: sum.Arg()})
 	}

@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/plan"
 	"github.com/CAFxX/sqlgen/internal/sqlfunc"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // The function calls of a chunked statement. An aggregate call makes a statement return one row for all the
@@ -705,7 +705,7 @@ func checkChunking(cs *compiledStmt, declared []string) error {
 		return nil
 	}
 	cs.Decomposable, cs.NotDecomposableWhy = decomposable(cs)
-	if cs.Decomposable && cs.StmtVerb == rt.VerbSelect {
+	if cs.Decomposable && cs.StmtVerb == genrt.VerbSelect {
 		toks := lexDecomp(cs)
 		w.toks, w.match, w.outer = toks, matchParens(toks), -1
 		lo, hi, ok := w.selectList()

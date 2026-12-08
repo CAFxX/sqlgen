@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/a"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // A random pipeline of writes, reads, forwarded values, assertions, Aborts, If chains and Try blocks with and
@@ -351,10 +351,10 @@ func (m *model) run(steps []*node) *failure {
 func matches(err, verdict error) bool {
 	switch v := verdict.(type) {
 	case unresolved:
-		var ge *runtime.ArgError
+		var ge *sqlgen.ArgError
 		return errors.As(err, &ge) && ge.Label == string(v)
 	case unmet:
-		var ae *runtime.AssertionError
+		var ae *sqlgen.AssertionError
 		return errors.As(err, &ae) && ae.Label == string(v)
 	}
 	return errors.Is(err, verdict)
@@ -362,13 +362,13 @@ func matches(err, verdict error) bool {
 
 // queued is what queuing a program leaves to look at.
 type queued struct {
-	exec  map[int]*runtime.ExecFuture
-	read  map[int]*runtime.RowFuture[int64]
-	tries map[int]*runtime.Try[*a.Pipeline]
-	ifs   map[int]*runtime.IfChain[*a.Pipeline]
+	exec  map[int]*sqlgen.ExecFuture
+	read  map[int]*sqlgen.RowFuture[int64]
+	tries map[int]*sqlgen.Try[*a.Pipeline]
+	ifs   map[int]*sqlgen.IfChain[*a.Pipeline]
 }
 
-func (q *queued) cond(c *cond) runtime.PipelineCond {
+func (q *queued) cond(c *cond) sqlgen.PipelineCond {
 	switch c.kind {
 	case condAnd:
 		return q.cond(c.l).And(q.cond(c.r))
@@ -398,7 +398,7 @@ func (q *queued) queue(p *a.Pipeline, steps []*node) {
 		label := strconv.Itoa(n.id)
 		switch n.kind {
 		case nodeWrite, nodeForward:
-			val := runtime.Val(n.val)
+			val := sqlgen.Val(n.val)
 			if n.kind == nodeForward {
 				val = q.read[n.source.id].Arg()
 			}
@@ -449,7 +449,7 @@ func (q *queued) check(t testing.TB, program string, m *model, steps []*node, ex
 				fail("%s %d: %v, want the error of the block around it, %v", what, n.id, err, undone)
 			}
 		case !ranIt:
-			if !errors.Is(err, runtime.ErrBranchNotTaken) {
+			if !errors.Is(err, sqlgen.ErrBranchNotTaken) {
 				fail("%s %d: %v, want ErrBranchNotTaken", what, n.id, err)
 			}
 		case err != nil:
@@ -503,8 +503,8 @@ func (q *queued) check(t testing.TB, program string, m *model, steps []*node, ex
 			err := q.tries[n.id].Err()
 			inBody, inAlt := undone, undone
 			if did && cause != nil {
-				var rb *runtime.RolledBackError
-				if !errors.As(err, &rb) || !errors.Is(err, runtime.ErrRolledBack) || rb.Label != strconv.Itoa(n.id) || !matches(err, cause) {
+				var rb *sqlgen.RolledBackError
+				if !errors.As(err, &rb) || !errors.Is(err, sqlgen.ErrRolledBack) || rb.Label != strconv.Itoa(n.id) || !matches(err, cause) {
 					fail("try %d: %v, want rolled back for %v", n.id, err, cause)
 				}
 				inBody = err
@@ -542,7 +542,7 @@ func TestTryProgramsMatchAModel(t *testing.T) {
 				}
 				q := a.New(db)
 				defer q.Close()
-				handle := runtime.Open(db)
+				handle := sqlgen.Open(db)
 				defer handle.Close()
 				for program := range programs {
 					g := &programGen{r: rand.New(rand.NewPCG(uint64(shard), uint64(program)))}
@@ -554,7 +554,7 @@ func TestTryProgramsMatchAModel(t *testing.T) {
 					}
 					m := &model{data: initial, ops: map[int]ran{}, outcome: map[int]error{}, arms: map[int]int{}}
 					f := m.run(steps)
-					got := &queued{map[int]*runtime.ExecFuture{}, map[int]*runtime.RowFuture[int64]{}, map[int]*runtime.Try[*a.Pipeline]{}, map[int]*runtime.IfChain[*a.Pipeline]{}}
+					got := &queued{map[int]*sqlgen.ExecFuture{}, map[int]*sqlgen.RowFuture[int64]{}, map[int]*sqlgen.Try[*a.Pipeline]{}, map[int]*sqlgen.IfChain[*a.Pipeline]{}}
 					build := func(p *a.Pipeline) error { got.queue(p, steps); return nil }
 
 					outcome := runTryProgram(t, kind, db, q, handle, build)
@@ -569,7 +569,7 @@ func TestTryProgramsMatchAModel(t *testing.T) {
 							t.Fatalf("%s: %v, want the failure of step %d", name, outcome.err, f.at.id)
 						case f.verdict == nil:
 							refused.Add(1)
-							if !strings.Contains(outcome.err.Error(), "refused") || errors.Is(outcome.err, runtime.ErrRolledBack) {
+							if !strings.Contains(outcome.err.Error(), "refused") || errors.Is(outcome.err, sqlgen.ErrRolledBack) {
 								t.Fatalf("%s: %v, want the database's refusal", name, outcome.err)
 							}
 						}
@@ -647,11 +647,11 @@ type tryOutcome struct {
 
 // runTryProgram runs the pipeline build queues in a transaction of kind, which is committed, a failed pipeline
 // notwithstanding where that is the caller's to decide.
-func runTryProgram(t *testing.T, kind string, db *sql.DB, q *a.Queries, handle *runtime.DB, build func(*a.Pipeline) error) (o tryOutcome) {
+func runTryProgram(t *testing.T, kind string, db *sql.DB, q *a.Queries, handle *sqlgen.DB, build func(*a.Pipeline) error) (o tryOutcome) {
 	t.Helper()
 	ctx := context.Background()
-	run := func(tx *runtime.Tx) error {
-		return tx.Run(ctx, func(p *runtime.Pipeline) { _ = build(a.WrapPipeline(p)) })
+	run := func(tx *sqlgen.Tx) error {
+		return tx.Run(ctx, func(p *sqlgen.Pipeline) { _ = build(a.WrapPipeline(p)) })
 	}
 	var err error
 	switch kind {
@@ -662,12 +662,12 @@ func runTryProgram(t *testing.T, kind string, db *sql.DB, q *a.Queries, handle *
 		_ = build(p)
 		o.err = p.Flush()
 	case "Run":
-		err = handle.InTx(ctx, func(tx *runtime.Tx) error {
+		err = handle.InTx(ctx, func(tx *sqlgen.Tx) error {
 			o.err = run(tx)
 			return nil
 		})
 	case "Run nested":
-		err = handle.InTx(ctx, func(tx *runtime.Tx) error {
+		err = handle.InTx(ctx, func(tx *sqlgen.Tx) error {
 			o.err = tx.InTx(ctx, run)
 			return nil // the nested transaction took its failure with it
 		})
@@ -689,7 +689,7 @@ func runTryProgram(t *testing.T, kind string, db *sql.DB, q *a.Queries, handle *
 		probe := view.Pipeline(ctx)
 		probe.GetGrp(1)
 		perr := probe.Flush()
-		if o.usable = perr == nil; !o.usable && !errors.Is(perr, runtime.ErrTxRollbackOnly) {
+		if o.usable = perr == nil; !o.usable && !errors.Is(perr, sqlgen.ErrTxRollbackOnly) {
 			t.Fatal(perr)
 		}
 		if o.usable {
@@ -699,7 +699,7 @@ func runTryProgram(t *testing.T, kind string, db *sql.DB, q *a.Queries, handle *
 		}
 	}
 	if kind == "Run" && o.err != nil { // a failed Run dooms the transaction InTx manages
-		if !errors.Is(err, runtime.ErrTxRollbackOnly) {
+		if !errors.Is(err, sqlgen.ErrTxRollbackOnly) {
 			t.Fatalf("InTx after a failed Run: %v", err)
 		}
 		return o

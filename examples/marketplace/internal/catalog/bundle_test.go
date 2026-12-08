@@ -7,10 +7,10 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // parts is a bundle graph: parts[w][p] is how many of product p go into one of w.
@@ -77,7 +77,7 @@ func contents(t *testing.T, db *platform.DB, tenant platform.TenantID,
 	pending := make([]catalog.Contents, len(bundles))
 	read(t, db, tenant, func(c catalog.Ops) {
 		for i, id := range bundles {
-			pending[i] = c.BundleComponents(runtime.Val(id))
+			pending[i] = c.BundleComponents(sqlgen.Val(id))
 		}
 	})
 	got := make([]catalog.BundleContents, len(bundles))
@@ -136,8 +136,8 @@ func TestBundleContentsOfAFailedRead(t *testing.T) {
 	failed := errors.New("failed")
 	var pending catalog.Contents
 	err := d.Platform(t, platform.RoleApp).Read(context.Background(), s.Tenant,
-		func(p *runtime.Pipeline) error {
-			pending = catalog.In(p, s.Tenant).BundleComponents(runtime.Val(int64(1)))
+		func(p *sqlgen.Pipeline) error {
+			pending = catalog.In(p, s.Tenant).BundleComponents(sqlgen.Val(int64(1)))
 			return failed
 		})
 	got, readErr := pending.Get()

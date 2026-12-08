@@ -17,9 +17,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/pgq"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // openWire opens dsn through pgxwire (single-round-trip pipelines) or, for the sequential baseline,
@@ -89,12 +89,12 @@ type scenario struct {
 
 var errStop = errors.New("scenario abort")
 
-func fmtSlice[T any](f *runtime.SliceFuture[T]) string {
+func fmtSlice[T any](f *sqlgen.SliceFuture[T]) string {
 	v, err := f.Get()
 	return fmt.Sprintf("%v|%v", v, err)
 }
 
-func fmtRow[T any](f *runtime.RowFuture[T]) string {
+func fmtRow[T any](f *sqlgen.RowFuture[T]) string {
 	v, err := f.Get()
 	return fmt.Sprintf("%v|%v", v, err)
 }
@@ -105,7 +105,7 @@ var wireScenarios = []scenario{
 	{"if chain: the second arm runs", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		hit, miss := p.GetItem(1), p.GetItem(999)
 		var inner ifRes
-		var inArm *runtime.RowFuture[pgq.Item]
+		var inArm *sqlgen.RowFuture[pgq.Item]
 		r := p.If(miss.Found(), func(p *pgq.Pipeline) {
 			inArm = p.GetItem(2)
 			p.AddScoreOne(100, 1).AssertRows(1)
@@ -125,7 +125,7 @@ var wireScenarios = []scenario{
 	// swallow it, or the arm that did not run writes anyway.
 	{"if arms around statements that end in a line comment", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		miss := p.GetItem(999)
-		var untaken, taken *runtime.RowFuture[int64]
+		var untaken, taken *sqlgen.RowFuture[int64]
 		r1 := p.If(miss.Found(), func(p *pgq.Pipeline) {
 			p.TrailingDelete()
 			p.TrailingUpdate()
@@ -258,7 +258,7 @@ var wireScenarios = []scenario{
 	}},
 	{"nested if", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		outer := p.GetItem(1)
-		var inner *runtime.IfChain[*pgq.Pipeline]
+		var inner *sqlgen.IfChain[*pgq.Pipeline]
 		o := p.If(outer.Found(), func(p *pgq.Pipeline) {
 			g2 := p.GetItem(12345)
 			inner = p.If(g2.Found(),
@@ -302,9 +302,9 @@ var wireScenarios = []scenario{
 	// (an output alias in ScoreByParity's ORDER BY, a forwarded parameter in FwdItemsAbove's statement).
 	{"gated SELECT keeps its ORDER BY", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		g := p.GetItem(1)
-		var s *runtime.SliceFuture[int64]
-		var tot *runtime.SliceFuture[pgq.ParityTotal]
-		var n *runtime.RowFuture[int64]
+		var s *sqlgen.SliceFuture[int64]
+		var tot *sqlgen.SliceFuture[pgq.ParityTotal]
+		var n *sqlgen.RowFuture[int64]
 		r := p.If(g.Found(), func(p *pgq.Pipeline) {
 			s = p.ItemsByScoreDesc(1)
 			tot = p.ScoreByParity(0)
@@ -319,7 +319,7 @@ var wireScenarios = []scenario{
 	{"SELECT feeding a condition keeps its ORDER BY", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		s := p.ItemsByScoreDesc(1)
 		tot := p.ScoreByParity(0)
-		above := p.FwdItemsAbove(runtime.Val[int64](5))
+		above := p.FwdItemsAbove(sqlgen.Val[int64](5))
 		r1 := p.If(s.RowsGt(2), func(p *pgq.Pipeline) { p.AddScoreOne(1, 1) })
 		r2 := p.If(tot.Found(), func(p *pgq.Pipeline) { p.AddScoreOne(1, 2) })
 		r3 := p.If(above.RowsGe(4), func(p *pgq.Pipeline) { p.AddScoreOne(1, 3) })
@@ -327,8 +327,8 @@ var wireScenarios = []scenario{
 	}},
 	{"gated RETURNING upsert in the else branch", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		get := p.GetItem(999)
-		var up *runtime.SliceFuture[pgq.Written]
-		var bump *runtime.SliceFuture[pgq.Written]
+		var up *sqlgen.SliceFuture[pgq.Written]
+		var bump *sqlgen.SliceFuture[pgq.Written]
 		r := p.If(get.Found(),
 			func(p *pgq.Pipeline) { bump = p.BumpScoresReturning(1, []int64{1}) }).Else(func(p *pgq.Pipeline) {
 			up = p.UpsertItemsReturning([]pgq.NewItem{{ID: 1, OrgID: 1, Name: "u", Score: 5, Status: "x"}, {ID: 70, OrgID: 2, Name: "v", Score: 6, Status: "y"}})
@@ -377,15 +377,15 @@ func errKind(err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(err, runtime.ErrAssertionFailed):
+	case errors.Is(err, sqlgen.ErrAssertionFailed):
 		// the failing operation's position and label, the wanted and the actual row count are part of
 		// the contract on both paths
-		var ae *runtime.AssertionError
+		var ae *sqlgen.AssertionError
 		if errors.As(err, &ae) {
 			return fmt.Sprintf("ErrAssertionFailed(%s op=%d label=%q want=%d got=%d known=%v)", ae.Statement, ae.Op, ae.Label, ae.Want, ae.Got, ae.GotKnown)
 		}
 		return "ErrAssertionFailed"
-	case errors.Is(err, runtime.ErrArgUnresolved):
+	case errors.Is(err, sqlgen.ErrArgUnresolved):
 		k, _ := argErrKind(err)
 		return k
 	case errors.Is(err, errStop):

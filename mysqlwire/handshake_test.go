@@ -13,8 +13,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
-	"github.com/CAFxX/sqlgen/runtime/wire"
+	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 // The client capability go-sql-driver sets when multiStatements is on: without it the server parses a
@@ -174,7 +174,7 @@ func TestPooledConnectionsKeepTheirMultiStatementsSetting(t *testing.T) {
 			err = conn.Raw(func(dc any) error {
 				return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, nil)
 			})
-			if !errors.Is(err, rt.ErrWireNotApplicable) {
+			if !errors.Is(err, genrt.ErrWireNotApplicable) {
 				t.Fatalf("a server that refuses the session facts must decline the pipeline: %v", err)
 			}
 			_ = conn.Close()

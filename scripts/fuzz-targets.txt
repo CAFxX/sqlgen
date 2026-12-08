@@ -5,7 +5,7 @@ internal/gen FuzzParseSQL
 internal/gen FuzzParseYAML
 internal/gen FuzzGeneratedCodeTypeChecks
 internal/gen FuzzSQLLexer
-runtime/rt FuzzEstimateOpBytesUpperBound
-runtime/rt FuzzEstimateMySQLOpBytesUpperBound
-runtime/rt FuzzVariantKeyAndSubqueryShapeBijectivity
-runtime/rt FuzzStmtCacheAdversarialStateTransitions
+genrt FuzzEstimateOpBytesUpperBound
+genrt FuzzEstimateMySQLOpBytesUpperBound
+genrt FuzzVariantKeyAndSubqueryShapeBijectivity
+genrt FuzzStmtCacheAdversarialStateTransitions

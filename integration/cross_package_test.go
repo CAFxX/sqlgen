@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 var (
@@ -117,7 +117,7 @@ func crossSKUs(t *testing.T, db *sql.DB, cond string) string {
 }
 
 func crossErr(err error) string {
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	switch {
 	case err == nil:
 		return "ok"

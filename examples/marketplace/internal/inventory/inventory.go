@@ -28,10 +28,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory/internal/inventorydb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 //go:embed migrations/*.sql
@@ -124,7 +124,7 @@ func NewLines(lines ...Line) (Lines, error) {
 func (l Lines) All() []Line { return slices.Clone(l.lines) }
 
 // Given is the lines as a query of the columns Reserve reads (variant_id, seller_id, quantity).
-func Given(lines Lines) runtime.Query {
+func Given(lines Lines) sqlgen.Query {
 	in := make([]inventorydb.GivenLine, len(lines.lines))
 	for i, l := range lines.lines {
 		in[i] = inventorydb.GivenLine{VariantID: l.Variant, SellerID: l.Seller,
@@ -152,7 +152,7 @@ type Ops struct {
 }
 
 // In returns the inventory operations on p for the tenant.
-func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
+func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 	return Ops{inventorydb.WrapPipeline(p), int64(tenant)}
 }
 
@@ -236,7 +236,7 @@ func checkReference(reference string) error {
 // Receive puts units on the shelf (creating the stock item the first time): one receipt movement
 // per line, with the reference (a delivery note, a purchase order: required), which the database
 // accepts once per item (DuplicateReference): a retried delivery is refused, not counted twice.
-func (o Ops) Receive(lines Lines, reference string) (*runtime.ExecFuture, error) {
+func (o Ops) Receive(lines Lines, reference string) (*sqlgen.ExecFuture, error) {
 	if err := checkReference(reference); err != nil {
 		return nil, err
 	}
@@ -257,7 +257,7 @@ func (o Ops) Receive(lines Lines, reference string) (*runtime.ExecFuture, error)
 // an adjustment with the same reference (required: a count is told once). It returns the id of
 // the movement.
 func (o Ops) Adjust(variant, seller, delta int64,
-	reference string) (*runtime.RowFuture[int64], error) {
+	reference string) (*sqlgen.RowFuture[int64], error) {
 	if delta == 0 || delta < -MaxQuantity || delta > MaxQuantity {
 		return nil, bad("an adjustment of %d", delta)
 	}
@@ -274,7 +274,7 @@ func (o Ops) Adjust(variant, seller, delta int64,
 // SetBackorderLimit sets how many units beyond the shelf may be promised (0: none, at most
 // MaxBackorderLimit): BackorderRefused if more is promised than that, or there is no such stock
 // item.
-func (o Ops) SetBackorderLimit(variant, seller, limit int64) (*runtime.RowFuture[int64], error) {
+func (o Ops) SetBackorderLimit(variant, seller, limit int64) (*sqlgen.RowFuture[int64], error) {
 	if limit < 0 || limit > MaxBackorderLimit {
 		return nil, bad("a backorder limit of %d", limit)
 	}
@@ -294,7 +294,7 @@ func (o Ops) SetBackorderLimit(variant, seller, limit int64) (*runtime.RowFuture
 // number of concurrent reservations of the last unit exactly one wins. It returns the number of
 // lines reserved.
 func (o Ops) Reserve(holder Holder, life time.Duration,
-	lines runtime.Query) (*runtime.RowFuture[int64], error) {
+	lines sqlgen.Query) (*sqlgen.RowFuture[int64], error) {
 	if life < time.Second || life > MaxReservationLife {
 		return nil, bad("a hold for %v (a second to %v)", life, MaxReservationLife)
 	}
@@ -310,7 +310,7 @@ func (o Ops) Reserve(holder Holder, life time.Duration,
 
 // Release gives back the holder's active reservations (nothing is wrong if it has none: a release
 // is idempotent) and returns the ids it released.
-func (o Ops) Release(holder Holder) *runtime.SliceFuture[Settled] {
+func (o Ops) Release(holder Holder) *sqlgen.SliceFuture[Settled] {
 	o.requireReadCommitted()
 	return o.settle(inventorydb.PickHolderQuery(o.tenant, string(holder), MaxLines), "released")
 }
@@ -320,7 +320,7 @@ func (o Ops) Release(holder Holder) *runtime.SliceFuture[Settled] {
 // NothingToCommit if the holder does not have exactly n active reservations that have not expired
 // (by the database's clock), or the shelf lacks units for any (a backorder not yet received). It
 // returns the ids it shipped.
-func (o Ops) Commit(holder Holder, n int) (*runtime.SliceFuture[Settled], error) {
+func (o Ops) Commit(holder Holder, n int) (*sqlgen.SliceFuture[Settled], error) {
 	if n < 1 || n > MaxLines {
 		return nil, bad("%d reservations to ship (1 to %d allowed)", n, MaxLines)
 	}
@@ -332,7 +332,7 @@ func (o Ops) Commit(holder Holder, n int) (*runtime.SliceFuture[Settled], error)
 // ExpireDue gives back the active reservations that have expired (by the database's clock: a
 // sweep cannot expire a hold early), the earliest first, at most limit of them, clamped to
 // 1..MaxPage (a sweep runs it until it returns fewer), and returns the ids.
-func (o Ops) ExpireDue(limit int) *runtime.SliceFuture[Settled] {
+func (o Ops) ExpireDue(limit int) *sqlgen.SliceFuture[Settled] {
 	o.requireReadCommitted()
 	return o.settle(inventorydb.PickDueQuery(o.tenant, page(limit)), "expired")
 }
@@ -344,32 +344,32 @@ func (o Ops) requireReadCommitted() {
 
 // settle ends the picked reservations as outcome, after locking their stock items: those
 // LockPicked picked and locked the items of, and no other.
-func (o Ops) settle(picked runtime.Query, outcome string) *runtime.SliceFuture[Settled] {
+func (o Ops) settle(picked sqlgen.Query, outcome string) *sqlgen.SliceFuture[Settled] {
 	locked := o.pl.LockPicked(picked, o.tenant).Arg()
 	return o.pl.Settle(outcome, o.tenant, locked)
 }
 
 // ReservationsOf lists the holder's reservations, in any status, by stock item.
-func (o Ops) ReservationsOf(holder Holder) *runtime.SliceFuture[Reservation] {
+func (o Ops) ReservationsOf(holder Holder) *sqlgen.SliceFuture[Reservation] {
 	return o.pl.ReservationsOf(o.tenant, string(holder), MaxLines)
 }
 
 func page(limit int) int64 { return int64(min(max(limit, 1), MaxPage)) }
 
 // Ledger lists up to limit movements of a stock item with ids after afterID, oldest first.
-func (o Ops) Ledger(stockItem, afterID int64, limit int) *runtime.SliceFuture[Movement] {
+func (o Ops) Ledger(stockItem, afterID int64, limit int) *sqlgen.SliceFuture[Movement] {
 	return o.pl.Ledger(o.tenant, stockItem, afterID, page(limit))
 }
 
 // Reconcile reads what the ledger and the reservations say of up to limit stock items with ids
 // after afterID (see Consistent).
-func (o Ops) Reconcile(afterID int64, limit int) *runtime.SliceFuture[Reconciliation] {
+func (o Ops) Reconcile(afterID int64, limit int) *sqlgen.SliceFuture[Reconciliation] {
 	return o.pl.Reconcile(o.tenant, afterID, page(limit))
 }
 
 // StockOf reads the stock of between 1 and MaxLines variants (positive ids), as Availability
 // defines it. A variant with no stock item has no row.
-func (o Ops) StockOf(variants []int64) (*runtime.SliceFuture[Stock], error) {
+func (o Ops) StockOf(variants []int64) (*sqlgen.SliceFuture[Stock], error) {
 	if len(variants) < 1 || len(variants) > MaxLines {
 		return nil, bad("%d variants (1 to %d allowed)", len(variants), MaxLines)
 	}

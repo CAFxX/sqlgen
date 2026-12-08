@@ -15,84 +15,86 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/mysqlwire"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 var errTryStop = errors.New("stop")
 
-func tryq(p *rt.Pipeline, fn func(*rt.Pipeline)) *rt.Try[*rt.Pipeline] {
-	return rt.QueueTry(p, fn, func(h *rt.Pipeline) *rt.Pipeline { return h })
+func tryq(p *genrt.Pipeline, fn func(*genrt.Pipeline)) *genrt.Try[*genrt.Pipeline] {
+	return genrt.QueueTry(p, fn, func(h *genrt.Pipeline) *genrt.Pipeline { return h })
 }
 
 // tryPrograms have blocks of every shape: a caught failed assertion, one that holds, an Abort, with and without an
 // Else, nested, in If arms, around result sets, and outcomes read after them. Each runs on the rows at+1, at+2,
 // at+3 (at+9 is none).
-var tryPrograms = []func(k *kv, p *rt.Pipeline, at int64){
-	func(k *kv, p *rt.Pipeline, at int64) {
+var tryPrograms = []func(k *kv, p *genrt.Pipeline, at int64){
+	func(k *kv, p *genrt.Pipeline, at int64) {
 		k.Upd(p, 1, at+1)
-		b := tryq(p, func(p *rt.Pipeline) {
+		b := tryq(p, func(p *genrt.Pipeline) {
 			k.Upd(p, 1, at+2)
 			k.Upd(p, 1, at+9).AssertRows(1)
-		}).Else(func(p *rt.Pipeline) { k.Upd(p, 10, at+3) })
-		tryq(p, func(p *rt.Pipeline) { k.Upd(p, 2, at+2).AssertRows(1) }).Else(
-			func(p *rt.Pipeline) { k.Upd(p, 20, at+3) })
-		ifp(p, b.RolledBack(), func(p *rt.Pipeline) { k.Upd(p, 100, at+1) })
+		}).Else(func(p *genrt.Pipeline) { k.Upd(p, 10, at+3) })
+		tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 2, at+2).AssertRows(1) }).Else(
+			func(p *genrt.Pipeline) { k.Upd(p, 20, at+3) })
+		ifp(p, b.RolledBack(), func(p *genrt.Pipeline) { k.Upd(p, 100, at+1) })
 	},
-	func(k *kv, p *rt.Pipeline, at int64) {
-		var inner *rt.Try[*rt.Pipeline]
-		outer := tryq(p, func(p *rt.Pipeline) {
+	func(k *kv, p *genrt.Pipeline, at int64) {
+		var inner *genrt.Try[*genrt.Pipeline]
+		outer := tryq(p, func(p *genrt.Pipeline) {
 			k.Upd(p, 1, at+1)
-			inner = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, at+2).AssertRows(0) }).Else(
-				func(p *rt.Pipeline) { k.Upd(p, 1, at+3) })
-			tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, at+2) })
+			inner = tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 1, at+2).AssertRows(0) }).Else(
+				func(p *genrt.Pipeline) { k.Upd(p, 1, at+3) })
+			tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 1, at+2) })
 			k.Upd(p, 1, at+9).AssertRows(1)
-		}).Else(func(p *rt.Pipeline) { k.Upd(p, 50, at+3) })
-		ifp(p, outer.RolledBack(), func(p *rt.Pipeline) { k.Upd(p, 7, at+1) })
-		tryq(p, func(p *rt.Pipeline) {
+		}).Else(func(p *genrt.Pipeline) { k.Upd(p, 50, at+3) })
+		ifp(p, outer.RolledBack(), func(p *genrt.Pipeline) { k.Upd(p, 7, at+1) })
+		tryq(p, func(p *genrt.Pipeline) {
 			k.Upd(p, 1, at+2)
-			inner = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, at+1) }).Else(func(p *rt.Pipeline) { k.Upd(p, 1, at+3) })
-			ifp(p, inner.Committed(), func(p *rt.Pipeline) { k.Upd(p, 1000, at+3) })
+			inner = tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 1, at+1) }).Else(
+				func(p *genrt.Pipeline) { k.Upd(p, 1, at+3) })
+			ifp(p, inner.Committed(), func(p *genrt.Pipeline) { k.Upd(p, 1000, at+3) })
 		})
 	},
-	func(k *kv, p *rt.Pipeline, at int64) { // blocks in both arms of an If, and Aborts behind a condition
+	func(k *kv, p *genrt.Pipeline, at int64) { // blocks in both arms of an If, and Aborts behind a condition
 		hit, miss := k.Upd(p, 1, at+1), k.Upd(p, 1, at+9)
-		ifp(p, miss.Found(), func(p *rt.Pipeline) {
-			tryq(p, func(p *rt.Pipeline) { k.Upd(p, 100, at+2) }).Else(func(p *rt.Pipeline) { k.Upd(p, 100, at+3) })
-		}).Else(func(p *rt.Pipeline) {
-			b := tryq(p, func(p *rt.Pipeline) {
+		ifp(p, miss.Found(), func(p *genrt.Pipeline) {
+			tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 100, at+2) }).Else(
+				func(p *genrt.Pipeline) { k.Upd(p, 100, at+3) })
+		}).Else(func(p *genrt.Pipeline) {
+			b := tryq(p, func(p *genrt.Pipeline) {
 				k.Upd(p, 1, at+2)
-				ifp(p, hit.Found(), func(p *rt.Pipeline) { p.Abort(errTryStop) })
-			}).Else(func(p *rt.Pipeline) { k.Upd(p, 1, at+3) })
-			tryq(p, func(p *rt.Pipeline) {
-				ifp(p, miss.Found(), func(p *rt.Pipeline) { p.Abort(errTryStop) })
+				ifp(p, hit.Found(), func(p *genrt.Pipeline) { p.Abort(errTryStop) })
+			}).Else(func(p *genrt.Pipeline) { k.Upd(p, 1, at+3) })
+			tryq(p, func(p *genrt.Pipeline) {
+				ifp(p, miss.Found(), func(p *genrt.Pipeline) { p.Abort(errTryStop) })
 				k.Upd(p, 2, at+3)
 			})
-			ifp(p, b.RolledBack(), func(p *rt.Pipeline) { k.Upd(p, 1000, at+1) })
+			ifp(p, b.RolledBack(), func(p *genrt.Pipeline) { k.Upd(p, 1000, at+1) })
 		})
 	},
-	func(k *kv, p *rt.Pipeline, at int64) { // result sets before, in and after blocks that are rolled back
+	func(k *kv, p *genrt.Pipeline, at int64) { // result sets before, in and after blocks that are rolled back
 		k.Get(p, at+1)
-		tryq(p, func(p *rt.Pipeline) {
+		tryq(p, func(p *genrt.Pipeline) {
 			k.Get(p, at+2)
 			k.Upd(p, 1, at+2)
 			k.Get(p, at+9).AssertFound()
-		}).Else(func(p *rt.Pipeline) { k.Get(p, at+3) })
-		tryq(p, func(p *rt.Pipeline) {
+		}).Else(func(p *genrt.Pipeline) { k.Get(p, at+3) })
+		tryq(p, func(p *genrt.Pipeline) {
 			k.Upd(p, 3, at+3)
 			p.Abort(errTryStop)
 		})
 		k.Get(p, at+2)
 	},
-	func(k *kv, p *rt.Pipeline, at int64) { // a block in an If arm not taken: neither committed nor rolled back
+	func(k *kv, p *genrt.Pipeline, at int64) { // a block in an If arm not taken: neither committed nor rolled back
 		miss := k.Upd(p, 1, at+9)
-		var b *rt.Try[*rt.Pipeline]
-		ifp(p, miss.Found(), func(p *rt.Pipeline) {
-			b = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, at+1).AssertRows(1) })
+		var b *genrt.Try[*genrt.Pipeline]
+		ifp(p, miss.Found(), func(p *genrt.Pipeline) {
+			b = tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 1, at+1).AssertRows(1) })
 		})
-		ifp(p, b.Committed(), func(p *rt.Pipeline) { k.Upd(p, 100, at+2) })
-		ifp(p, b.RolledBack().Not(), func(p *rt.Pipeline) { k.Upd(p, 1000, at+3) })
+		ifp(p, b.Committed(), func(p *genrt.Pipeline) { k.Upd(p, 100, at+2) })
+		ifp(p, b.RolledBack().Not(), func(p *genrt.Pipeline) { k.Upd(p, 1000, at+3) })
 	},
 }
 
@@ -111,7 +113,7 @@ const (
 	tryFaultMissing tryFaultKind = iota
 	// tryFaultSyntax makes any statement up to the one that commits not SQL (1064), from its end on: the server
 	// quotes up to 80 characters of what follows, which behind the last statement of a block's body is the end of
-	// the block, and must not be taken for it (rt.MySQLBatch.TryResume).
+	// the block, and must not be taken for it (genrt.MySQLBatch.TryResume).
 	tryFaultSyntax
 	numTryFaultKinds
 )
@@ -164,7 +166,8 @@ func (f *tryFault) rewrite(text string) string {
 
 // tryFaultRun runs program, with the context pctx, on the rows at+1..at+3 and returns their values after it, and
 // the pipeline's error.
-func tryFaultRun(t *testing.T, pctx context.Context, k *kv, plain, db *sql.DB, program func(*kv, *rt.Pipeline, int64),
+func tryFaultRun(t *testing.T, pctx context.Context, k *kv, plain, db *sql.DB,
+	program func(*kv, *genrt.Pipeline, int64),
 	at int64, flush bool) (string, error) {
 	t.Helper()
 	ctx := ctxT(t)
@@ -174,9 +177,9 @@ func tryFaultRun(t *testing.T, pctx context.Context, k *kv, plain, db *sql.DB, p
 	}
 	var err error
 	if flush {
-		err = k.flush(pctx, db, func(p *rt.Pipeline) { program(k, p, at) })
+		err = k.flush(pctx, db, func(p *genrt.Pipeline) { program(k, p, at) })
 	} else {
-		err = k.tx(pctx, db, nil, nil, func(p *rt.Pipeline) error { program(k, p, at); return nil })
+		err = k.tx(pctx, db, nil, nil, func(p *genrt.Pipeline) error { program(k, p, at); return nil })
 	}
 	return tryRows(t, k, plain, at), err
 }
@@ -270,7 +273,7 @@ func tryFaultLane(t *testing.T, e testEngine, k *kv, plain *sql.DB, lane int, at
 							name, i, sites, err)
 					case got != "10,60,20":
 						t.Errorf("%s, statement %d of %d: %v, and the database holds %s", name, i, sites, err, got)
-					case errors.Is(err, runtime.ErrCommittedResultUnreadable):
+					case errors.Is(err, sqlgen.ErrCommittedResultUnreadable):
 						t.Errorf("%s, statement %d of %d: %v says the transaction committed", name, i, sites, err)
 					default:
 						fired++
@@ -387,7 +390,8 @@ func TestTryBlockContextEnds(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = db.Close() })
 		at := int64(0) // the rows of every run are new
-		run := func(ctx *endingCtx, end int, program func(*kv, *rt.Pipeline, int64), flush bool) (string, error, int) {
+		run := func(ctx *endingCtx, end int, program func(*kv, *genrt.Pipeline, int64),
+			flush bool) (string, error, int) {
 			mu.Lock()
 			turn, endAt, ending = 0, end, ctx
 			mu.Unlock()
@@ -415,8 +419,8 @@ func TestTryBlockContextEnds(t *testing.T) {
 						switch {
 						case !errors.Is(err, cause):
 							t.Fatalf("%s, %v before round trip %d of %d: err = %v", name, cause, end+1, turns, err)
-						case errors.Is(err, runtime.ErrCommitOutcomeUnknown) ||
-							errors.Is(err, runtime.ErrCommittedResultUnreadable):
+						case errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) ||
+							errors.Is(err, sqlgen.ErrCommittedResultUnreadable):
 							t.Fatalf("%s, %v before round trip %d of %d: %v does not say that nothing was committed",
 								name, cause, end+1, turns, err)
 						case sent != end+1:
@@ -452,10 +456,13 @@ func TestTryBlockTurns(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = db.Close() })
-		check := func(name string, undone int32, program func(p *rt.Pipeline)) {
+		check := func(name string, undone int32, program func(p *genrt.Pipeline)) {
 			t.Helper()
 			turns.Store(0)
-			if err := k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error { program(p); return nil }); err != nil {
+			if err := k.tx(ctxT(t), db, nil, nil, func(p *genrt.Pipeline) error {
+				program(p)
+				return nil
+			}); err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
 			want := int32(1)
@@ -475,21 +482,21 @@ func TestTryBlockTurns(t *testing.T) {
 					undone++
 				}
 			}
-			check(fmt.Sprint(undo), undone, func(p *rt.Pipeline) {
+			check(fmt.Sprint(undo), undone, func(p *genrt.Pipeline) {
 				for i, u := range undo {
 					want := int64(1)
 					if u {
 						want = 0
 					}
-					tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, int64(1+i%3)).AssertRows(want) }).
-						Else(func(p *rt.Pipeline) { k.Upd(p, 1000, 3) })
+					tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 1, int64(1+i%3)).AssertRows(want) }).
+						Else(func(p *genrt.Pipeline) { k.Upd(p, 1000, 3) })
 				}
 			})
 		}
-		check("nested, both undone", 2, func(p *rt.Pipeline) {
-			tryq(p, func(p *rt.Pipeline) {
+		check("nested, both undone", 2, func(p *genrt.Pipeline) {
+			tryq(p, func(p *genrt.Pipeline) {
 				k.Upd(p, 1, 1)
-				tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, 2).AssertRows(0) })
+				tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 1, 2).AssertRows(0) })
 				k.Upd(p, 1, 9).AssertRows(1)
 			})
 		})
@@ -510,19 +517,19 @@ func TestTryBlockConditionLeavesAcrossInserts(t *testing.T) {
 			if _, err := plain.Exec("UPDATE " + k.table + " SET v = id*10"); err != nil {
 				t.Fatal(err)
 			}
-			var chain *rt.IfChain[*rt.Pipeline]
-			err := k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error {
+			var chain *genrt.IfChain[*genrt.Pipeline]
+			err := k.tx(ctxT(t), db, nil, nil, func(p *genrt.Pipeline) error {
 				a := k.Upd(p, 1, 1) // found
 				for j := range int64(inserts) {
 					k.Ins(p, 4+j, 7) // operations 1..inserts record their generated keys
 				}
 				c := k.Upd(p, 1, 9) // not found
-				b := tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, 2).AssertRows(int64(inserts % 2)) })
+				b := tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 1, 2).AssertRows(int64(inserts % 2)) })
 				for j := range int64(3) {
 					k.Ins(p, 8+j, 7)
 				}
 				chain = ifp(p, a.Found().And(c.NotFound()).And(b.Committed().Or(a.RowsEq(1))),
-					func(p *rt.Pipeline) { k.Upd(p, 1000, 3) })
+					func(p *genrt.Pipeline) { k.Upd(p, 1000, 3) })
 				return nil
 			})
 			return fmt.Sprintf("err=%v taken=%v rows=%v", err, chain.Taken(0), k.rows(t, plain))
@@ -565,12 +572,12 @@ func TestTryBlocksInEveryMessageLanguage(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = db.Close() })
-				var b *rt.Try[*rt.Pipeline]
-				err = k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error {
-					b = tryq(p, func(p *rt.Pipeline) { k.Upd(p, 1, 9).AssertRows(1) }) // not found: undone
+				var b *genrt.Try[*genrt.Pipeline]
+				err = k.tx(ctxT(t), db, nil, nil, func(p *genrt.Pipeline) error {
+					b = tryq(p, func(p *genrt.Pipeline) { k.Upd(p, 1, 9).AssertRows(1) }) // not found: undone
 					return nil
 				})
-				if err != nil || !errors.Is(b.Err(), runtime.ErrRolledBack) || turns.Load() != 2 {
+				if err != nil || !errors.Is(b.Err(), sqlgen.ErrRolledBack) || turns.Load() != 2 {
 					t.Errorf("err = %v, block %v, %d round trips; want the block undone in 2",
 						err, b.Err(), turns.Load())
 				}

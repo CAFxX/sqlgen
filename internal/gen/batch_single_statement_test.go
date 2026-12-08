@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // A collection that fits one statement under the wire limit is ALWAYS sent as exactly one statement of exactly N
@@ -109,7 +109,7 @@ type traceTx struct {
 func (x *traceTx) Commit() error   { x.tr.add("commit"); return x.Tx.Commit() }
 func (x *traceTx) Rollback() error { x.tr.add("rollback"); return x.Tx.Rollback() }
 
-func setupTraceDB(t *testing.T, opts ...runtime.CacheOption) (*Queries, *trace) {
+func setupTraceDB(t *testing.T, opts ...sqlgen.CacheOption) (*Queries, *trace) {
 	t.Helper()
 	plain, err := sql.Open("sqlite", ":memory:")
 	if err != nil {
@@ -195,8 +195,8 @@ func TestBatchOverTheLimitChunksInOneTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	// 40 parameters / 4 columns = 10 rows per statement for InsertQuadBatch.
-	q, tr := setupTraceDB(t, runtime.WithMaxBatchParams(40))
-	maxRows := q.cache.MaxRowsPerBatch(rt.DialectQuestion, 0, 4)
+	q, tr := setupTraceDB(t, sqlgen.WithMaxBatchParams(40))
+	maxRows := q.cache.MaxRowsPerBatch(genrt.DialectQuestion, 0, 4)
 	if maxRows != 10 {
 		t.Fatalf("test setup: max rows per statement = %d, want 10", maxRows)
 	}
@@ -282,7 +282,7 @@ func TestBatchOneOffSizeIsNotPrepared(t *testing.T) {
 func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	small, trs := setupTraceDB(t, runtime.WithMaxBatchParams(10)) // 10 single-column items per statement
+	small, trs := setupTraceDB(t, sqlgen.WithMaxBatchParams(10)) // 10 single-column items per statement
 	ids := make([]int64, 30)
 	for i := range ids {
 		ids[i] = int64(i + 1)
@@ -293,8 +293,8 @@ func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 	}
 	tooLarge := func(name string, err error) {
 		t.Helper()
-		var e *runtime.CollectionTooLargeError
-		if !errors.As(err, &e) || !errors.Is(err, runtime.ErrCollectionTooLarge) || e.Statement != name || e.Items != 30 || e.Limit != 10 {
+		var e *sqlgen.CollectionTooLargeError
+		if !errors.As(err, &e) || !errors.Is(err, sqlgen.ErrCollectionTooLarge) || e.Statement != name || e.Items != 30 || e.Limit != 10 {
 			t.Fatalf("%s: err = %v, want a CollectionTooLargeError{%s, 30, 10}", name, err, name)
 		}
 		if n := trs.stmts() + trs.get("begin") + trs.get("prepare"); n != 0 {
@@ -353,7 +353,7 @@ func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	// The limit is the wire's (32766 placeholders on SQLite), not the WithMaxBatchParams chunk size.
-	small, trs := setupTraceDB(t, runtime.WithMaxBatchParams(10))
+	small, trs := setupTraceDB(t, sqlgen.WithMaxBatchParams(10))
 	ids := make([]int64, 32767)
 	rows := make([]BatchUserInput, 10923) // 3 fields: 10922 rows per statement
 	for i := range ids {
@@ -364,8 +364,8 @@ func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 	}
 	check := func(name string, items, limit int, err error) {
 		t.Helper()
-		var e *runtime.CollectionTooLargeError
-		if !errors.As(err, &e) || !errors.Is(err, runtime.ErrCollectionTooLarge) || e.Statement != name || e.Items != items || e.Limit != limit || !e.Pipeline {
+		var e *sqlgen.CollectionTooLargeError
+		if !errors.As(err, &e) || !errors.Is(err, sqlgen.ErrCollectionTooLarge) || e.Statement != name || e.Items != items || e.Limit != limit || !e.Pipeline {
 			t.Fatalf("%s: err = %v, want a pipeline CollectionTooLargeError{%s, %d, %d}", name, err, name, items, limit)
 		}
 		if !strings.Contains(err.Error(), "pipeline operation") {
@@ -377,7 +377,7 @@ func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 		trs.reset()
 	}
 	trs.reset()
-	var before *runtime.RowFuture[User]
+	var before *sqlgen.RowFuture[User]
 	err := small.PipelineTx(ctx, nil, func(p *Pipeline) error {
 		before = p.GetUserByID(1)
 		p.ListUsersByIDs(ids)
@@ -404,7 +404,7 @@ func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 func TestOneDimensionalSliceStream(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	q, trs := setupTraceDB(t, runtime.WithMaxBatchParams(4)) // 1 scalar + 3 ids per statement
+	q, trs := setupTraceDB(t, sqlgen.WithMaxBatchParams(4)) // 1 scalar + 3 ids per statement
 	ids := make([]int64, 10)
 	for i := range ids {
 		ids[i] = int64(10 - i) // unsorted: each chunk is presorted (ASC) by the chunked method
@@ -413,7 +413,7 @@ func TestOneDimensionalSliceStream(t *testing.T) {
 		}
 	}
 	trs.reset()
-	res, err := q.BumpUsersByIDsStream(ctx, 5, runtime.FromSlice(ids))
+	res, err := q.BumpUsersByIDsStream(ctx, 5, sqlgen.FromSlice(ids))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,10 +427,10 @@ func TestOneDimensionalSliceStream(t *testing.T) {
 	if err := q.db.QueryRow(`SELECT SUM(points) FROM batch_users`).Scan(&total); err != nil || total != 50 {
 		t.Fatalf("total points = %d, %v; want 50", total, err)
 	}
-	if _, err := q.BumpUsersByIDsStream(ctx, 5, runtime.FromSlice([]int64(nil))); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := q.BumpUsersByIDsStream(ctx, 5, sqlgen.FromSlice([]int64(nil))); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("empty source: %v", err)
 	}
-	if _, err := q.BumpUsersByIDsStream(ctx, 5, nil); !errors.Is(err, runtime.ErrNilArgument) {
+	if _, err := q.BumpUsersByIDsStream(ctx, 5, nil); !errors.Is(err, sqlgen.ErrNilArgument) {
 		t.Fatalf("nil source: %v", err)
 	}
 
@@ -441,7 +441,7 @@ func TestOneDimensionalSliceStream(t *testing.T) {
 		}
 	}
 	trs.reset()
-	got, err := runtime.AppendTo(nil, q.UserIDsNearScoreStreamSeq(ctx, 7, runtime.FromSlice(ids)))
+	got, err := sqlgen.AppendTo(nil, q.UserIDsNearScoreStreamSeq(ctx, 7, sqlgen.FromSlice(ids)))
 	if err != nil {
 		t.Fatal(err)
 	}

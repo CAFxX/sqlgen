@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // Statements bound to a user transaction (Queries.WithTx): writes are visible to reads inside it, equal to the
@@ -28,7 +28,7 @@ func TestFuzzInTransaction(t *testing.T) {
 	forEachFuzzServer(t, func(t *testing.T, e engine) {
 		const shards = 6
 		fuzzShards(t, e, seed, shards, func(f *fz, shard int) {
-			a, _ := newFzAPI(f.e, f.db, runtime.WithMaxBatchParams(40))
+			a, _ := newFzAPI(f.e, f.db, sqlgen.WithMaxBatchParams(40))
 			defer a.Close()
 			cases := 0
 			for i := shard; i < 30*f.fullScale(); i += shards {
@@ -238,7 +238,7 @@ func TestFuzzIterationVariants(t *testing.T) {
 		for ds := 0; ds < 6*f.scale(); ds++ {
 			rows := f.genRows(f.rangeI(20, 90))
 			f.reset(rows)
-			a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(f.pick(3, 8, 20, 40, 16384)))
+			a, _ := newFzAPI(e, db, sqlgen.WithMaxBatchParams(f.pick(3, 8, 20, 40, 16384)))
 			for i := 0; i < 12; i++ {
 				cases++
 				switch f.intn(4) {
@@ -299,7 +299,7 @@ func TestFuzzIterationVariants(t *testing.T) {
 			a.Close()
 		}
 		// A cancelled context fails every flavour with context.Canceled and leaves no connection checked out.
-		a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(8))
+		a, _ := newFzAPI(e, db, sqlgen.WithMaxBatchParams(8))
 		defer a.Close()
 		cctx, cancel := context.WithCancel(f.ctx)
 		cancel()
@@ -472,7 +472,7 @@ func TestFuzzColumnTypes(t *testing.T) {
 		for ds := 0; ds < 6*f.scale(); ds++ {
 			rows := f.genTyped(f.rangeI(20, 70))
 			f.resetTyped(rows)
-			a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(f.pick(6, 13, 100, 16384)))
+			a, _ := newFzAPI(e, db, sqlgen.WithMaxBatchParams(f.pick(6, 13, 100, 16384)))
 			for flags := 0; flags < 32; flags++ {
 				cases++
 				s := fzTSearch{Lo: []float64{-2e300, -0.25, 0, 0.25}[f.intn(4)], ByI32s: flags&1 != 0, ByF64s: flags&2 != 0,
@@ -491,7 +491,7 @@ func TestFuzzColumnTypes(t *testing.T) {
 				}
 				got, err := a.TypedSearch(f.ctx, s)
 				if (s.ByI32s && len(s.I32s) == 0) || (s.ByF64s && len(s.F64s) == 0) {
-					if !errors.Is(err, runtime.ErrEmptySliceParam) {
+					if !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 						f.failf("ds %d flags %05b %+v: err = %v, want ErrEmptySliceParam", ds, flags, s, err)
 					}
 					continue

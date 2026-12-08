@@ -161,10 +161,10 @@ statements:
 		t.Errorf("generated declarations missing from reserved name lists: %s", strings.Join(missing, ", "))
 	}
 
-	// The generated Pipeline holds the rt pipeline in an unexported field: no rt method is
+	// The generated Pipeline holds the genrt pipeline in an unexported field: no genrt method is
 	// promoted onto it (a statement name could collide with one, and users would reach queue plumbing).
-	if !strings.Contains(string(src), "type Pipeline struct {\n\tp *rt.Pipeline\n") {
-		t.Error("the generated Pipeline must hold *rt.Pipeline in the unexported field p, not embed it")
+	if !strings.Contains(string(src), "type Pipeline struct {\n\tp *genrt.Pipeline\n") {
+		t.Error("the generated Pipeline must hold *genrt.Pipeline in the unexported field p, not embed it")
 	}
 }
 

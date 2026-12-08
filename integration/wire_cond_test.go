@@ -6,144 +6,144 @@ package integration
 import (
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // condOps are the operations a compound condition is built from. Over the fixture rows (ids 1..4):
 // d deletes nothing (0 rows), u updates one row, g finds id 3, m finds nothing, s finds two rows,
 // e is a SELECT of no rows, r is a RETURNING update of two rows. skipped sits in a branch that is never taken.
 type condOps struct {
-	d       *runtime.ExecFuture
-	u       *runtime.ExecFuture
-	g, m    *runtime.RowFuture[pgq.Item]
-	s, e    *runtime.SliceFuture[pgq.Item]
-	r       *runtime.SliceFuture[pgq.Written]
-	skipped *runtime.RowFuture[pgq.Item]
+	d       *sqlgen.ExecFuture
+	u       *sqlgen.ExecFuture
+	g, m    *sqlgen.RowFuture[pgq.Item]
+	s, e    *sqlgen.SliceFuture[pgq.Item]
+	r       *sqlgen.SliceFuture[pgq.Written]
+	skipped *sqlgen.RowFuture[pgq.Item]
 }
 
 type condVariant struct {
 	name string
-	mk   func(o condOps) runtime.PipelineCond
+	mk   func(o condOps) sqlgen.PipelineCond
 }
 
 var condVariants = []condVariant{
 	// single leaves
-	{"d.Found", func(o condOps) runtime.PipelineCond { return o.d.Found() }},
-	{"d.NotFound", func(o condOps) runtime.PipelineCond { return o.d.NotFound() }},
-	{"d.Eq0", func(o condOps) runtime.PipelineCond { return o.d.RowsEq(0) }},
-	{"d.Gt0", func(o condOps) runtime.PipelineCond { return o.d.RowsGt(0) }},
-	{"d.Ge0", func(o condOps) runtime.PipelineCond { return o.d.RowsGe(0) }},
-	{"d.Lt1", func(o condOps) runtime.PipelineCond { return o.d.RowsLt(1) }},
-	{"d.Le0", func(o condOps) runtime.PipelineCond { return o.d.RowsLe(0) }},
-	{"!d.Found", func(o condOps) runtime.PipelineCond { return o.d.Found().Not() }},
+	{"d.Found", func(o condOps) sqlgen.PipelineCond { return o.d.Found() }},
+	{"d.NotFound", func(o condOps) sqlgen.PipelineCond { return o.d.NotFound() }},
+	{"d.Eq0", func(o condOps) sqlgen.PipelineCond { return o.d.RowsEq(0) }},
+	{"d.Gt0", func(o condOps) sqlgen.PipelineCond { return o.d.RowsGt(0) }},
+	{"d.Ge0", func(o condOps) sqlgen.PipelineCond { return o.d.RowsGe(0) }},
+	{"d.Lt1", func(o condOps) sqlgen.PipelineCond { return o.d.RowsLt(1) }},
+	{"d.Le0", func(o condOps) sqlgen.PipelineCond { return o.d.RowsLe(0) }},
+	{"!d.Found", func(o condOps) sqlgen.PipelineCond { return o.d.Found().Not() }},
 	// two operations, both orders
-	{"d.NotFound&g.Found", func(o condOps) runtime.PipelineCond { return o.d.NotFound().And(o.g.Found()) }},
-	{"g.Found&d.NotFound", func(o condOps) runtime.PipelineCond { return o.g.Found().And(o.d.NotFound()) }},
-	{"get.Found&del.Eq0", func(o condOps) runtime.PipelineCond { return o.g.Found().And(o.d.RowsEq(0)) }},
-	{"!(d.NotFound&g.Found)", func(o condOps) runtime.PipelineCond { return o.d.NotFound().And(o.g.Found()).Not() }},
-	{"d.Found|g.Found", func(o condOps) runtime.PipelineCond { return o.d.Found().Or(o.g.Found()) }},
-	{"d.Found|m.Found", func(o condOps) runtime.PipelineCond { return o.d.Found().Or(o.m.Found()) }},
-	{"g.Found&m.NotFound", func(o condOps) runtime.PipelineCond { return o.g.Found().And(o.m.NotFound()) }},
-	{"m.Found|g.NotFound", func(o condOps) runtime.PipelineCond { return o.m.Found().Or(o.g.NotFound()) }},
-	{"u.Eq1&s.Ge2", func(o condOps) runtime.PipelineCond { return o.u.RowsEq(1).And(o.s.RowsGe(2)) }},
-	{"s.Gt1&u.Lt1", func(o condOps) runtime.PipelineCond { return o.s.RowsGt(1).And(o.u.RowsLt(1)) }},
-	{"s.Le1|u.Le1", func(o condOps) runtime.PipelineCond { return o.s.RowsLe(1).Or(o.u.RowsLe(1)) }},
-	{"r.Eq2&d.Eq0", func(o condOps) runtime.PipelineCond { return o.r.RowsEq(2).And(o.d.RowsEq(0)) }},
+	{"d.NotFound&g.Found", func(o condOps) sqlgen.PipelineCond { return o.d.NotFound().And(o.g.Found()) }},
+	{"g.Found&d.NotFound", func(o condOps) sqlgen.PipelineCond { return o.g.Found().And(o.d.NotFound()) }},
+	{"get.Found&del.Eq0", func(o condOps) sqlgen.PipelineCond { return o.g.Found().And(o.d.RowsEq(0)) }},
+	{"!(d.NotFound&g.Found)", func(o condOps) sqlgen.PipelineCond { return o.d.NotFound().And(o.g.Found()).Not() }},
+	{"d.Found|g.Found", func(o condOps) sqlgen.PipelineCond { return o.d.Found().Or(o.g.Found()) }},
+	{"d.Found|m.Found", func(o condOps) sqlgen.PipelineCond { return o.d.Found().Or(o.m.Found()) }},
+	{"g.Found&m.NotFound", func(o condOps) sqlgen.PipelineCond { return o.g.Found().And(o.m.NotFound()) }},
+	{"m.Found|g.NotFound", func(o condOps) sqlgen.PipelineCond { return o.m.Found().Or(o.g.NotFound()) }},
+	{"u.Eq1&s.Ge2", func(o condOps) sqlgen.PipelineCond { return o.u.RowsEq(1).And(o.s.RowsGe(2)) }},
+	{"s.Gt1&u.Lt1", func(o condOps) sqlgen.PipelineCond { return o.s.RowsGt(1).And(o.u.RowsLt(1)) }},
+	{"s.Le1|u.Le1", func(o condOps) sqlgen.PipelineCond { return o.s.RowsLe(1).Or(o.u.RowsLe(1)) }},
+	{"r.Eq2&d.Eq0", func(o condOps) sqlgen.PipelineCond { return o.r.RowsEq(2).And(o.d.RowsEq(0)) }},
 	// declared conditions whose threshold is a constant of the SQL (the typed methods of GetItemWhere and
 	// ItemsByIDsWhere that take no argument)
-	{"g.cond(true)", func(o condOps) runtime.PipelineCond {
+	{"g.cond(true)", func(o condOps) sqlgen.PipelineCond {
 		return pgq.GetItemWhere(o.g).ScoreAtLeast30()
 	}},
-	{"g.cond(false)&d.NotFound", func(o condOps) runtime.PipelineCond {
+	{"g.cond(false)&d.NotFound", func(o condOps) sqlgen.PipelineCond {
 		return pgq.GetItemWhere(o.g).ScoreAtLeast31().And(o.d.NotFound())
 	}},
-	{"d.NotFound&g.cond(true)", func(o condOps) runtime.PipelineCond {
+	{"d.NotFound&g.cond(true)", func(o condOps) sqlgen.PipelineCond {
 		return o.d.NotFound().And(pgq.GetItemWhere(o.g).ScoreAtLeast30())
 	}},
-	{"s.cond(all)&u.Found", func(o condOps) runtime.PipelineCond {
+	{"s.cond(all)&u.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.ItemsByIDsWhere(o.s).ScoreAtLeast10().And(o.u.Found())
 	}},
-	{"!s.cond(some)|d.Found", func(o condOps) runtime.PipelineCond {
+	{"!s.cond(some)|d.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.ItemsByIDsWhere(o.s).ScoreAtLeast20().Not().Or(o.d.Found())
 	}},
-	{"m.cond&g.Found", func(o condOps) runtime.PipelineCond {
+	{"m.cond&g.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.GetItemWhere(o.m).ScoreNonNegative().And(o.g.Found())
 	}},
 	// a condition of a many-statement is true only if there is at least one row and every row satisfies it:
 	// no rows (even for a condition every row would satisfy) is false, all rows pass is true, one row failing is false
-	{"e.cond(no rows)|d.Found", func(o condOps) runtime.PipelineCond {
+	{"e.cond(no rows)|d.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.ItemsByIDsWhere(o.e).ScoreNonNegative().Or(o.d.Found())
 	}},
-	{"!e.cond(no rows)&g.Found", func(o condOps) runtime.PipelineCond {
+	{"!e.cond(no rows)&g.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.ItemsByIDsWhere(o.e).ScoreNonNegative().Not().And(o.g.Found())
 	}},
-	{"s.cond(all rows pass)", func(o condOps) runtime.PipelineCond {
+	{"s.cond(all rows pass)", func(o condOps) sqlgen.PipelineCond {
 		return pgq.ItemsByIDsWhere(o.s).ScoreNonNegative()
 	}},
-	{"s.cond(one row fails)", func(o condOps) runtime.PipelineCond {
+	{"s.cond(one row fails)", func(o condOps) sqlgen.PipelineCond {
 		return pgq.ItemsByIDsWhere(o.s).ScoreNot(20)
 	}},
 	// declared conditions with parameters: on the operation that evaluates the condition, recorded
 	// by an earlier operation, over a slice, and with a string argument next to a '?' inside a literal
-	{"g.cond(arg true)", func(o condOps) runtime.PipelineCond {
+	{"g.cond(arg true)", func(o condOps) sqlgen.PipelineCond {
 		return pgq.GetItemWhere(o.g).ScoreAtLeast(30)
 	}},
-	{"g.cond(arg false)&s.Found", func(o condOps) runtime.PipelineCond {
+	{"g.cond(arg false)&s.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.GetItemWhere(o.g).ScoreAtLeast(31).And(o.s.Found())
 	}},
-	{"d.NotFound&s.cond(arg all)", func(o condOps) runtime.PipelineCond {
+	{"d.NotFound&s.cond(arg all)", func(o condOps) sqlgen.PipelineCond {
 		return o.d.NotFound().And(pgq.ItemsByIDsWhere(o.s).ScoreAtLeast(10))
 	}},
-	{"g.cond(args)|m.Found", func(o condOps) runtime.PipelineCond {
+	{"g.cond(args)|m.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.GetItemWhere(o.g).QuoteTrap("n3", 31).Or(o.m.Found())
 	}},
 	// the server evaluates the predicate on every path: NULL is not TRUE (and its negation is), SQL-only
 	// functions, several columns on one future, RETURNING rows
-	{"g.cond(NULL)", func(o condOps) runtime.PipelineCond {
+	{"g.cond(NULL)", func(o condOps) sqlgen.PipelineCond {
 		return pgq.GetItemWhere(o.g).NullScore()
 	}},
-	{"!g.cond(NULL)&d.NotFound", func(o condOps) runtime.PipelineCond {
+	{"!g.cond(NULL)&d.NotFound", func(o condOps) sqlgen.PipelineCond {
 		return pgq.GetItemWhere(o.g).NullScore().Not().And(o.d.NotFound())
 	}},
-	{"g.cond&!g.cond", func(o condOps) runtime.PipelineCond {
+	{"g.cond&!g.cond", func(o condOps) sqlgen.PipelineCond {
 		w := pgq.GetItemWhere(o.g)
 		return w.ScoreAtLeast(30).And(w.ScoreAtLeast(31).Not())
 	}},
-	{"s.cond(fn)&g.Found", func(o condOps) runtime.PipelineCond {
+	{"s.cond(fn)&g.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.ItemsByIDsWhere(o.s).NameLength(2).And(o.g.Found())
 	}},
-	{"r.cond(RETURNING)|m.Found", func(o condOps) runtime.PipelineCond {
+	{"r.cond(RETURNING)|m.Found", func(o condOps) sqlgen.PipelineCond {
 		return pgq.BumpScoresReturningWhere(o.r).ScoreAbove(14).Or(o.m.Found())
 	}},
-	{"d.NotFound&r.cond(RETURNING some)", func(o condOps) runtime.PipelineCond {
+	{"d.NotFound&r.cond(RETURNING some)", func(o condOps) sqlgen.PipelineCond {
 		return o.d.NotFound().And(pgq.BumpScoresReturningWhere(o.r).ScoreAbove(15))
 	}},
 	// three operations, nested
-	{"(d.NotFound&g.Found)&s.Eq2", func(o condOps) runtime.PipelineCond {
+	{"(d.NotFound&g.Found)&s.Eq2", func(o condOps) sqlgen.PipelineCond {
 		return o.d.NotFound().And(o.g.Found()).And(o.s.RowsEq(2))
 	}},
-	{"d.NotFound&(g.Found|m.Found)", func(o condOps) runtime.PipelineCond {
+	{"d.NotFound&(g.Found|m.Found)", func(o condOps) sqlgen.PipelineCond {
 		return o.d.NotFound().And(o.g.Found().Or(o.m.Found()))
 	}},
-	{"!(m.Found|d.Found)&u.Found", func(o condOps) runtime.PipelineCond {
+	{"!(m.Found|d.Found)&u.Found", func(o condOps) sqlgen.PipelineCond {
 		return o.m.Found().Or(o.d.Found()).Not().And(o.u.Found())
 	}},
-	{"(g.Found&m.Found)|(d.NotFound&s.Gt1)", func(o condOps) runtime.PipelineCond {
+	{"(g.Found&m.Found)|(d.NotFound&s.Gt1)", func(o condOps) sqlgen.PipelineCond {
 		return o.g.Found().And(o.m.Found()).Or(o.d.NotFound().And(o.s.RowsGt(1)))
 	}},
-	{"!(d.Found|(g.Found&!m.Found))", func(o condOps) runtime.PipelineCond {
+	{"!(d.Found|(g.Found&!m.Found))", func(o condOps) sqlgen.PipelineCond {
 		return o.d.Found().Or(o.g.Found().And(o.m.Found().Not())).Not()
 	}},
-	{"same op twice", func(o condOps) runtime.PipelineCond {
+	{"same op twice", func(o condOps) sqlgen.PipelineCond {
 		return o.g.Found().And(o.g.RowsEq(1)).And(o.d.NotFound())
 	}},
 	// operations that never ran (their branch was not taken) count as false, also under Not
-	{"skipped.Found|d.NotFound", func(o condOps) runtime.PipelineCond { return o.skipped.Found().Or(o.d.NotFound()) }},
-	{"skipped.NotFound&g.Found", func(o condOps) runtime.PipelineCond { return o.skipped.NotFound().And(o.g.Found()) }},
-	{"!skipped.Found&g.Found", func(o condOps) runtime.PipelineCond { return o.skipped.Found().Not().And(o.g.Found()) }},
-	{"skipped.NotFound", func(o condOps) runtime.PipelineCond { return o.skipped.NotFound() }},
-	{"!skipped.Found", func(o condOps) runtime.PipelineCond { return o.skipped.Found().Not() }},
+	{"skipped.Found|d.NotFound", func(o condOps) sqlgen.PipelineCond { return o.skipped.Found().Or(o.d.NotFound()) }},
+	{"skipped.NotFound&g.Found", func(o condOps) sqlgen.PipelineCond { return o.skipped.NotFound().And(o.g.Found()) }},
+	{"!skipped.Found&g.Found", func(o condOps) sqlgen.PipelineCond { return o.skipped.Found().Not().And(o.g.Found()) }},
+	{"skipped.NotFound", func(o condOps) sqlgen.PipelineCond { return o.skipped.NotFound() }},
+	{"!skipped.Found", func(o condOps) sqlgen.PipelineCond { return o.skipped.Found().Not() }},
 }
 
 // condScenarios builds one scenario per variant: the operations run, then an If on the variant picks

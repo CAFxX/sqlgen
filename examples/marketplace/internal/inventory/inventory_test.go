@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -72,14 +72,14 @@ func worldIn(t *testing.T, d *testpg.DB, variants int) *world {
 }
 
 func (w *world) write(queue func(o inventory.Ops)) error {
-	return w.app.Write(context.Background(), w.tenant, func(p *runtime.Pipeline) error {
+	return w.app.Write(context.Background(), w.tenant, func(p *sqlgen.Pipeline) error {
 		queue(inventory.In(p, w.tenant))
 		return nil
 	})
 }
 
 func (w *world) read(queue func(o inventory.Ops)) error {
-	return w.app.Read(context.Background(), w.tenant, func(p *runtime.Pipeline) error {
+	return w.app.Read(context.Background(), w.tenant, func(p *sqlgen.Pipeline) error {
 		queue(inventory.In(p, w.tenant))
 		return nil
 	})
@@ -142,7 +142,7 @@ func (w *world) backorder(t *testing.T, variant, seller, limit int64) error {
 // settle commits (n > 0 reservations) or releases the holder's reservations and returns the ids.
 func (w *world) settle(t *testing.T, h string, commit bool, n int) ([]inventory.Settled, error) {
 	t.Helper()
-	var f *runtime.SliceFuture[inventory.Settled]
+	var f *sqlgen.SliceFuture[inventory.Settled]
 	err := w.write(func(o inventory.Ops) {
 		if commit {
 			f = get(o.Commit(holder(t, h), n))(t)
@@ -158,7 +158,7 @@ func (w *world) settle(t *testing.T, h string, commit bool, n int) ([]inventory.
 
 func (w *world) expire(t *testing.T, limit int) ([]inventory.Settled, error) {
 	t.Helper()
-	var f *runtime.SliceFuture[inventory.Settled]
+	var f *sqlgen.SliceFuture[inventory.Settled]
 	if err := w.write(func(o inventory.Ops) { f = o.ExpireDue(limit) }); err != nil {
 		return nil, err
 	}
@@ -233,7 +233,7 @@ func (w *world) reserve(h string, life time.Duration, ls ...inventory.Line) erro
 func (w *world) soon() time.Duration { return time.Hour }
 
 // given is the lines as Reserve takes them.
-func given(t *testing.T, ls ...inventory.Line) runtime.Query {
+func given(t *testing.T, ls ...inventory.Line) sqlgen.Query {
 	t.Helper()
 	return inventory.Given(lines(t, ls...))
 }
@@ -302,7 +302,7 @@ func (w *world) reconciled(t *testing.T) int {
 	t.Helper()
 	n := 0
 	for after := int64(0); ; {
-		var f *runtime.SliceFuture[inventory.Reconciliation]
+		var f *sqlgen.SliceFuture[inventory.Reconciliation]
 		if err := w.read(func(o inventory.Ops) {
 			f = o.Reconcile(after, inventory.MaxPage)
 		}); err != nil {

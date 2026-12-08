@@ -188,7 +188,7 @@ statements:
         doc: SQL-only functions and a LIKE pattern
         sql: CHAR_LENGTH(name) = :n:int64 AND upper(name) LIKE 'N%'
 
-  # Widest sqlgen.Order the generator accepts (rt.MaxOrderCols): every column is sortable.
+  # Widest sqlgen.Order the generator accepts (genrt.MaxOrderCols): every column is sortable.
   - name: WideRows
     kind: many
     result_type: Wide

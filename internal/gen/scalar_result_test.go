@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // A one/many statement with exactly one output column and no result_type returns the column's value itself
@@ -64,7 +64,7 @@ func TestSingleColumnStatementsReturnTheValue(t *testing.T) {
 		t.Fatalf("pipeline many = %v, %v", v, err)
 	}
 	// The value form composes with the runtime helpers.
-	if got, err := runtime.AppendTo(nil, q.UserIDsNearScoreSeq(ctx, 3, []int64{3})); err != nil || !slices.Equal(got, []int64{3}) {
+	if got, err := sqlgen.AppendTo(nil, q.UserIDsNearScoreSeq(ctx, 3, []int64{3})); err != nil || !slices.Equal(got, []int64{3}) {
 		t.Fatalf("AppendTo over scalars = %v, %v", got, err)
 	}
 }

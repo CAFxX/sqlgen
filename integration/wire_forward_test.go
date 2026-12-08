@@ -2,7 +2,7 @@ package integration
 
 // Value forwarding (a parameter declared :name:Arg[T] fed by an earlier operation's RowFuture.Arg or
 // ExecFuture.LastInsertIDArg) must behave on the single-round-trip paths exactly as on the sequential
-// fallback: the same stored rows, the same values, the same *runtime.ArgError (operation, producer, row
+// fallback: the same stored rows, the same values, the same *sqlgen.ArgError (operation, producer, row
 // count), on every engine, in one network round trip.
 
 import (
@@ -13,16 +13,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/mdbq"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
-// argErrKind renders an *runtime.ArgError for the outcome comparisons (errKind, myErrKind): every field is
+// argErrKind renders an *sqlgen.ArgError for the outcome comparisons (errKind, myErrKind): every field is
 // part of the contract on both paths.
 func argErrKind(err error) (string, bool) {
-	var ae *runtime.ArgError
+	var ae *sqlgen.ArgError
 	if !errors.As(err, &ae) {
 		return "", false
 	}
@@ -30,7 +30,7 @@ func argErrKind(err error) (string, bool) {
 		ae.Statement, ae.Op, ae.Label, ae.Producer, ae.ProducerOp, ae.ProducerLabel, ae.Got, ae.GotKnown, ae.LastInsertID), true
 }
 
-func fmtExec(f *runtime.ExecFuture) string {
+func fmtExec(f *sqlgen.ExecFuture) string {
 	n, err := f.RowsAffected()
 	return fmt.Sprintf("%d|%v", n, err)
 }
@@ -42,7 +42,7 @@ func fmtExec(f *runtime.ExecFuture) string {
 var forwardWorkload = workload{name: "forwarded values", seqMin: 6, describes: 1, fn: func(ctx context.Context, q *pgq.Queries) error {
 	return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
 		s := p.FwdScoreOf(2)
-		p.FwdSetScore(s.Arg(), runtime.Val(int64(1))).AssertRows(1)
+		p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))).AssertRows(1)
 		n := p.CountOrgItems(1)
 		p.FwdItemsAbove(n.Arg())
 		return nil
@@ -52,7 +52,7 @@ var forwardWorkload = workload{name: "forwarded values", seqMin: 6, describes: 1
 var myForwardWorkload = myWorkload{"forwarded values", 6, func(ctx context.Context, q *myq.Queries) error {
 	return q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
 		s := p.FwdScoreOf(2)
-		p.FwdSetScore(s.Arg(), runtime.Val(int64(1))) // MySQL counts a row set to its own value as unaffected
+		p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))) // MySQL counts a row set to its own value as unaffected
 		n := p.CountOrgItems(1)
 		p.FwdItemsAbove(n.Arg())
 		return nil
@@ -64,13 +64,13 @@ var myForwardWorkload = myWorkload{"forwarded values", 6, func(ctx context.Conte
 var forwardScenarios = []scenario{
 	{"forward a selected value", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(2)
-		u := p.FwdSetScore(s.Arg(), runtime.Val(int64(1))).AssertRows(1)
+		u := p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))).AssertRows(1)
 		return nil, func() string { return fmtRow(s) + "#" + fmtExec(u) }
 	}},
 	{"forward a RETURNING id into an update and an insert", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		r := p.FwdInsertReturningID(10, 1, "r")
-		p.FwdSetScore(runtime.Val(int64(77)), r.Arg()).AssertRows(1)
-		p.FwdInsertItem(runtime.Val(int64(11)), "copy", r.Arg()).AssertRows(1)
+		p.FwdSetScore(sqlgen.Val(int64(77)), r.Arg()).AssertRows(1)
+		p.FwdInsertItem(sqlgen.Val(int64(11)), "copy", r.Arg()).AssertRows(1)
 		return nil, func() string { return fmtRow(r) }
 	}},
 	{"forward a COUNT into a read", func(p *pgq.Pipeline) ([]ifRes, func() string) {
@@ -81,13 +81,13 @@ var forwardScenarios = []scenario{
 	{"zero rows: the consumer fails and the batch rolls back", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		p.AddScoreOne(1, 1)
 		s := p.FwdScoreOf(99).Label("missing")
-		p.FwdSetScore(s.Arg(), runtime.Val(int64(1))).Label("consumer")
+		p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))).Label("consumer")
 		p.AddScoreOne(1, 2)
 		return nil, nil
 	}},
 	{"several rows: the consumer fails with the count", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		ids := p.FwdIDsByStatus("new")
-		p.FwdSetScore(runtime.Val(int64(5)), ids.Arg())
+		p.FwdSetScore(sqlgen.Val(int64(5)), ids.Arg())
 		return nil, nil
 	}},
 	{"the first unresolved value in argument order is reported", func(p *pgq.Pipeline) ([]ifRes, func() string) {
@@ -99,7 +99,7 @@ var forwardScenarios = []scenario{
 	{"a consumer in an untaken branch is silent", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(99)
 		r := p.If(s.Found(),
-			func(p *pgq.Pipeline) { p.FwdSetScore(s.Arg(), runtime.Val(int64(1))) }).Else(func(p *pgq.Pipeline) { p.AddScoreOne(1, 2) })
+			func(p *pgq.Pipeline) { p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))) }).Else(func(p *pgq.Pipeline) { p.AddScoreOne(1, 2) })
 		return []ifRes{r}, nil
 	}},
 	{"a consumer in a taken nested branch (gated insert)", func(p *pgq.Pipeline) ([]ifRes, func() string) {
@@ -107,25 +107,25 @@ var forwardScenarios = []scenario{
 		var r2 ifRes
 		r1 := p.If(s.Found(), func(p *pgq.Pipeline) {
 			g := p.GetItem(4)
-			r2 = p.If(g.Found(), func(p *pgq.Pipeline) { p.FwdInsertItem(runtime.Val(int64(12)), "nested", s.Arg()).AssertRows(1) })
+			r2 = p.If(g.Found(), func(p *pgq.Pipeline) { p.FwdInsertItem(sqlgen.Val(int64(12)), "nested", s.Arg()).AssertRows(1) })
 		})
 		return []ifRes{r1, r2}, nil
 	}},
 	{"an unresolved value in a taken branch fails", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(99)
-		r := p.If(s.NotFound(), func(p *pgq.Pipeline) { p.FwdSetScore(s.Arg(), runtime.Val(int64(1))) })
+		r := p.If(s.NotFound(), func(p *pgq.Pipeline) { p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))) })
 		return []ifRes{r}, nil
 	}},
 	{"a failed assertion on the producer comes first", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(99).AssertFound()
-		p.FwdSetScore(s.Arg(), runtime.Val(int64(1)))
+		p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1)))
 		return nil, nil
 	}},
 	{"an assertion and a condition on the consumer", func(p *pgq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(2)
-		c := p.FwdSetScore(runtime.Val(int64(5)), s.Arg()) // id 20: no such row
+		c := p.FwdSetScore(sqlgen.Val(int64(5)), s.Arg()) // id 20: no such row
 		r := p.If(c.Found(), func(p *pgq.Pipeline) { p.AddScoreOne(100, 1) }).Else(func(p *pgq.Pipeline) { p.AddScoreOne(1000, 1) })
-		p.FwdSetScore(runtime.Val(int64(1)), s.Arg()).AssertRows(1)
+		p.FwdSetScore(sqlgen.Val(int64(1)), s.Arg()).AssertRows(1)
 		return []ifRes{r}, nil
 	}},
 }
@@ -145,7 +145,7 @@ func TestRealEngineForwardWireMatchesSequential(t *testing.T) {
 var myForwardScenarios = []myScenario{
 	{"forward a selected value", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(2)
-		u := p.FwdSetScore(s.Arg(), runtime.Val(int64(1))).AssertRows(1)
+		u := p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))).AssertRows(1)
 		return nil, func() string { return myFmtRow(s) + "#" + fmtExec(u) }
 	}},
 	{"forward a COUNT into a read", func(p *myq.Pipeline) ([]ifRes, func() string) {
@@ -156,13 +156,13 @@ var myForwardScenarios = []myScenario{
 	{"zero rows: the consumer fails and the batch rolls back", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		p.AddScoreOne(1, 1)
 		s := p.FwdScoreOf(99).Label("missing")
-		p.FwdSetScore(s.Arg(), runtime.Val(int64(1))).Label("consumer")
+		p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))).Label("consumer")
 		p.AddScoreOne(1, 2)
 		return nil, nil
 	}},
 	{"several rows: the consumer fails with the count", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		ids := p.FwdIDsByStatus("new")
-		p.FwdSetScore(runtime.Val(int64(5)), ids.Arg())
+		p.FwdSetScore(sqlgen.Val(int64(5)), ids.Arg())
 		return nil, nil
 	}},
 	{"the first unresolved value in argument order is reported", func(p *myq.Pipeline) ([]ifRes, func() string) {
@@ -174,7 +174,7 @@ var myForwardScenarios = []myScenario{
 	{"a consumer in an untaken branch is silent", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(99)
 		r := p.If(s.Found(),
-			func(p *myq.Pipeline) { p.FwdSetScore(s.Arg(), runtime.Val(int64(1))) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(1, 2) })
+			func(p *myq.Pipeline) { p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(1, 2) })
 		return []ifRes{r}, nil
 	}},
 	{"a consumer in a taken nested branch (gated insert)", func(p *myq.Pipeline) ([]ifRes, func() string) {
@@ -182,32 +182,32 @@ var myForwardScenarios = []myScenario{
 		var r2 ifRes
 		r1 := p.If(s.Found(), func(p *myq.Pipeline) {
 			g := p.GetItem(4)
-			r2 = p.If(g.Found(), func(p *myq.Pipeline) { p.FwdInsertItem(runtime.Val(int64(12)), "nested", s.Arg()).AssertRows(1) })
+			r2 = p.If(g.Found(), func(p *myq.Pipeline) { p.FwdInsertItem(sqlgen.Val(int64(12)), "nested", s.Arg()).AssertRows(1) })
 		})
 		return []ifRes{r1, r2}, nil
 	}},
 	{"an unresolved value in a taken branch fails", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(99)
-		r := p.If(s.NotFound(), func(p *myq.Pipeline) { p.FwdSetScore(s.Arg(), runtime.Val(int64(1))) })
+		r := p.If(s.NotFound(), func(p *myq.Pipeline) { p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))) })
 		return []ifRes{r}, nil
 	}},
 	{"a failed assertion on the producer comes first", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(99).AssertFound()
-		p.FwdSetScore(s.Arg(), runtime.Val(int64(1)))
+		p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1)))
 		return nil, nil
 	}},
 	{"an assertion and a condition on the consumer", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(2)
-		c := p.FwdSetScore(runtime.Val(int64(5)), s.Arg()) // id 20: no such row
+		c := p.FwdSetScore(sqlgen.Val(int64(5)), s.Arg()) // id 20: no such row
 		r := p.If(c.Found(), func(p *myq.Pipeline) { p.AddScoreOne(100, 1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(1000, 1) })
-		p.FwdSetScore(runtime.Val(int64(1)), s.Arg()).AssertRows(1)
+		p.FwdSetScore(sqlgen.Val(int64(1)), s.Arg()).AssertRows(1)
 		return []ifRes{r}, nil
 	}},
 	{"a value forwarded into a condition's column predicate", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		s := p.FwdScoreOf(2)
 		g := p.GetItem(3)
 		r := p.If(myq.GetItemWhere(g).ScoreAbove(25),
-			func(p *myq.Pipeline) { p.FwdSetScore(s.Arg(), runtime.Val(int64(4))) })
+			func(p *myq.Pipeline) { p.FwdSetScore(s.Arg(), sqlgen.Val(int64(4))) })
 		return []ifRes{r}, nil
 	}},
 }
@@ -279,7 +279,7 @@ func TestRealEngineForwardLastInsertID(t *testing.T) {
 		// the driver's LastInsertId (the sequential path) reports the explicit value.
 		explicit := func(p *myq.Pipeline) {
 			id := p.FwdAutoInsertIgnore(200, 1).LastInsertIDArg()
-			p.FwdInsertItem(id, "explicit", runtime.Val(int64(1)))
+			p.FwdInsertItem(id, "explicit", sqlgen.Val(int64(1)))
 		}
 		reset()
 		seq, _, _ := run(openMyWire(t, dsn, false), explicit)
@@ -294,23 +294,23 @@ func TestRealEngineForwardLastInsertID(t *testing.T) {
 		}{
 			{"generated id", func(p *myq.Pipeline) {
 				id := p.FwdAutoInsert(7).AssertRows(1).LastInsertIDArg()
-				p.FwdInsertItem(id, "auto", runtime.Val(int64(1))).AssertRows(1)
-				p.FwdSetScore(id, runtime.Val(int64(1))).AssertRows(1)
+				p.FwdInsertItem(id, "auto", sqlgen.Val(int64(1))).AssertRows(1)
+				p.FwdSetScore(id, sqlgen.Val(int64(1))).AssertRows(1)
 			}},
 			{"INSERT IGNORE that inserted nothing", func(p *myq.Pipeline) {
 				p.FwdAutoInsert(7) // a generated id that must not leak into the next operation
 				id := p.FwdAutoInsertIgnore(100, 1).Label("ignored").LastInsertIDArg()
-				p.FwdInsertItem(id, "never", runtime.Val(int64(1)))
+				p.FwdInsertItem(id, "never", sqlgen.Val(int64(1)))
 			}},
 			{"a multi-row INSERT", func(p *myq.Pipeline) {
 				id := p.FwdAutoInsertTwo(1, 2).LastInsertIDArg()
-				p.FwdInsertItem(id, "never", runtime.Val(int64(1)))
+				p.FwdInsertItem(id, "never", sqlgen.Val(int64(1)))
 			}},
 			{"in a branch", func(p *myq.Pipeline) {
 				g := p.GetItem(1)
 				p.If(g.Found(), func(p *myq.Pipeline) {
 					id := p.FwdAutoInsert(8).LastInsertIDArg()
-					p.If(g.Found(), func(p *myq.Pipeline) { p.FwdInsertItem(id, "branch", runtime.Val(int64(2))).AssertRows(1) })
+					p.If(g.Found(), func(p *myq.Pipeline) { p.FwdInsertItem(id, "branch", sqlgen.Val(int64(2))).AssertRows(1) })
 				})
 			}},
 		} {
@@ -342,15 +342,15 @@ func TestRealEngineForwardMariaDBReturning(t *testing.T) {
 		}{
 			{"RETURNING id", func(p *mdbq.Pipeline) func() string {
 				r := p.FwdInsertReturningID(10, 1, "r")
-				p.FwdSetScore(runtime.Val(int64(77)), r.Arg()).AssertRows(1)
-				p.FwdInsertItem(runtime.Val(int64(11)), "copy", r.Arg()).AssertRows(1)
+				p.FwdSetScore(sqlgen.Val(int64(77)), r.Arg()).AssertRows(1)
+				p.FwdInsertItem(sqlgen.Val(int64(11)), "copy", r.Arg()).AssertRows(1)
 				return func() string { return myFmtRow(r) }
 			}},
 			{"gated RETURNING that inserted nothing", func(p *mdbq.Pipeline) func() string {
 				g := p.GetItem(99)
 				p.If(g.NotFound(), func(p *mdbq.Pipeline) {
 					r := p.FwdInsertReturningID(1, 1, "dup") // duplicate key: a database error on both paths
-					p.FwdSetScore(runtime.Val(int64(77)), r.Arg())
+					p.FwdSetScore(sqlgen.Val(int64(77)), r.Arg())
 				})
 				return nil
 			}},
@@ -472,7 +472,7 @@ func TestRealEngineForwardTypeFidelity(t *testing.T) {
 				return openMyWire(t, vdsn, w)
 			}, func() { mustExec(t, db, "DELETE FROM sg_fwd_dst") }, func(wdb *sql.DB) (string, uint64, uint64) {
 				var err error
-				var st runtime.CacheStats
+				var st sqlgen.CacheStats
 				if e.isPG() {
 					q := pgq.New(wdb)
 					err = q.PipelineTx(ctxT(t), nil, func(p *pgq.Pipeline) error {
@@ -531,7 +531,7 @@ func TestRealEngineForwardUserTxStaysUsable(t *testing.T) {
 					p := q.WithTx(tx).Pipeline(ctxT(t))
 					p.AddScoreOne(5, 1).AssertRows(1)
 					s := p.FwdScoreOf(99)
-					p.FwdSetScore(s.Arg(), runtime.Val(int64(1))).AssertRows(1)
+					p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))).AssertRows(1)
 					return p.Flush()
 				}
 			} else {
@@ -542,7 +542,7 @@ func TestRealEngineForwardUserTxStaysUsable(t *testing.T) {
 					p := q.WithTx(tx).Pipeline(ctxT(t))
 					p.AddScoreOne(5, 1).AssertRows(1)
 					s := p.FwdScoreOf(99)
-					p.FwdSetScore(s.Arg(), runtime.Val(int64(1))).AssertRows(1)
+					p.FwdSetScore(s.Arg(), sqlgen.Val(int64(1))).AssertRows(1)
 					return p.Flush()
 				}
 			}
@@ -550,7 +550,7 @@ func TestRealEngineForwardUserTxStaysUsable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := flush(tx); !errors.Is(err, runtime.ErrArgUnresolved) {
+			if err := flush(tx); !errors.Is(err, sqlgen.ErrArgUnresolved) {
 				_ = tx.Rollback()
 				t.Fatalf("wire=%v: %v", wire, err)
 			}

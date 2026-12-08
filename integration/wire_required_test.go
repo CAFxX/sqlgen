@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func itemCount(t *testing.T, db *sql.DB) (n int) {
@@ -23,9 +23,9 @@ func itemCount(t *testing.T, db *sql.DB) (n int) {
 	return n
 }
 
-func wantRefused(t *testing.T, err error, reason runtime.FallbackReason, detail string) {
+func wantRefused(t *testing.T, err error, reason sqlgen.FallbackReason, detail string) {
 	t.Helper()
-	if !errors.Is(err, runtime.ErrWireNotApplicable) {
+	if !errors.Is(err, sqlgen.ErrWireNotApplicable) {
 		t.Fatalf("error = %v, want ErrWireNotApplicable", err)
 	}
 	for _, want := range []string{"WireRequired", reason.String(), detail} {
@@ -36,7 +36,7 @@ func wantRefused(t *testing.T, err error, reason runtime.FallbackReason, detail 
 	t.Logf("refused: %v", err)
 }
 
-func wantCounted(t *testing.T, st runtime.CacheStats, wire, seq uint64, reason runtime.FallbackReason) {
+func wantCounted(t *testing.T, st sqlgen.CacheStats, wire, seq uint64, reason sqlgen.FallbackReason) {
 	t.Helper()
 	var sum uint64
 	for _, n := range st.FallbackReasons {
@@ -57,14 +57,14 @@ func TestRealEnginePostgresWireRequired(t *testing.T) {
 		setupItems(t, db)
 		queue := func(p *pgq.Pipeline) error { p.InsertItem(1, 1, "a", 1, "new"); return nil }
 
-		plain := pgq.New(openWire(t, dsn, false), runtime.WithWire(runtime.WireRequired))
-		wantRefused(t, plain.PipelineTx(ctxT(t), nil, queue), runtime.FallbackNotWireConn, "pgxwire.OpenDB")
+		plain := pgq.New(openWire(t, dsn, false), sqlgen.WithWire(sqlgen.WireRequired))
+		wantRefused(t, plain.PipelineTx(ctxT(t), nil, queue), sqlgen.FallbackNotWireConn, "pgxwire.OpenDB")
 		if n := itemCount(t, db); n != 0 {
 			t.Fatalf("%d rows written by a refused pipeline", n)
 		}
 		p := plain.Pipeline(ctxT(t))
 		p.InsertItem(2, 1, "b", 1, "new")
-		wantRefused(t, p.Flush(), runtime.FallbackNotWireConn, "pgxwire.OpenDB")
+		wantRefused(t, p.Flush(), sqlgen.FallbackNotWireConn, "pgxwire.OpenDB")
 		wantCounted(t, plain.CacheStats(), 0, 0, 0)
 		plain.Close()
 
@@ -72,11 +72,11 @@ func TestRealEnginePostgresWireRequired(t *testing.T) {
 		if err := def.PipelineTx(ctxT(t), nil, queue); err != nil {
 			t.Fatal(err)
 		}
-		wantCounted(t, def.CacheStats(), 0, 1, runtime.FallbackNotWireConn)
+		wantCounted(t, def.CacheStats(), 0, 1, sqlgen.FallbackNotWireConn)
 		def.Close()
 
 		mustExec(t, db, "DELETE FROM sg_items")
-		wired := pgq.New(openWire(t, dsn, true), runtime.WithWire(runtime.WireRequired))
+		wired := pgq.New(openWire(t, dsn, true), sqlgen.WithWire(sqlgen.WireRequired))
 		if err := wired.PipelineTx(ctxT(t), nil, queue); err != nil {
 			t.Fatal(err)
 		}
@@ -98,8 +98,8 @@ func TestRealEngineMySQLWireRequired(t *testing.T) {
 		setupItems(t, db)
 		queue := func(p *myq.Pipeline) error { p.InsertItem(1, 1, "a", 1, "new"); return nil }
 
-		plain := myq.New(openMyWire(t, dsn, false), runtime.WithWire(runtime.WireRequired))
-		wantRefused(t, plain.PipelineTx(ctxT(t), nil, queue), runtime.FallbackNotWireConn, "mysqlwire.OpenDB")
+		plain := myq.New(openMyWire(t, dsn, false), sqlgen.WithWire(sqlgen.WireRequired))
+		wantRefused(t, plain.PipelineTx(ctxT(t), nil, queue), sqlgen.FallbackNotWireConn, "mysqlwire.OpenDB")
 		wantCounted(t, plain.CacheStats(), 0, 0, 0)
 		plain.Close()
 		if n := itemCount(t, db); n != 0 {
@@ -110,12 +110,12 @@ func TestRealEngineMySQLWireRequired(t *testing.T) {
 		if err := def.PipelineTx(ctxT(t), nil, queue); err != nil {
 			t.Fatal(err)
 		}
-		wantCounted(t, def.CacheStats(), 0, 1, runtime.FallbackNotWireConn)
+		wantCounted(t, def.CacheStats(), 0, 1, sqlgen.FallbackNotWireConn)
 		def.Close()
 		mustExec(t, db, "DELETE FROM sg_items")
 
 		wdb := openMyWire(t, dsn, true)
-		q := myq.New(wdb, runtime.WithWire(runtime.WireRequired))
+		q := myq.New(wdb, sqlgen.WithWire(sqlgen.WireRequired))
 		defer q.Close()
 		if err := q.PipelineTx(ctxT(t), nil, queue); err != nil {
 			t.Fatal(err)
@@ -131,7 +131,7 @@ func TestRealEngineMySQLWireRequired(t *testing.T) {
 		}
 		p := q.WithTx(tx).Pipeline(ctxT(t))
 		p.InsertItem(2, 1, "b", 1, "new")
-		wantRefused(t, p.Flush(), runtime.FallbackUserTx, "PipelineTx")
+		wantRefused(t, p.Flush(), sqlgen.FallbackUserTx, "PipelineTx")
 		if _, err := tx.Exec("INSERT INTO sg_items VALUES (3, 1, 'c', 1, 'new')"); err != nil {
 			t.Fatalf("the transaction is not usable: %v", err)
 		}
@@ -158,12 +158,12 @@ func TestRealEngineMySQLWireRequired(t *testing.T) {
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		wantCounted(t, q2.CacheStats(), 0, 1, runtime.FallbackUserTx)
+		wantCounted(t, q2.CacheStats(), 0, 1, sqlgen.FallbackUserTx)
 
 		// one connection: the batch takes it, and runs on its companion
 		one := openMyWire(t, dsn, true)
 		one.SetMaxOpenConns(1)
-		q3 := myq.New(one, runtime.WithWire(runtime.WireRequired))
+		q3 := myq.New(one, sqlgen.WithWire(sqlgen.WireRequired))
 		defer q3.Close()
 		if err := q3.PipelineTx(ctxT(t), nil, queue); err != nil {
 			t.Fatal(err)

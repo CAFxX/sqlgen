@@ -6,14 +6,14 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // Decomposability: a statement with one collection parameter may be split into chunks (one statement per
 // chunk, results concatenated) only when its result IS the concatenation of the per-chunk results. The
 // generator decides this lexically and conservatively; when it cannot be sure, the statement is not
 // decomposable and is never chunked (a collection that does not fit one statement is then an error, see
-// runtime.ErrCollectionTooLarge). The rule (DOCS section 3.2):
+// sqlgen.ErrCollectionTooLarge). The rule (DOCS section 3.2):
 //
 //   - The collection must be either the VALUES list of a top-level INSERT, or a positive `IN (...)` list
 //     that is a whole conjunct of the top-level WHERE clause of a SELECT, UPDATE or DELETE (possibly
@@ -74,9 +74,9 @@ func lexDecomp(cs *compiledStmt) []dtok {
 			}
 			sl := blk.Slots[i]
 			switch sl.Kind {
-			case rt.SlotSelectCols:
+			case genrt.SlotSelectCols:
 				toks = lexDecompSQL(cs.lx, toks, strings.Join(cs.SelectColExprs, ", "))
-			case rt.SlotOptBlock:
+			case genrt.SlotOptBlock:
 				if sl.Inner != nil {
 					n := len(toks)
 					walk(sl.Inner, false)
@@ -84,15 +84,15 @@ func lexDecomp(cs *compiledStmt) []dtok {
 						toks[k].opt = true
 					}
 				}
-			case rt.SlotSlice, rt.SlotTupleSlice:
+			case genrt.SlotSlice, genrt.SlotTupleSlice:
 				if root && sl.ParamIdx == cs.BatchParamIdx {
 					toks = append(toks, dtok{kind: dtColl})
 				} else {
 					toks = append(toks, dtok{kind: dtValue})
 				}
-			case rt.SlotScalar, rt.SlotQuery, rt.SlotSeek:
+			case genrt.SlotScalar, genrt.SlotQuery, genrt.SlotSeek:
 				toks = append(toks, dtok{kind: dtValue})
-			case rt.SlotOrder:
+			case genrt.SlotOrder:
 				toks = append(toks, dtok{kind: dtWord, text: "order"})
 			}
 		}
@@ -321,12 +321,12 @@ func decomposable(cs *compiledStmt) (bool, string) {
 		return checkLevel(-1, false)
 	}
 	switch cs.StmtVerb {
-	case rt.VerbSelect, rt.VerbUpdate, rt.VerbDelete:
+	case genrt.VerbSelect, genrt.VerbUpdate, genrt.VerbDelete:
 	default:
 		return false, "the collection is not an IN list of a SELECT, UPDATE or DELETE"
 	}
 	if ci > 0 && toks[ci-1].kind == dtWord && toks[ci-1].text == "values" {
-		if len(stack) == 1 && cs.StmtVerb != rt.VerbSelect {
+		if len(stack) == 1 && cs.StmtVerb != genrt.VerbSelect {
 			if ok, why := valuesJoinDecomposable(toks, match, stack[0]); ok {
 				return checkLevel(-1, true)
 			} else if why != "" {

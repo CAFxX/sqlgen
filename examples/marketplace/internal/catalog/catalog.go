@@ -10,8 +10,8 @@
 // Composition idioms (the same in every module; ARCHITECTURE.md, "Composition across modules"):
 // operations are methods of Ops, a tenant-bound view of a shared pipeline, In(p, tenant).Step(...),
 // which queue one typed step and return its future; the orchestrator owns the transaction and steps
-// never begin one; a step takes a value from an earlier step as runtime.Arg (future.Arg()) and a
-// known value as runtime.Val(v); data of other modules arrives as their public queries, composed
+// never begin one; a step takes a value from an earlier step as sqlgen.Arg (future.Arg()) and a
+// known value as sqlgen.Val(v); data of other modules arrives as their public queries, composed
 // into this module's SQL, never through their tables.
 package catalog
 
@@ -25,10 +25,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 //go:embed migrations/*.sql
@@ -151,23 +151,23 @@ type Ops struct {
 }
 
 // In returns the catalog's operations on p for the tenant.
-func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
+func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 	return Ops{catalogdb.WrapPipeline(p), int64(tenant)}
 }
 
-func (o Ops) UpsertBrands(brands []BrandInput) *runtime.ExecFuture {
+func (o Ops) UpsertBrands(brands []BrandInput) *sqlgen.ExecFuture {
 	return o.pl.UpsertBrands(o.tenant, brands)
 }
-func (o Ops) Brands() *runtime.SliceFuture[Brand] { return o.pl.ListBrands(o.tenant) }
+func (o Ops) Brands() *sqlgen.SliceFuture[Brand] { return o.pl.ListBrands(o.tenant) }
 
 // UpsertCategories writes categories. A parent is named by slug and must already exist: write one
 // level per call, parents first, and assert the row count (a child whose parent is missing is
 // skipped).
-func (o Ops) UpsertCategories(categories []CategoryInput) *runtime.ExecFuture {
+func (o Ops) UpsertCategories(categories []CategoryInput) *sqlgen.ExecFuture {
 	return o.pl.UpsertCategories(o.tenant, categories)
 }
 
-func (o Ops) CategoryBySlug(slug string) *runtime.RowFuture[Category] {
+func (o Ops) CategoryBySlug(slug string) *sqlgen.RowFuture[Category] {
 	return o.pl.GetCategoryBySlug(o.tenant, slug)
 }
 
@@ -186,7 +186,7 @@ func (o Ops) guardTree(exclusive bool) {
 
 // guardValues queues the check that no value of the scope's products is stranded: run after the
 // write that could have stranded one, it fails the pipeline, which rolls the write back.
-func (o Ops) guardValues(scope runtime.Query) {
+func (o Ops) guardValues(scope sqlgen.Query) {
 	o.pl.StrandedValues(scope, o.tenant).AssertRows(0).Label(string(RuleValuesApply))
 }
 
@@ -194,7 +194,7 @@ func (o Ops) guardValues(scope runtime.Query) {
 // does not exist. A move under the category's own subtree fails it with RuleAcyclic, and one that
 // would leave a product of the subtree with attribute values that no longer apply, with
 // RuleValuesApply (Violated tells them apart).
-func (o Ops) MoveCategory(id int64, newParent *int64) *runtime.ExecFuture {
+func (o Ops) MoveCategory(id int64, newParent *int64) *sqlgen.ExecFuture {
 	o.guardTree(true)
 	if newParent != nil {
 		o.pl.MoveMakesCycle(id, catalogdb.CategoryLineageQuery(int64(o.tenant), *newParent)).
@@ -206,36 +206,36 @@ func (o Ops) MoveCategory(id int64, newParent *int64) *runtime.ExecFuture {
 }
 
 // CategoryID resolves a category's public id, for the steps that take the internal one.
-func (o Ops) CategoryID(public platform.PublicID) *runtime.RowFuture[int64] {
+func (o Ops) CategoryID(public platform.PublicID) *sqlgen.RowFuture[int64] {
 	return o.pl.CategoryID(o.tenant, public)
 }
 
 // Children lists the direct children of a category (nil lists the roots).
-func (o Ops) Children(parent *platform.PublicID) *runtime.SliceFuture[Category] {
+func (o Ops) Children(parent *platform.PublicID) *sqlgen.SliceFuture[Category] {
 	return o.pl.ChildCategories(o.tenant, parent)
 }
 
 // Tree lists a category and everything below it, depth first.
-func (o Ops) Tree(root int64) *runtime.SliceFuture[CategoryNode] {
+func (o Ops) Tree(root int64) *sqlgen.SliceFuture[CategoryNode] {
 	return o.pl.CategoryTree(o.tenant, root)
 }
 
 // Breadcrumb lists the path from the root down to a category.
-func (o Ops) Breadcrumb(category runtime.Arg[int64]) *runtime.SliceFuture[CategoryCrumb] {
+func (o Ops) Breadcrumb(category sqlgen.Arg[int64]) *sqlgen.SliceFuture[CategoryCrumb] {
 	return o.pl.CategoryAncestors(o.tenant, category)
 }
 
-func (o Ops) UpsertAttributeDefinitions(defs []AttributeDefinitionInput) *runtime.ExecFuture {
+func (o Ops) UpsertAttributeDefinitions(defs []AttributeDefinitionInput) *sqlgen.ExecFuture {
 	return o.pl.UpsertAttributeDefinitions(o.tenant, defs)
 }
 
-func (o Ops) UpsertAttributeOptions(options []AttributeOptionInput) *runtime.ExecFuture {
+func (o Ops) UpsertAttributeOptions(options []AttributeOptionInput) *sqlgen.ExecFuture {
 	return o.pl.UpsertAttributeOptions(o.tenant, options)
 }
 
 // ApplicableAttributes lists the attributes a product of the category has (its own and its
 // ancestors').
-func (o Ops) ApplicableAttributes(category int64) *runtime.SliceFuture[AttributeDefinition] {
+func (o Ops) ApplicableAttributes(category int64) *sqlgen.SliceFuture[AttributeDefinition] {
 	return o.pl.ApplicableAttributes(o.tenant, catalogdb.CategoryLineageQuery(int64(o.tenant),
 		category))
 }
@@ -244,7 +244,7 @@ func (o Ops) ApplicableAttributes(category int64) *runtime.SliceFuture[Attribute
 // written. A value whose product or attribute does not exist is skipped (assert the row count when
 // that matters); one of the wrong type or with an unknown enum option is rejected by the database,
 // and one for the wrong category fails the pipeline with RuleValuesApply.
-func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.SliceFuture[int64] {
+func (o Ops) SetAttributes(values []AttributeValueInput) *sqlgen.SliceFuture[int64] {
 	if len(values) == 0 {
 		return o.pl.SetProductAttributes(values, o.tenant)
 	}
@@ -258,8 +258,8 @@ func (o Ops) SetAttributes(values []AttributeValueInput) *runtime.SliceFuture[in
 
 // namedProducts is the scope of the products the items name by slug, each once. The check over it
 // is one statement, so the number of products is bounded by what a statement binds
-// (runtime.ErrCollectionTooLarge past it): write fewer in one call.
-func namedProducts[T any](tenant int64, items []T, slug func(T) string) runtime.Query {
+// (sqlgen.ErrCollectionTooLarge past it): write fewer in one call.
+func namedProducts[T any](tenant int64, items []T, slug func(T) string) sqlgen.Query {
 	return catalogdb.ProductsNamedQuery(tenant, productSlugs(items, slug))
 }
 
@@ -273,28 +273,28 @@ func productSlugs[T any](items []T, slug func(T) string) []string {
 	return slices.Compact(slugs)
 }
 
-// The reads of one product take its id as runtime.Arg: from ActiveProductID of the same pipeline
-// (a product page named by its public id is still one round trip) or runtime.Val.
+// The reads of one product take its id as sqlgen.Arg: from ActiveProductID of the same pipeline
+// (a product page named by its public id is still one round trip) or sqlgen.Val.
 
 // ActiveProductID resolves the public id of a product that is on sale.
-func (o Ops) ActiveProductID(public platform.PublicID) *runtime.RowFuture[int64] {
+func (o Ops) ActiveProductID(public platform.PublicID) *sqlgen.RowFuture[int64] {
 	return o.pl.ActiveProductID(o.tenant, public)
 }
 
 // CategoryOf is the id of a product's category.
-func (o Ops) CategoryOf(product runtime.Arg[int64]) *runtime.RowFuture[int64] {
+func (o Ops) CategoryOf(product sqlgen.Arg[int64]) *sqlgen.RowFuture[int64] {
 	return o.pl.ProductCategoryID(o.tenant, product)
 }
 
 // Attributes lists a product's typed attribute values.
-func (o Ops) Attributes(product runtime.Arg[int64]) *runtime.SliceFuture[ProductAttribute] {
+func (o Ops) Attributes(product sqlgen.Arg[int64]) *sqlgen.SliceFuture[ProductAttribute] {
 	return o.pl.ProductAttributes(o.tenant, product)
 }
 
 // ImportProducts upserts products by slug and returns their ids. A product that changes category
 // must keep every attribute value applicable, or the pipeline fails with RuleValuesApply. It holds
 // the products until the transaction ends, as the writes of their children do.
-func (o Ops) ImportProducts(products []ProductInput) *runtime.SliceFuture[ProductRef] {
+func (o Ops) ImportProducts(products []ProductInput) *sqlgen.SliceFuture[ProductRef] {
 	if len(products) == 0 {
 		return o.pl.ImportProducts(o.tenant, products)
 	}
@@ -307,49 +307,49 @@ func (o Ops) ImportProducts(products []ProductInput) *runtime.SliceFuture[Produc
 }
 
 // Product reads a product in any state.
-func (o Ops) Product(id runtime.Arg[int64]) *runtime.RowFuture[ProductDetail] {
+func (o Ops) Product(id sqlgen.Arg[int64]) *sqlgen.RowFuture[ProductDetail] {
 	return o.pl.GetProduct(o.tenant, id)
 }
 
-func (o Ops) MergeMetadata(id int64, patch []byte) *runtime.ExecFuture {
+func (o Ops) MergeMetadata(id int64, patch []byte) *sqlgen.ExecFuture {
 	return o.pl.MergeProductMetadata(patch, o.tenant, id)
 }
 
-func (o Ops) Retire(id int64) *runtime.ExecFuture { return o.pl.RetireProduct(o.tenant, id) }
+func (o Ops) Retire(id int64) *sqlgen.ExecFuture { return o.pl.RetireProduct(o.tenant, id) }
 
 // ImportVariants upserts variants by SKU and returns the product of each one written (a SKU whose
 // product does not exist is skipped). It holds the products until the transaction ends, so that
 // the writes of one product's children take turns. A variant with the colour and size of another
 // of its product fails the pipeline with VariantOptionsTaken (AsBoundError).
-func (o Ops) ImportVariants(variants []VariantInput) *runtime.SliceFuture[int64] {
+func (o Ops) ImportVariants(variants []VariantInput) *sqlgen.SliceFuture[int64] {
 	return o.pl.ImportVariants(variants, o.tenant)
 }
 
-func (o Ops) Variants(product runtime.Arg[int64]) *runtime.SliceFuture[Variant] {
+func (o Ops) Variants(product sqlgen.Arg[int64]) *sqlgen.SliceFuture[Variant] {
 	return o.pl.ListVariants(o.tenant, product)
 }
 
 // ImportImages upserts images by product and position and returns the product of each one written.
 // It holds the products as ImportVariants does; a second primary image of a product fails the
 // pipeline with SecondPrimaryImage (AsBoundError).
-func (o Ops) ImportImages(images []ImageInput) *runtime.SliceFuture[int64] {
+func (o Ops) ImportImages(images []ImageInput) *sqlgen.SliceFuture[int64] {
 	return o.pl.ImportImages(images, o.tenant)
 }
 
-func (o Ops) Images(product runtime.Arg[int64]) *runtime.SliceFuture[Image] {
+func (o Ops) Images(product sqlgen.Arg[int64]) *sqlgen.SliceFuture[Image] {
 	return o.pl.ListImages(o.tenant, product)
 }
 
 // ActivateProducts publishes the drafts among ids that have a variant and every required attribute,
 // and returns the ids that went live.
-func (o Ops) ActivateProducts(ids []int64) *runtime.SliceFuture[int64] {
+func (o Ops) ActivateProducts(ids []int64) *sqlgen.SliceFuture[int64] {
 	return o.pl.ActivateProducts(o.tenant, ids)
 }
 
 // Activation is the outcome of Activate, readable after the pipeline ran.
 type Activation struct {
-	live     *runtime.SliceFuture[int64]
-	blockers *runtime.SliceFuture[ActivationBlocker]
+	live     *sqlgen.SliceFuture[int64]
+	blockers *sqlgen.SliceFuture[ActivationBlocker]
 }
 
 // Result reports whether the draft went live and, when it did not, what is missing.
@@ -395,7 +395,7 @@ func (o Ops) Activate(id int64) *Activation {
 // a transaction that writes bundle edges after other writes of their products keeps the order. A
 // part that did not exist when they were locked (created while the write waited for the graph) is
 // skipped, as an unknown slug is: relating it would lock it after the graph's lock.
-func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[int64], error) {
+func (o Ops) ImportRelations(relations []RelationInput) (*sqlgen.SliceFuture[int64], error) {
 	var edges []RelationInput
 	for _, r := range relations {
 		if r.Relation == PartOfBundle {
@@ -407,7 +407,7 @@ func (o Ops) ImportRelations(relations []RelationInput) (*runtime.SliceFuture[in
 			MaxBundleEdgesPerImport)
 	}
 	if len(edges) == 0 {
-		return o.pl.ImportRelations(relations, o.tenant, runtime.Val("{}")), nil
+		return o.pl.ImportRelations(relations, o.tenant, sqlgen.Val("{}")), nil
 	}
 	platform.RequireReadCommitted(o.pl.Runtime(), string(RuleReadCommitted))
 	held := o.pl.LockProducts(o.tenant, productSlugs(edges, func(r RelationInput) string {
@@ -439,14 +439,14 @@ const (
 const MaxRelated = 100
 
 // Related lists the direct neighbours of a product over the given relation kinds.
-func (o Ops) Related(product runtime.Arg[int64],
-	relations ...string) *runtime.SliceFuture[Related] {
+func (o Ops) Related(product sqlgen.Arg[int64],
+	relations ...string) *sqlgen.SliceFuture[Related] {
 	return o.pl.RelatedProducts(product, o.tenant, relations, MaxRelated)
 }
 
 // RelatedForSale is Related, keeping only the neighbours that are on sale.
-func (o Ops) RelatedForSale(product runtime.Arg[int64],
-	relations ...string) *runtime.SliceFuture[Related] {
+func (o Ops) RelatedForSale(product sqlgen.Arg[int64],
+	relations ...string) *sqlgen.SliceFuture[Related] {
 	return o.pl.RelatedProducts(product, o.tenant, relations, MaxRelated, catalogdb.ActiveOnly())
 }
 
@@ -457,7 +457,7 @@ const MaxNeighbourhoodDepth = 6
 // Neighbourhood lists every product reachable from root over the given relation kinds within
 // maxDepth hops (at most MaxNeighbourhoodDepth).
 func (o Ops) Neighbourhood(root int64, maxDepth int32,
-	relations ...string) *runtime.SliceFuture[Reachable] {
+	relations ...string) *sqlgen.SliceFuture[Reachable] {
 	return o.pl.ProductNeighbourhood(root, o.tenant, relations,
 		min(maxDepth, MaxNeighbourhoodDepth))
 }
@@ -498,7 +498,7 @@ type BundleContents struct {
 
 // Contents is the pending outcome of BundleComponents, readable after the pipeline ran.
 type Contents struct {
-	rows *runtime.SliceFuture[BundleComponent]
+	rows *sqlgen.SliceFuture[BundleComponent]
 }
 
 // Get returns the contents; those of a product that is no bundle are empty.
@@ -514,7 +514,7 @@ func (c Contents) Get() (BundleContents, error) {
 }
 
 // BundleComponents explodes a bundle into its leaf components.
-func (o Ops) BundleComponents(bundle runtime.Arg[int64]) Contents {
+func (o Ops) BundleComponents(bundle sqlgen.Arg[int64]) Contents {
 	return Contents{o.pl.BundleComponents(o.tenant, bundle, MaxBundleLinks, MaxBundleDepth,
 		MaxBundleQuantity)}
 }
@@ -524,8 +524,8 @@ func (o Ops) BundleComponents(bundle runtime.Arg[int64]) Contents {
 
 // AttributeFacet counts the values of the filterable attributes among the scope's products,
 // leaving out the attributes named by except.
-func (o Ops) AttributeFacet(scope runtime.Query,
-	except ...string) *runtime.SliceFuture[AttributeFacetRow] {
+func (o Ops) AttributeFacet(scope sqlgen.Query,
+	except ...string) *sqlgen.SliceFuture[AttributeFacetRow] {
 	if len(except) == 0 {
 		return o.pl.AttributeFacet(scope, o.tenant)
 	}
@@ -533,15 +533,15 @@ func (o Ops) AttributeFacet(scope runtime.Query,
 }
 
 // AttributeFacetOf is the facet of one attribute.
-func (o Ops) AttributeFacetOf(scope runtime.Query,
-	key string) *runtime.SliceFuture[AttributeFacetRow] {
+func (o Ops) AttributeFacetOf(scope sqlgen.Query,
+	key string) *sqlgen.SliceFuture[AttributeFacetRow] {
 	return o.pl.AttributeFacet(scope, o.tenant, catalogdb.OnlyKey(key))
 }
 
 // BrandFacet counts the scope's products per brand, the largest first, at most limit brands. The
 // selected brands (slugs) come before the others and are listed even when they count nothing.
-func (o Ops) BrandFacet(scope runtime.Query, limit int,
-	selected ...string) *runtime.SliceFuture[BrandCount] {
+func (o Ops) BrandFacet(scope sqlgen.Query, limit int,
+	selected ...string) *sqlgen.SliceFuture[BrandCount] {
 	if len(selected) == 0 {
 		return o.pl.BrandFacet(scope, o.tenant, int64(limit))
 	}
@@ -550,12 +550,12 @@ func (o Ops) BrandFacet(scope runtime.Query, limit int,
 
 // CategoryFacet counts the scope's products under each child of parent (each root when nil).
 func (o Ops) CategoryFacet(parent *platform.PublicID,
-	scope runtime.Query) *runtime.SliceFuture[CategoryCount] {
+	scope sqlgen.Query) *sqlgen.SliceFuture[CategoryCount] {
 	return o.pl.CategoryFacet(o.tenant, parent, scope)
 }
 
 // Swatches lists the colors each product of the scope comes in.
-func (o Ops) Swatches(scope runtime.Query) *runtime.SliceFuture[Swatch] {
+func (o Ops) Swatches(scope sqlgen.Query) *sqlgen.SliceFuture[Swatch] {
 	return o.pl.Swatches(scope, o.tenant)
 }
 
@@ -563,7 +563,7 @@ func (o Ops) Swatches(scope runtime.Query) *runtime.SliceFuture[Swatch] {
 type Module struct{ q *catalogdb.Queries }
 
 // New returns the catalog module for a pool.
-func New(db *sql.DB, opts ...runtime.CacheOption) *Module {
+func New(db *sql.DB, opts ...sqlgen.CacheOption) *Module {
 	return &Module{catalogdb.New(db, opts...)}
 }
 

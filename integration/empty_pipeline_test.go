@@ -13,10 +13,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/mdbq"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // emptyOutcome is what a pipeline of real and empty operations resolved to.
@@ -46,13 +46,13 @@ func (o emptyOutcome) check(t *testing.T, label string, wantRet bool) {
 	if wantRet && o.retLen != 0 || !wantRet && o.retLen != -1 {
 		t.Errorf("%s: empty RETURNING insert returned %d rows", label, o.retLen)
 	}
-	if !errors.Is(o.elseErr, runtime.ErrBranchNotTaken) {
+	if !errors.Is(o.elseErr, sqlgen.ErrBranchNotTaken) {
 		t.Errorf("%s: empty insert in the untaken branch: err = %v, want ErrBranchNotTaken", label, o.elseErr)
 	}
 }
 
 // wireStats returns the number of pipelines of either kind that ran.
-func wireStats(s runtime.CacheStats) uint64 { return s.WirePipelines + s.SequentialPipelines }
+func wireStats(s sqlgen.CacheStats) uint64 { return s.WirePipelines + s.SequentialPipelines }
 
 // emptyInsertSnoops watch for the INSERT that only empty operations would send, and for an UPDATE, which the
 // real operations do send: seeing none of those would mean the snoops watch nothing.
@@ -82,9 +82,9 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 		insert, update := emptyInsertSnoops()
 
 		mixed := func(q *pgq.Queries, tx bool) (o emptyOutcome) {
-			var a1, a2, ins, thenIns, elseIns *runtime.ExecFuture
-			var ret *runtime.SliceFuture[int64]
-			var get *runtime.RowFuture[pgq.Item]
+			var a1, a2, ins, thenIns, elseIns *sqlgen.ExecFuture
+			var ret *sqlgen.SliceFuture[int64]
+			var get *sqlgen.RowFuture[pgq.Item]
 			var ifr ifRes
 			build := func(p *pgq.Pipeline) {
 				a1 = p.AddScoreOne(1, 1)
@@ -121,8 +121,8 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 			return o
 		}
 		onlyEmpty := func(q *pgq.Queries, tx bool) {
-			var ins *runtime.ExecFuture
-			var ret *runtime.SliceFuture[int64]
+			var ins *sqlgen.ExecFuture
+			var ret *sqlgen.SliceFuture[int64]
 			var err error
 			if tx {
 				err = q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
@@ -192,14 +192,14 @@ func TestRealEnginePGWireEmptyValuesInPipelines(t *testing.T) {
 		wdb, _, _ := countingDB(t, dsn, true)
 		q := pgq.New(wdb)
 		defer q.Close()
-		if _, err := q.ApplyDeltas(ctx, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if _, err := q.ApplyDeltas(ctx, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("empty VALUES in a CTE (exec): err = %v, want ErrEmptySliceParam", err)
 		}
 		// (the PipelineTx fails as a whole before anything is sent)
-		if err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { p.ApplyDeltas(nil); return nil }); !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { p.ApplyDeltas(nil); return nil }); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("empty VALUES in a CTE (pipeline): PipelineTx err = %v, want ErrEmptySliceParam", err)
 		}
-		if got, err := q.ItemsByIDs(ctx, nil); got != nil || !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if got, err := q.ItemsByIDs(ctx, nil); got != nil || !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("empty IN list: %v, %v", got, err)
 		}
 	})
@@ -220,8 +220,8 @@ func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
 
 		// The two generated packages have identical pipeline shapes; the bodies are written once per package.
 		mixedMy := func(q *myq.Queries, tx bool) (o emptyOutcome) {
-			var a1, a2, ins, thenIns, elseIns *runtime.ExecFuture
-			var get *runtime.RowFuture[myq.Item]
+			var a1, a2, ins, thenIns, elseIns *sqlgen.ExecFuture
+			var get *sqlgen.RowFuture[myq.Item]
 			var ifr ifRes
 			build := func(p *myq.Pipeline) {
 				a1 = p.AddScoreOne(1, 1)
@@ -255,9 +255,9 @@ func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
 			return o
 		}
 		mixedMaria := func(q *mdbq.Queries, tx bool) (o emptyOutcome) {
-			var a1, a2, ins, thenIns, elseIns *runtime.ExecFuture
-			var ret *runtime.SliceFuture[int64]
-			var get *runtime.RowFuture[mdbq.Item]
+			var a1, a2, ins, thenIns, elseIns *sqlgen.ExecFuture
+			var ret *sqlgen.SliceFuture[int64]
+			var get *sqlgen.RowFuture[mdbq.Item]
 			var ifr ifRes
 			build := func(p *mdbq.Pipeline) {
 				a1 = p.AddScoreOne(1, 1)
@@ -294,7 +294,7 @@ func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
 			return o
 		}
 		onlyEmptyMy := func(q *myq.Queries, tx bool) {
-			var ins *runtime.ExecFuture
+			var ins *sqlgen.ExecFuture
 			var err error
 			if tx {
 				err = q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { ins = p.InsertItems(nil); return nil })
@@ -308,8 +308,8 @@ func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
 			}
 		}
 		onlyEmptyMaria := func(q *mdbq.Queries, tx bool) {
-			var ins *runtime.ExecFuture
-			var ret *runtime.SliceFuture[int64]
+			var ins *sqlgen.ExecFuture
+			var ret *sqlgen.SliceFuture[int64]
 			var err error
 			if tx {
 				err = q.PipelineTx(ctx, nil, func(p *mdbq.Pipeline) error {
@@ -331,7 +331,7 @@ func TestRealEngineMySQLWireEmptyValuesInPipelines(t *testing.T) {
 		var results [2][2]emptyOutcome
 		for wi, wire := range []bool{true, false} {
 			wdb, turns := myOpenCounted(t, dsn, wire, nil, insert, update)
-			var stats func() runtime.CacheStats
+			var stats func() sqlgen.CacheStats
 			var mixed func(tx bool) emptyOutcome
 			var only func(tx bool)
 			var asserted func(tx, withReal bool, want int64) error
@@ -409,7 +409,7 @@ func checkAssertedEmpty(t *testing.T, wdb *sql.DB, turns *atomic.Int64, wire, tx
 	}{{false, 0}, {true, 0}, {false, 1}, {true, 1}} {
 		var err error
 		cost := measure(t, wdb, turns, func() { err = run(tx, c.withReal, c.want) })
-		if (c.want == 0) != (err == nil) || c.want != 0 && !errors.Is(err, runtime.ErrAssertionFailed) {
+		if (c.want == 0) != (err == nil) || c.want != 0 && !errors.Is(err, sqlgen.ErrAssertionFailed) {
 			t.Errorf("asserted empty op (wire=%v tx=%v real=%v want=%d): err = %v", wire, tx, c.withReal, c.want, err)
 		}
 		wantCost := int64(0)

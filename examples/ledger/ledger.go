@@ -11,7 +11,7 @@ import (
 	_ "embed"
 	"errors"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // SchemaDDL creates the ledger's tables.
@@ -78,13 +78,13 @@ func (t Transfer) claim() ClaimTransferParams {
 // the sender's balance does not cover the amount. Either way the key is spent: submitting it
 // again is ErrKeyUsed, whatever has changed since. A frozen account on either side is ErrFrozen.
 // A submission that fails is rolled back and leaves the key as it was. After
-// runtime.ErrCommitOutcomeUnknown, submit again: ErrKeyUsed says an earlier attempt decided the
+// sqlgen.ErrCommitOutcomeUnknown, submit again: ErrKeyUsed says an earlier attempt decided the
 // key, provided the key is this request's alone.
 func (s *Service) Transfer(ctx context.Context, t Transfer) (moved bool, err error) {
 	if err := t.validate(); err != nil {
 		return false, err
 	}
-	var chain *runtime.IfChain[*Pipeline]
+	var chain *sqlgen.IfChain[*Pipeline]
 	// PipelineTx runs a whole transaction that is described up front: the function only queues,
 	// and the choices between statements are conditions the transaction evaluates as it runs.
 	err = s.q.PipelineTx(ctx, nil, func(p *Pipeline) error {
@@ -104,7 +104,7 @@ func (s *Service) Transfer(ctx context.Context, t Transfer) (moved bool, err err
 			p.RefuseTransfer(t.OrgID, t.Key).AssertRows(1)
 		})
 		return nil
-	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy())) // serialization failures and deadlocks
+	}, sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy())) // serialization failures and deadlocks
 	if err != nil {
 		return false, err
 	}
@@ -134,7 +134,7 @@ func (s *Service) Sweep(ctx context.Context, orgID, from, to int64, key string) 
 			queueMove(p, t)
 		}
 		return p.Flush()
-	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+	}, sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 	if err != nil {
 		return 0, err
 	}

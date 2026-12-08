@@ -23,12 +23,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/bootstrap"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/seed"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // EnvDSN names the environment variable that holds the superuser DSN of the PostgreSQL server.
@@ -299,13 +299,13 @@ func (d *DB) PlatformBoundingWork(tb testing.TB) *platform.DB {
 
 // wired is the *platform.DB over db: pipelines must take the single-round-trip path.
 func wired(tb testing.TB, db *sql.DB) *platform.DB {
-	p := platform.New(db, runtime.WithWire(runtime.WireRequired))
+	p := platform.New(db, sqlgen.WithWire(sqlgen.WireRequired))
 	tb.Cleanup(func() { p.Close() })
 	return p
 }
 
 // Platform opens the application's *platform.DB for role. Pipelines must take the single-round-trip
-// path (runtime.WireRequired): a test that would fall back fails instead of passing slowly.
+// path (sqlgen.WireRequired): a test that would fall back fails instead of passing slowly.
 func (d *DB) Platform(tb testing.TB, role string) *platform.DB {
 	tb.Helper()
 	return wired(tb, d.Open(tb, role, true))
@@ -336,8 +336,8 @@ func (d *DB) NewTenant(tb testing.TB) platform.TenantID {
 	n := tenantSeq.Add(1)
 	ctx := context.Background()
 	ops := d.Platform(tb, platform.RoleOperator)
-	var id *runtime.RowFuture[int64]
-	if err := ops.Control(ctx, func(p *runtime.Pipeline) error {
+	var id *sqlgen.RowFuture[int64]
+	if err := ops.Control(ctx, func(p *sqlgen.Pipeline) error {
 		id = tenants.Provision(p).CreateTenant(fmt.Sprintf("test-%d-%s", n, d.Name[len(d.Name)-6:]),
 			fmt.Sprintf("Test marketplace %d", n), "EUR")
 		return nil

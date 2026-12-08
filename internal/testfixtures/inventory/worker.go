@@ -6,7 +6,7 @@ import (
 	"context"
 	"database/sql"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 const SchemaDDL = `
@@ -47,7 +47,7 @@ type InventoryWorker struct {
 	q *Queries
 }
 
-func NewInventoryWorker(db *sql.DB, opts ...runtime.CacheOption) *InventoryWorker {
+func NewInventoryWorker(db *sql.DB, opts ...sqlgen.CacheOption) *InventoryWorker {
 	return &InventoryWorker{
 		q: New(db, opts...),
 	}
@@ -78,7 +78,7 @@ func (w *InventoryWorker) IngestOrderItemsBatch(ctx context.Context, items []New
 }
 
 // ArchiveFulfilledOrders streams fulfilled orders up to cutoffTS using iter.Seq2, transforms
-// them via runtime.MapSeq2 into ArchivedOrderRow chunks, bulk-inserts them via InsertArchivedOrdersStream,
+// them via sqlgen.MapSeq2 into ArchivedOrderRow chunks, bulk-inserts them via InsertArchivedOrdersStream,
 // and deletes the source rows via DeleteFulfilledOrdersByIDs inside a single transaction.
 func (w *InventoryWorker) ArchiveFulfilledOrders(
 	ctx context.Context,
@@ -98,7 +98,7 @@ func (w *InventoryWorker) ArchiveFulfilledOrders(
 		}
 
 		idsToDelete := make([]int64, 0, len(fulfilled))
-		archiveSeq := runtime.MapSeq2(runtime.FromSlice(fulfilled), func(o FulfilledOrder) (ArchivedOrderRow, error) {
+		archiveSeq := sqlgen.MapSeq2(sqlgen.FromSlice(fulfilled), func(o FulfilledOrder) (ArchivedOrderRow, error) {
 			idsToDelete = append(idsToDelete, o.ID)
 			return ArchivedOrderRow{
 				ID:          o.ID,
@@ -131,6 +131,6 @@ func (w *InventoryWorker) ArchiveFulfilledOrders(
 		}
 		totalArchived = inserted
 		return nil
-	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+	}, sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 	return totalArchived, err
 }

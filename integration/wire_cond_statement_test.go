@@ -11,16 +11,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // checkWrongStatement checks the error of a pipeline whose condition belongs to declared and was applied to a
 // future of applied, and that the write queued before it did not run (row 1 keeps its score 10).
 func checkWrongStatement(t *testing.T, db *sql.DB, err error, declared, applied string) {
 	t.Helper()
-	if !errors.Is(err, runtime.ErrInvalidArgument) {
+	if !errors.Is(err, sqlgen.ErrInvalidArgument) {
 		t.Fatalf("error = %v, want ErrInvalidArgument", err)
 	}
 	for _, name := range []string{`"` + declared + `"`, `"` + applied + `"`} {

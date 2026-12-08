@@ -12,15 +12,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // multiRowOutcome describes how a pipeline ended.
 func multiRowOutcome(err error) string {
-	var assert *runtime.AssertionError
-	var arg *runtime.ArgError
+	var assert *sqlgen.AssertionError
+	var arg *sqlgen.ArgError
 	switch {
 	case err == nil:
 		return "ok"
@@ -41,7 +41,7 @@ type oneRowCase[P any] struct {
 }
 
 func pgOneRowCases() []oneRowCase[*pgq.Pipeline] {
-	taken := func(chains ...*runtime.IfChain[*pgq.Pipeline]) string {
+	taken := func(chains ...*sqlgen.IfChain[*pgq.Pipeline]) string {
 		var sb strings.Builder
 		for _, c := range chains {
 			fmt.Fprintf(&sb, "%t,", c.Taken(0))
@@ -99,7 +99,7 @@ func pgOneRowCases() []oneRowCase[*pgq.Pipeline] {
 }
 
 func myOneRowCases() []oneRowCase[*myq.Pipeline] {
-	taken := func(chains ...*runtime.IfChain[*myq.Pipeline]) string {
+	taken := func(chains ...*sqlgen.IfChain[*myq.Pipeline]) string {
 		var sb strings.Builder
 		for _, c := range chains {
 			fmt.Fprintf(&sb, "%t,", c.Taken(0))
@@ -159,7 +159,7 @@ func myOneRowCases() []oneRowCase[*myq.Pipeline] {
 // runOneRowCases runs every case through run, which flushes what build queues in one of the ways a
 // pipeline runs, on the sequential and on the wire connection.
 func runOneRowCases[P any](t *testing.T, cases []oneRowCase[P], modes []string,
-	run func(ctx context.Context, wire bool, mode string, build func(P)) error, stats func(wire bool) runtime.CacheStats) {
+	run func(ctx context.Context, wire bool, mode string, build func(P)) error, stats func(wire bool) sqlgen.CacheStats) {
 	t.Helper()
 	ctx := ctxT(t)
 	for _, mode := range modes {
@@ -205,7 +205,7 @@ func TestRealEnginePipelineOneRowOfMany(t *testing.T) {
 				build(p)
 				return p.Flush()
 			}
-			runOneRowCases(t, pgOneRowCases(), modes, run, func(wire bool) runtime.CacheStats { return qs[wire].CacheStats() })
+			runOneRowCases(t, pgOneRowCases(), modes, run, func(wire bool) sqlgen.CacheStats { return qs[wire].CacheStats() })
 			for _, q := range qs {
 				_ = q.Close()
 			}
@@ -221,7 +221,7 @@ func TestRealEnginePipelineOneRowOfMany(t *testing.T) {
 			build(p)
 			return p.Flush()
 		}
-		runOneRowCases(t, myOneRowCases(), modes, run, func(wire bool) runtime.CacheStats { return qs[wire].CacheStats() })
+		runOneRowCases(t, myOneRowCases(), modes, run, func(wire bool) sqlgen.CacheStats { return qs[wire].CacheStats() })
 		for _, q := range qs {
 			_ = q.Close()
 		}

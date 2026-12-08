@@ -12,8 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/sqlfunc"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // CondSpec declares a condition on the row(s) a statement returns, in the conds: key of the statement. It is
@@ -37,7 +37,7 @@ type compiledCond struct {
 	Name   string
 	Doc    string
 	SQL    string     // the text with a '?' for every placeholder (the documentation of the generated method)
-	Marked string     // SQL with an rt.PredMarker instead of each placeholder: a constant of the generated code
+	Marked string     // SQL with a genrt.PredMarker instead of each placeholder: a constant of the generated code
 	Params []paramDef // the distinct parameters, in order of first use: the method's parameters
 	Args   []int      // for each placeholder of SQL, the index in Params of the value bound to it
 }
@@ -66,7 +66,7 @@ func compileConds(spec StatementSpec, cs *compiledStmt, sd stmtDialect) ([]compi
 	if cs.Kind != KindOne && cs.Kind != KindMany {
 		return nil, at(fmt.Errorf("statement %s: conds: need kind \"one\" or \"many\": a condition is decided on the rows the statement returns, and a %q statement returns none", spec.Name, cs.Kind), "conds")
 	}
-	if !slices.ContainsFunc(cs.Root.Slots, func(s slotRef) bool { return s.Kind == rt.SlotColPreds }) {
+	if !slices.ContainsFunc(cs.Root.Slots, func(s slotRef) bool { return s.Kind == genrt.SlotColPreds }) {
 		return nil, at(fmt.Errorf("statement %s: conds: the statement has no output column list a condition column can be added to (a SELECT that is neither DISTINCT nor a UNION / INTERSECT / EXCEPT, or a RETURNING clause)", spec.Name), "conds")
 	}
 	stmtParams := map[string]bool{}
@@ -174,8 +174,8 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 		}
 		sl := root.Slots[i]
 		switch sl.Kind {
-		case rt.SlotScalar:
-		case rt.SlotBranchGuardOpen, rt.SlotBranchGuardClose, rt.SlotBranchGuardWhere:
+		case genrt.SlotScalar:
+		case genrt.SlotBranchGuardOpen, genrt.SlotBranchGuardClose, genrt.SlotBranchGuardWhere:
 			continue // the gates of a DELETE: they write nothing in the statement's own text
 		default:
 			return fail("internal error: the condition parsed into a dynamic part of kind %d", sl.Kind)
@@ -195,7 +195,7 @@ func compileCond(spec StatementSpec, cs *compiledStmt, c CondSpec, sd stmtDialec
 	// control character, see checkCondText): never where the text has a '?' of its own.
 	marked := []byte(flat)
 	for _, at := range slotAt {
-		marked[at-lead] = rt.PredMarker
+		marked[at-lead] = genrt.PredMarker
 	}
 
 	// The remaining checks read the flattened text, where a parameter and its type are a '?'.
@@ -587,9 +587,9 @@ func emitConds(b *bytes.Buffer, cs *compiledStmt) {
 		return
 	}
 	n := cs.Name
-	fut, rtFut, quant := "RowFuture", "rt.RowFuture", "the row the operation returned"
+	fut, rtFut, quant := "RowFuture", "genrt.RowFuture", "the row the operation returned"
 	if cs.Kind == KindMany {
-		fut, rtFut, quant = "SliceFuture", "rt.SliceFuture", "every row the operation returned (and it returned at least one)"
+		fut, rtFut, quant = "SliceFuture", "genrt.SliceFuture", "every row the operation returned (and it returned at least one)"
 	}
 	row := cs.RowTypeName
 	fmt.Fprintf(b, "// %sConds are the conditions that sqlgen.yaml declares on %s (the conds: key of the statement), as\n", n, n)
@@ -597,8 +597,8 @@ func emitConds(b *bytes.Buffer, cs *compiledStmt) {
 	b.WriteString("// in the same round trip as the statement; NULL counts as false.\n")
 	fmt.Fprintf(b, "type %sConds struct{ f *%s[%s] }\n\n", n, rtFut, row)
 	fmt.Fprintf(b, "// %sWhere returns the conditions of %s for f, the future of a %s operation. A condition applied to\n", n, n, n)
-	b.WriteString("// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.\n")
-	fmt.Fprintf(b, "func %sWhere(f *runtime.%s[%s]) %sConds { return %sConds{(*%s[%s])(f)} }\n\n", n, fut, row, n, n, rtFut, row)
+	b.WriteString("// the future of another statement fails the pipeline with sqlgen.ErrInvalidArgument before anything is sent.\n")
+	fmt.Fprintf(b, "func %sWhere(f *sqlgen.%s[%s]) %sConds { return %sConds{(*%s[%s])(f)} }\n\n", n, fut, row, n, n, rtFut, row)
 	for _, c := range cs.Conds {
 		if cs.Kind == KindMany {
 			fmt.Fprintf(b, "// %s is true when the operation returned at least one row and the SQL below holds for every row\n", c.Name)
@@ -625,8 +625,8 @@ func emitConds(b *bytes.Buffer, cs *compiledStmt) {
 		for i, p := range c.Params {
 			params[i] = names[i] + " " + p.GoType
 		}
-		fmt.Fprintf(b, "func (fut %sConds) %s(%s) runtime.PipelineCond {\n", n, c.Name, strings.Join(params, ", "))
-		fmt.Fprintf(b, "\treturn runtime.PipelineCond(fut.f.CondOf(desc%s, %s", n, strconv.Quote(c.Marked))
+		fmt.Fprintf(b, "func (fut %sConds) %s(%s) sqlgen.PipelineCond {\n", n, c.Name, strings.Join(params, ", "))
+		fmt.Fprintf(b, "\treturn sqlgen.PipelineCond(fut.f.CondOf(desc%s, %s", n, strconv.Quote(c.Marked))
 		for _, a := range c.Args {
 			b.WriteString(", " + names[a])
 		}

@@ -5,40 +5,40 @@ package xordsl
 import (
 	"context"
 	"database/sql"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"iter"
 	"sync/atomic"
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV4
 
-const sqlDialect = rt.DialectQuestion
-const sqlEngine = rt.EngineSQLite
+const sqlDialect = genrt.DialectQuestion
+const sqlEngine = genrt.EngineSQLite
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *rt.StmtCache
-	txCache     *rt.TxStmtCache
+	cache       *genrt.StmtCache
+	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[1]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[1]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
 // WithTx and WithPrepared share it.
-func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
+func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       rt.NewStmtCache(opts...),
+		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([1]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([1]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
 // CacheStats returns aggregated telemetry across all 16 statement cache shards.
-func (q *Queries) CacheStats() runtime.CacheStats { return q.cache.Stats() }
+func (q *Queries) CacheStats() sqlgen.CacheStats { return q.cache.Stats() }
 
 // Close closes the underlying StmtCache.
 func (q *Queries) Close() error {
@@ -69,18 +69,18 @@ func (q *Queries) Tx() *sql.Tx {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = rt.NewTxStmtCache(tx)
+	cp.txCache = genrt.NewTxStmtCache(tx)
 	return &cp
 }
 
 // InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
 // already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
 // and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
-func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
+func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -89,21 +89,21 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *rt.Pipeline
+	p *genrt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: genrt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
-func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...runtime.TxOption) error {
+func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
+	return genrt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *genrt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -111,16 +111,16 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package
 // (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
-// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
-func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
-		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
+// operation fails the pipeline with sqlgen.ErrInvalidArgument when p runs on another engine.
+func WrapPipeline(p *sqlgen.Pipeline) *Pipeline {
+	if !genrt.ValidPipeline((*genrt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *sqlgen.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: (*rt.Pipeline)(p)}
+	return &Pipeline{p: (*genrt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
+func (pl *Pipeline) Runtime() *sqlgen.Pipeline { return (*sqlgen.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
 // the transaction rolls back, or, inside a Try block, that block does.
@@ -130,7 +130,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.RefuseViewFlush(pl.p)
+		return genrt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -138,19 +138,19 @@ func (pl *Pipeline) Flush() error {
 // If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
-func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
+func (pl *Pipeline) If(cond sqlgen.PipelineCond, fn func(*Pipeline)) *sqlgen.IfChain[*Pipeline] {
+	return (*sqlgen.IfChain[*Pipeline])(genrt.If(pl.p, genrt.PipelineCond(cond), fn, pl.arm))
 }
 
 // Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their
 // writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument
 // rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error
 // fails the pipeline. Err says what became of the block once the pipeline ran.
-func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {
-	return (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))
+func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
+	return (*sqlgen.Try[*Pipeline])(genrt.QueueTry(pl.p, fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 // Product is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
@@ -163,58 +163,58 @@ type paramsPick struct {
 	N int64
 }
 
-var descPick = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descPick = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "Pick",
 	Package:   "xordsl",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT sku FROM xp_products WHERE stock < ?",
 	Segments:  []string{"SELECT sku ", "FROM xp_products WHERE stock < ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandPickParams(dst *[]any, dialect rt.Dialect, p paramsPick) error {
+func expandPickParams(dst *[]any, dialect genrt.Dialect, p paramsPick) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.N)
 	return nil
 }
 
-func expandPickArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandPickArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandPickParams(dst, dialect, params.(paramsPick))
 }
 
-func computePickKey(p paramsPick) (rt.VariantKey, uint64, uint64, int) {
+func computePickKey(p paramsPick) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descPick.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descPick.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// PickQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PickQuery(n int64) runtime.Query {
+// PickQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PickQuery(n int64) sqlgen.Query {
 	p := paramsPick{
 		N: n,
 	}
 	_, colMask, flagMask, _ := computePickKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descPick, in, p, expandPickArgs)
+	return genrt.NewQuery(descPick, in, p, expandPickArgs)
 }
 
 // ProductsCols selects output columns of Products: OR the ProductsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type ProductsCols uint64
 
 const (
@@ -224,45 +224,45 @@ const (
 )
 
 type paramsProducts struct {
-	SKUs       runtime.Query
+	SKUs       sqlgen.Query
 	SelectCols ProductsCols
 }
 
-var descProducts = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "Products",
 	Package:     "xordsl",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"sku"},
 	SortKeyMods: []string{""},
 	Segments:    []string{"SELECT ", " ", "FROM xp_products WHERE sku IN (", ") ", "ORDER BY sku"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"sku", "stock"},
 	NumSubs:        1,
 })
 
-func expandProductsParams(dst *[]any, dialect rt.Dialect, p paramsProducts) error {
+func expandProductsParams(dst *[]any, dialect genrt.Dialect, p paramsProducts) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("xordsl.Products", uint64(p.SelectCols), uint64(ProductsColsAll)); err != nil {
+	if err := genrt.CheckCols("xordsl.Products", uint64(p.SelectCols), uint64(ProductsColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.SKUs, dst, sqlEngine, "xordsl.Products", "SKUs"); err != nil {
+	if err := genrt.AppendQueryArgs(&p.SKUs, dst, sqlEngine, "xordsl.Products", "SKUs"); err != nil {
 		return err
 	}
 	return nil
 }
 
-func expandProductsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandProductsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandProductsParams(dst, dialect, params.(paramsProducts))
 }
 
-func computeProductsKey(p paramsProducts) (rt.VariantKey, uint64, uint64, int) {
+func computeProductsKey(p paramsProducts) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & ProductsColsAll)
@@ -270,31 +270,31 @@ func computeProductsKey(p paramsProducts) (rt.VariantKey, uint64, uint64, int) {
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
-	d0 = rt.QueryShapeTag(p.SKUs)
-	vk := rt.MakeVariantKey(descProducts.StmtID, colMask, flagMask, orderKey, d0)
+	d0 = genrt.QueryShapeTag(p.SKUs)
+	vk := genrt.MakeVariantKey(descProducts.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// ProductsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ProductsQuery(skus runtime.Query, selectCols ...ProductsCols) runtime.Query {
+// ProductsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ProductsQuery(skus sqlgen.Query, selectCols ...ProductsCols) sqlgen.Query {
 	p := paramsProducts{
 		SKUs:       skus,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeProductsKey(p)
-	var subsBuf [1]runtime.Query
+	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.SKUs
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	return rt.NewQuery(descProducts, in, p, expandProductsArgs)
+	return genrt.NewQuery(descProducts, in, p, expandProductsArgs)
 }
 
 func scanProductsRow(scanner interface{ Scan(...any) error }, dst *Product, colMask uint64) error {
@@ -322,43 +322,43 @@ func scanProductsRow(scanner interface{ Scan(...any) error }, dst *Product, colM
 	return nil
 }
 
-func (q *Queries) Products(ctx context.Context, skus runtime.Query, selectCols ...ProductsCols) ([]Product, error) {
-	return runtime.AppendTo(nil, q.ProductsSeq(ctx, skus, selectCols...))
+func (q *Queries) Products(ctx context.Context, skus sqlgen.Query, selectCols ...ProductsCols) ([]Product, error) {
+	return sqlgen.AppendTo(nil, q.ProductsSeq(ctx, skus, selectCols...))
 }
 
-func (q *Queries) ProductsSeq(ctx context.Context, skus runtime.Query, selectCols ...ProductsCols) iter.Seq2[Product, error] {
+func (q *Queries) ProductsSeq(ctx context.Context, skus sqlgen.Query, selectCols ...ProductsCols) iter.Seq2[Product, error] {
 	return func(yield func(Product, error) bool) {
 		var zero Product
 		p := paramsProducts{
 			SKUs:       skus,
-			SelectCols: rt.OrCols(selectCols),
+			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeProductsKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandProductsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		var subsBuf [1]runtime.Query
+		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.SKUs
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 			Subs:     subsBuf[:],
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descProducts.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descProducts, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descProducts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descProducts, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Product
 		for sqlRows.Next() {
 			if err := scanProductsRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -367,32 +367,32 @@ func (q *Queries) ProductsSeq(ctx context.Context, skus runtime.Query, selectCol
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) Products(skus runtime.Query, selectCols ...ProductsCols) *runtime.SliceFuture[Product] {
+func (pl *Pipeline) Products(skus sqlgen.Query, selectCols ...ProductsCols) *sqlgen.SliceFuture[Product] {
 	p := paramsProducts{
 		SKUs:       skus,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeProductsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandProductsParams(argBuf, sqlDialect, p)
-	var subsBuf [1]runtime.Query
+	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.SKUs
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descProducts.StmtID, descProducts, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Product) error { return scanProductsRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descProducts.StmtID, descProducts, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Product) error { return scanProductsRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[Product])(fut)
+	return (*sqlgen.SliceFuture[Product])(fut)
 }
 
 type paramsAddOrder struct {
@@ -401,22 +401,22 @@ type paramsAddOrder struct {
 	Qty int64
 }
 
-var descAddOrder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descAddOrder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "AddOrder",
 	Package:   "xordsl",
-	StmtVerb:  rt.VerbInsert,
+	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO xp_orders (id, sku, qty) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT INTO xp_orders (id, sku, qty) ", "", ", ", ", ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
 	},
 })
 
-func expandAddOrderParams(dst *[]any, dialect rt.Dialect, p paramsAddOrder) error {
+func expandAddOrderParams(dst *[]any, dialect genrt.Dialect, p paramsAddOrder) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.ID)
@@ -425,15 +425,15 @@ func expandAddOrderParams(dst *[]any, dialect rt.Dialect, p paramsAddOrder) erro
 	return nil
 }
 
-func computeAddOrderKey(p paramsAddOrder) (rt.VariantKey, uint64, uint64, int) {
+func computeAddOrderKey(p paramsAddOrder) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descAddOrder.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descAddOrder.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -444,33 +444,33 @@ func (q *Queries) AddOrder(ctx context.Context, id int64, sku string, qty int64)
 		Qty: qty,
 	}
 	vk, colMask, flagMask, approxArgs := computeAddOrderKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandAddOrderParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddOrder.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descAddOrder, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddOrder.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descAddOrder, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) AddOrder(id int64, sku string, qty int64) *runtime.ExecFuture {
+func (pl *Pipeline) AddOrder(id int64, sku string, qty int64) *sqlgen.ExecFuture {
 	p := paramsAddOrder{
 		ID:  id,
 		SKU: sku,
 		Qty: qty,
 	}
 	vk, colMask, flagMask, approxArgs := computeAddOrderKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandAddOrderParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[0]
 	}
 	fut := pl.p.QueueExec(descAddOrder.StmtID, descAddOrder, in, vk, slot, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }

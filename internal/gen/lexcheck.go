@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // checkRenderedPlaceholders renders the statement as the runtime does and reads the result as the server
@@ -24,7 +24,7 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 	}
 	desc := blockDescriptor(cs, &cs.Root, true)
 	desc.StaticSQL = ""
-	in := rt.RenderInput{}
+	in := genrt.RenderInput{}
 	for range cs.TotalSlices {
 		in.SliceLens = append(in.SliceLens, 2)
 	}
@@ -33,7 +33,7 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 	}
 	in.HasSeek = cs.HasSeek
 	for _, c := range cs.Conds {
-		in.ColPreds = append(in.ColPreds, rt.ColPred{SQL: c.Marked, Args: make([]any, len(c.Args))})
+		in.ColPreds = append(in.ColPreds, genrt.ColPred{SQL: c.Marked, Args: make([]any, len(c.Args))})
 	}
 	all := uint64(1)<<len(cs.Blocks) - 1
 	masks := []uint64{0, all}
@@ -45,8 +45,8 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 		in.FlagMask = mask
 		// The runtime writes more after the statement (the next statement of a batch, a wrapper): a
 		// placeholder after it must still be one.
-		q := rt.BuildComposedSQL(desc, &in, rt.DialectQuestion) + ";?"
-		d := rt.BuildComposedSQL(desc, &in, rt.DialectDollar) + ";$1"
+		q := genrt.BuildComposedSQL(desc, &in, genrt.DialectQuestion) + ";?"
+		d := genrt.BuildComposedSQL(desc, &in, genrt.DialectDollar) + ";$1"
 		if err := checkPlaceholderReading(cs.lx, sd.style, q, d); err != nil {
 			var on []string
 			for _, f := range cs.Blocks {
@@ -69,7 +69,7 @@ func checkRenderedPlaceholders(cs *compiledStmt, sd stmtDialect) error {
 // placeholders, which gives where the renderer wrote them. The text the server gets (q on the '?' style, d
 // on the $n style) is then read with lx: every placeholder it sees must be one the renderer wrote, and every
 // one the renderer wrote must be outside comments, strings and quoted identifiers.
-func checkPlaceholderReading(lx sqlLexer, style rt.Dialect, q, d string) error {
+func checkPlaceholderReading(lx sqlLexer, style genrt.Dialect, q, d string) error {
 	var atQ, atD []int // where the renderer wrote each placeholder, in q and in d
 	i, j := 0, 0
 	for i < len(q) && j < len(d) {
@@ -93,7 +93,7 @@ func checkPlaceholderReading(lx sqlLexer, style rt.Dialect, q, d string) error {
 		return fmt.Errorf("internal error: the renderings with '?' and $n placeholders differ at the end")
 	}
 	text, wrote := q, atQ
-	if style == rt.DialectDollar {
+	if style == genrt.DialectDollar {
 		text, wrote = d, atD
 	}
 	var seen []int
@@ -110,9 +110,9 @@ func checkPlaceholderReading(lx sqlLexer, style rt.Dialect, q, d string) error {
 			continue
 		}
 		switch c := text[k]; {
-		case c == '?' && style == rt.DialectQuestion:
+		case c == '?' && style == genrt.DialectQuestion:
 			seen = append(seen, k)
-		case c == '$' && style == rt.DialectDollar && k+1 < len(text) && text[k+1] >= '0' && text[k+1] <= '9' && (k == 0 || !isPGIdentCont(text[k-1])):
+		case c == '$' && style == genrt.DialectDollar && k+1 < len(text) && text[k+1] >= '0' && text[k+1] <= '9' && (k == 0 || !isPGIdentCont(text[k-1])):
 			seen = append(seen, k)
 		}
 		k++

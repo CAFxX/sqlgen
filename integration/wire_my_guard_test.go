@@ -21,9 +21,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/mdbq"
 	"github.com/CAFxX/sqlgen/integration/myq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // --- the adapter over myq and mdbq ------------------------------------------------------------------
@@ -33,29 +33,29 @@ type myFut struct {
 	src         fuzzCondSrc
 	assertRows  func(n int64)
 	assertFound func()
-	colPred     func(minScore int64) runtime.PipelineCond // the declared ScoreAtLeast; nil: no declared condition (exec futures)
-	items       myItemConds                               // GetItem / ItemsByIDs only: the other declared conditions
-	desc        func() string                             // what a caller observes after a successful flush
+	colPred     func(minScore int64) sqlgen.PipelineCond // the declared ScoreAtLeast; nil: no declared condition (exec futures)
+	items       myItemConds                              // GetItem / ItemsByIDs only: the other declared conditions
+	desc        func() string                            // what a caller observes after a successful flush
 }
 
 // myScoreConds is the set of conditions the generated <Stmt>Where(future) of a statement offers, seen through the
 // ones every one of them declares; nil for a future that has none.
 type myScoreConds interface {
-	ScoreAtLeast(minParam int64) runtime.PipelineCond
+	ScoreAtLeast(minParam int64) sqlgen.PipelineCond
 }
 
 // myItemConds are the conditions GetItem and ItemsByIDs declare beyond ScoreAtLeast (the myq and mdbq packages
 // generate the same methods). nil when the future has none.
 type myItemConds interface {
 	myScoreConds
-	ScoreAtLeast10() runtime.PipelineCond
-	ScoreAtLeast20() runtime.PipelineCond
-	ScoreAtLeast30() runtime.PipelineCond
-	ScoreAtLeast31() runtime.PipelineCond
-	ScoreNonNegative() runtime.PipelineCond
-	NullScore() runtime.PipelineCond
-	ScoreNameOther(minParam int64, name string, other string) runtime.PipelineCond
-	NameLength(n int64) runtime.PipelineCond
+	ScoreAtLeast10() sqlgen.PipelineCond
+	ScoreAtLeast20() sqlgen.PipelineCond
+	ScoreAtLeast30() sqlgen.PipelineCond
+	ScoreAtLeast31() sqlgen.PipelineCond
+	ScoreNonNegative() sqlgen.PipelineCond
+	NullScore() sqlgen.PipelineCond
+	ScoreNameOther(minParam int64, name string, other string) sqlgen.PipelineCond
+	NameLength(n int64) sqlgen.PipelineCond
 }
 
 func (m *myFut) setConds(c myScoreConds) {
@@ -75,17 +75,17 @@ type myNew struct {
 
 // myChain is an If chain of either generated package, behind myPipe.
 type myChain interface {
-	ElseIf(cond runtime.PipelineCond, fn func(myPipe)) myChain
+	ElseIf(cond sqlgen.PipelineCond, fn func(myPipe)) myChain
 	Else(fn func(myPipe)) myChain
 	ifRes
 }
 
 type chainOf[P any] struct {
-	c   *runtime.IfChain[P]
+	c   *sqlgen.IfChain[P]
 	arm func(func(myPipe)) func(P)
 }
 
-func (c chainOf[P]) ElseIf(cond runtime.PipelineCond, fn func(myPipe)) myChain {
+func (c chainOf[P]) ElseIf(cond sqlgen.PipelineCond, fn func(myPipe)) myChain {
 	c.c.ElseIf(cond, c.arm(fn))
 	return c
 }
@@ -96,20 +96,20 @@ func (c chainOf[P]) Skipped() bool                { return c.c.Skipped() }
 // myTry is a Try block of either generated package, behind myPipe.
 type myTry interface {
 	Else(fn func(myPipe)) myTry
-	Committed() runtime.PipelineCond
-	RolledBack() runtime.PipelineCond
+	Committed() sqlgen.PipelineCond
+	RolledBack() sqlgen.PipelineCond
 	Err() error
 }
 
 type tryOf[P any] struct {
-	t   *runtime.Try[P]
+	t   *sqlgen.Try[P]
 	arm func(func(myPipe)) func(P)
 }
 
-func (t tryOf[P]) Else(fn func(myPipe)) myTry       { t.t.Else(t.arm(fn)); return t }
-func (t tryOf[P]) Committed() runtime.PipelineCond  { return t.t.Committed() }
-func (t tryOf[P]) RolledBack() runtime.PipelineCond { return t.t.RolledBack() }
-func (t tryOf[P]) Err() error                       { return t.t.Err() }
+func (t tryOf[P]) Else(fn func(myPipe)) myTry      { t.t.Else(t.arm(fn)); return t }
+func (t tryOf[P]) Committed() sqlgen.PipelineCond  { return t.t.Committed() }
+func (t tryOf[P]) RolledBack() sqlgen.PipelineCond { return t.t.RolledBack() }
+func (t tryOf[P]) Err() error                      { return t.t.Err() }
 
 type myPipe interface {
 	AddScoreOne(delta, id int64) myFut
@@ -126,32 +126,32 @@ type myPipe interface {
 	DeleteReturning(ids []int64) myFut
 	DeleteOneReturning(id int64) myFut
 	Returning() bool
-	If(cond runtime.PipelineCond, fn func(myPipe)) myChain
+	If(cond sqlgen.PipelineCond, fn func(myPipe)) myChain
 	Try(fn func(myPipe)) myTry
 	Abort(err error)
 	// value forwarding: producers return the forwarded value too
-	FwdScoreOf(id int64) (myFut, runtime.Arg[int64])
-	FwdIDsByStatus(status string) (myFut, runtime.Arg[int64])
-	CountOrgItems(org int64) (myFut, runtime.Arg[int64])
-	FwdInsertReturningID(id int64) (myFut, runtime.Arg[int64])
-	FwdSetScore(score, id runtime.Arg[int64]) myFut
-	FwdItemsAbove(min runtime.Arg[int64]) myFut
-	FwdInsertItem(id int64, score runtime.Arg[int64]) myFut
+	FwdScoreOf(id int64) (myFut, sqlgen.Arg[int64])
+	FwdIDsByStatus(status string) (myFut, sqlgen.Arg[int64])
+	CountOrgItems(org int64) (myFut, sqlgen.Arg[int64])
+	FwdInsertReturningID(id int64) (myFut, sqlgen.Arg[int64])
+	FwdSetScore(score, id sqlgen.Arg[int64]) myFut
+	FwdItemsAbove(min sqlgen.Arg[int64]) myFut
+	FwdInsertItem(id int64, score sqlgen.Arg[int64]) myFut
 }
 
 type myQueries interface {
 	PipelineTx(ctx context.Context, build func(myPipe) error) error
 	Pipeline(ctx context.Context) (p myPipe, flush func() error)
 	WithTx(tx *sql.Tx) myQueries
-	CacheStats() runtime.CacheStats
+	CacheStats() sqlgen.CacheStats
 	Close() error
 }
 
 func myDescribe(v any, err error) string {
-	return fmt.Sprintf("%v|%s|sk=%v", v, myErrKind(err), errors.Is(err, runtime.ErrBranchNotTaken))
+	return fmt.Sprintf("%v|%s|sk=%v", v, myErrKind(err), errors.Is(err, sqlgen.ErrBranchNotTaken))
 }
 
-func myExecFut(f *runtime.ExecFuture) myFut {
+func myExecFut(f *sqlgen.ExecFuture) myFut {
 	return myFut{
 		src:         f,
 		assertRows:  func(n int64) { f.AssertRows(n) },
@@ -163,7 +163,7 @@ func myExecFut(f *runtime.ExecFuture) myFut {
 	}
 }
 
-func myRowFut[T any](f *runtime.RowFuture[T], conds myScoreConds) myFut {
+func myRowFut[T any](f *sqlgen.RowFuture[T], conds myScoreConds) myFut {
 	m := myFut{
 		src:         f,
 		assertRows:  func(n int64) { f.AssertRows(n) },
@@ -177,7 +177,7 @@ func myRowFut[T any](f *runtime.RowFuture[T], conds myScoreConds) myFut {
 	return m
 }
 
-func mySliceFut[T any](f *runtime.SliceFuture[T], conds myScoreConds) myFut {
+func mySliceFut[T any](f *sqlgen.SliceFuture[T], conds myScoreConds) myFut {
 	m := myFut{
 		src:         f,
 		assertRows:  func(n int64) { f.AssertRows(n) },
@@ -196,7 +196,7 @@ func mySliceFut[T any](f *runtime.SliceFuture[T], conds myScoreConds) myFut {
 // single-round-trip path wraps a producer of a forwarded value in, so only the outcome is compared. (With
 // exactly one row, the only case in which the value is forwarded, there is no order.) A gated SELECT keeps
 // its order: its gates are in its own HAVING.
-func fwdManyRowsFut(f *runtime.RowFuture[int64]) myFut {
+func fwdManyRowsFut(f *sqlgen.RowFuture[int64]) myFut {
 	m := myRowFut(f, nil)
 	m.desc = func() string {
 		_, err := f.Get()
@@ -242,31 +242,31 @@ func (a myqPipe) DeleteReturning([]int64) myFut      { panic("RETURNING does not
 func (a myqPipe) DeleteOneReturning(int64) myFut     { panic("RETURNING does not exist on MySQL") }
 func (a myqPipe) Returning() bool                    { return false }
 func (a myqPipe) Abort(err error)                    { a.p.Abort(err) }
-func (a myqPipe) FwdScoreOf(id int64) (myFut, runtime.Arg[int64]) {
+func (a myqPipe) FwdScoreOf(id int64) (myFut, sqlgen.Arg[int64]) {
 	f := a.p.FwdScoreOf(id)
 	return myRowFut(f, nil), f.Arg()
 }
-func (a myqPipe) FwdIDsByStatus(status string) (myFut, runtime.Arg[int64]) {
+func (a myqPipe) FwdIDsByStatus(status string) (myFut, sqlgen.Arg[int64]) {
 	f := a.p.FwdIDsByStatus(status)
 	return fwdManyRowsFut(f), f.Arg()
 }
-func (a myqPipe) CountOrgItems(org int64) (myFut, runtime.Arg[int64]) {
+func (a myqPipe) CountOrgItems(org int64) (myFut, sqlgen.Arg[int64]) {
 	f := a.p.CountOrgItems(org)
 	return myRowFut(f, nil), f.Arg()
 }
-func (a myqPipe) FwdSetScore(score, id runtime.Arg[int64]) myFut {
+func (a myqPipe) FwdSetScore(score, id sqlgen.Arg[int64]) myFut {
 	return myExecFut(a.p.FwdSetScore(score, id))
 }
-func (a myqPipe) FwdItemsAbove(min runtime.Arg[int64]) myFut {
+func (a myqPipe) FwdItemsAbove(min sqlgen.Arg[int64]) myFut {
 	return mySliceFut(a.p.FwdItemsAbove(min), nil)
 }
-func (a myqPipe) FwdInsertItem(id int64, score runtime.Arg[int64]) myFut {
-	return myExecFut(a.p.FwdInsertItem(runtime.Val(id), "f", score))
+func (a myqPipe) FwdInsertItem(id int64, score sqlgen.Arg[int64]) myFut {
+	return myExecFut(a.p.FwdInsertItem(sqlgen.Val(id), "f", score))
 }
-func (a myqPipe) FwdInsertReturningID(int64) (myFut, runtime.Arg[int64]) {
+func (a myqPipe) FwdInsertReturningID(int64) (myFut, sqlgen.Arg[int64]) {
 	panic("RETURNING does not exist on MySQL")
 }
-func (a myqPipe) If(cond runtime.PipelineCond, fn func(myPipe)) myChain {
+func (a myqPipe) If(cond sqlgen.PipelineCond, fn func(myPipe)) myChain {
 	arm := func(fn func(myPipe)) func(*myq.Pipeline) {
 		if fn == nil {
 			return nil
@@ -289,9 +289,9 @@ func (a myqQueries) Pipeline(ctx context.Context) (myPipe, func() error) {
 	p := a.q.Pipeline(ctx)
 	return myqPipe{p}, p.Flush
 }
-func (a myqQueries) WithTx(tx *sql.Tx) myQueries    { return myqQueries{a.q.WithTx(tx)} }
-func (a myqQueries) CacheStats() runtime.CacheStats { return a.q.CacheStats() }
-func (a myqQueries) Close() error                   { return a.q.Close() }
+func (a myqQueries) WithTx(tx *sql.Tx) myQueries   { return myqQueries{a.q.WithTx(tx)} }
+func (a myqQueries) CacheStats() sqlgen.CacheStats { return a.q.CacheStats() }
+func (a myqQueries) Close() error                  { return a.q.Close() }
 
 // mdbqPipe adapts an mdbq.Pipeline.
 type mdbqPipe struct{ p *mdbq.Pipeline }
@@ -340,32 +340,32 @@ func (a mdbqPipe) DeleteOneReturning(id int64) myFut {
 }
 func (a mdbqPipe) Returning() bool { return true }
 func (a mdbqPipe) Abort(err error) { a.p.Abort(err) }
-func (a mdbqPipe) FwdScoreOf(id int64) (myFut, runtime.Arg[int64]) {
+func (a mdbqPipe) FwdScoreOf(id int64) (myFut, sqlgen.Arg[int64]) {
 	f := a.p.FwdScoreOf(id)
 	return myRowFut(f, nil), f.Arg()
 }
-func (a mdbqPipe) FwdIDsByStatus(status string) (myFut, runtime.Arg[int64]) {
+func (a mdbqPipe) FwdIDsByStatus(status string) (myFut, sqlgen.Arg[int64]) {
 	f := a.p.FwdIDsByStatus(status)
 	return fwdManyRowsFut(f), f.Arg()
 }
-func (a mdbqPipe) CountOrgItems(org int64) (myFut, runtime.Arg[int64]) {
+func (a mdbqPipe) CountOrgItems(org int64) (myFut, sqlgen.Arg[int64]) {
 	f := a.p.CountOrgItems(org)
 	return myRowFut(f, nil), f.Arg()
 }
-func (a mdbqPipe) FwdSetScore(score, id runtime.Arg[int64]) myFut {
+func (a mdbqPipe) FwdSetScore(score, id sqlgen.Arg[int64]) myFut {
 	return myExecFut(a.p.FwdSetScore(score, id))
 }
-func (a mdbqPipe) FwdItemsAbove(min runtime.Arg[int64]) myFut {
+func (a mdbqPipe) FwdItemsAbove(min sqlgen.Arg[int64]) myFut {
 	return mySliceFut(a.p.FwdItemsAbove(min), nil)
 }
-func (a mdbqPipe) FwdInsertItem(id int64, score runtime.Arg[int64]) myFut {
-	return myExecFut(a.p.FwdInsertItem(runtime.Val(id), "f", score))
+func (a mdbqPipe) FwdInsertItem(id int64, score sqlgen.Arg[int64]) myFut {
+	return myExecFut(a.p.FwdInsertItem(sqlgen.Val(id), "f", score))
 }
-func (a mdbqPipe) FwdInsertReturningID(id int64) (myFut, runtime.Arg[int64]) {
+func (a mdbqPipe) FwdInsertReturningID(id int64) (myFut, sqlgen.Arg[int64]) {
 	f := a.p.FwdInsertReturningID(id, 1, "r")
 	return myRowFut(f, nil), f.Arg()
 }
-func (a mdbqPipe) If(cond runtime.PipelineCond, fn func(myPipe)) myChain {
+func (a mdbqPipe) If(cond sqlgen.PipelineCond, fn func(myPipe)) myChain {
 	arm := func(fn func(myPipe)) func(*mdbq.Pipeline) {
 		if fn == nil {
 			return nil
@@ -388,9 +388,9 @@ func (a mdbqQueries) Pipeline(ctx context.Context) (myPipe, func() error) {
 	p := a.q.Pipeline(ctx)
 	return mdbqPipe{p}, p.Flush
 }
-func (a mdbqQueries) WithTx(tx *sql.Tx) myQueries    { return mdbqQueries{a.q.WithTx(tx)} }
-func (a mdbqQueries) CacheStats() runtime.CacheStats { return a.q.CacheStats() }
-func (a mdbqQueries) Close() error                   { return a.q.Close() }
+func (a mdbqQueries) WithTx(tx *sql.Tx) myQueries   { return mdbqQueries{a.q.WithTx(tx)} }
+func (a mdbqQueries) CacheStats() sqlgen.CacheStats { return a.q.CacheStats() }
+func (a mdbqQueries) Close() error                  { return a.q.Close() }
 
 // myNewQueries returns the generated package that matches the engine: mdbq (a superset of myq that adds
 // RETURNING) on MariaDB, myq on MySQL.
@@ -539,7 +539,7 @@ var myGuardKinds = []myGuardKind{
 
 // myGuardCond returns the i-th (0..2) condition over op. colPred picks a column predicate for the first
 // one where the operation is a read.
-func myGuardCond(op myFut, i int, colPred bool) runtime.PipelineCond {
+func myGuardCond(op myFut, i int, colPred bool) sqlgen.PipelineCond {
 	switch {
 	case i == 0 && colPred && op.colPred != nil:
 		return op.colPred(20)

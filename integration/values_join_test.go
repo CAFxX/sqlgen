@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // A VALUES list joined into an UPDATE (`WITH v AS (VALUES ...) UPDATE ... FROM v WHERE t.id = v.id`) is
@@ -22,7 +22,7 @@ func TestRealEngineValuesJoinUpdateIsChunked(t *testing.T) {
 		for i := int64(1); i <= 5; i++ {
 			mustExec(t, db, fmt.Sprintf("INSERT INTO sg_items VALUES (%d, 1, 'n%d', %d, 'new')", i, i, i*10))
 		}
-		q := pgq.New(db, runtime.WithMaxBatchParams(4)) // two (id, delta) rows per statement
+		q := pgq.New(db, sqlgen.WithMaxBatchParams(4)) // two (id, delta) rows per statement
 		defer q.Close()
 		deltas := []pgq.ScoreDelta{{ID: 5, Delta: 1}, {ID: 1, Delta: 2}, {ID: 3, Delta: 3}, {ID: 2, Delta: 4}, {ID: 4, Delta: 5}}
 		res, err := q.ApplyDeltas(ctxT(t), deltas)
@@ -32,7 +32,7 @@ func TestRealEngineValuesJoinUpdateIsChunked(t *testing.T) {
 		if n, err := res.RowsAffected(); err != nil || n != 5 {
 			t.Fatalf("rows affected = %d, %v; want 5", n, err)
 		}
-		res, err = q.ApplyDeltasStream(ctxT(t), runtime.FromSlice(deltas[:3]))
+		res, err = q.ApplyDeltasStream(ctxT(t), sqlgen.FromSlice(deltas[:3]))
 		if err != nil {
 			t.Fatalf("ApplyDeltasStream: %v", err)
 		}

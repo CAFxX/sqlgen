@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // ---- engine-agnostic view of the two generated packages (pgq: $N, myq: ?) ----
@@ -47,14 +47,14 @@ type api interface {
 	Page(ctx context.Context, orgID int64, scoreDesc, idDesc bool, limit int64) ([]item, error)
 	AddScore(ctx context.Context, orgID, delta int64, ids []int64) (int64, error)
 	Delete(ctx context.Context, ids []int64) (int64, error)
-	Transfer(ctx context.Context, first, second, amount int64, pol runtime.TxRetryPolicy) error
-	PipelineTransfer(ctx context.Context, from, to, amount int64, pol runtime.TxRetryPolicy) error
+	Transfer(ctx context.Context, first, second, amount int64, pol sqlgen.TxRetryPolicy) error
+	PipelineTransfer(ctx context.Context, from, to, amount int64, pol sqlgen.TxRetryPolicy) error
 	OrgStats(ctx context.Context, minItems int64, status string) ([]orgStat, error)
-	CacheStats() runtime.CacheStats
+	CacheStats() sqlgen.CacheStats
 	Close() error
 }
 
-func newAPI(e engine, db *sql.DB, opts ...runtime.CacheOption) api {
+func newAPI(e engine, db *sql.DB, opts ...sqlgen.CacheOption) api {
 	if e.isPG() {
 		return newPgqAPI(db, opts...)
 	}
@@ -177,7 +177,7 @@ func TestRealEngineBatchInsertAndLookup(t *testing.T) {
 		// ItemsByIDs has an ORDER BY, so it is not decomposable (DOCS section 3.2): a lookup larger than one
 		// statement may carry fails before anything is sent, one that fits is a single statement. (Chunked
 		// lookups of decomposable statements are covered by the differential suites, TestFuzzBatchChunking.)
-		if _, err := a.ByIDs(ctx, ids(all)); !errors.Is(err, runtime.ErrCollectionTooLarge) {
+		if _, err := a.ByIDs(ctx, ids(all)); !errors.Is(err, sqlgen.ErrCollectionTooLarge) {
 			t.Fatalf("ByIDs(30000 ids) = %v, want ErrCollectionTooLarge", err)
 		}
 		fits := all[:16384] // the default WithMaxBatchParams budget
@@ -405,7 +405,7 @@ func TestRealEngineContendedTransfersConserveMoney(t *testing.T) {
 		if err := a.Insert(ctx, rows); err != nil {
 			t.Fatal(err)
 		}
-		pol := runtime.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Millisecond, MaxDelay: 20 * time.Millisecond}
+		pol := sqlgen.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Millisecond, MaxDelay: 20 * time.Millisecond}
 		workers, perWorker := 12, 40
 		if e.family == famCockroach {
 			workers, perWorker = 4, 15 // optimistic restarts under this much contention are slow; keep CI fast
@@ -457,7 +457,7 @@ func TestRealEngineSingleConnectionPoolNoLeaks(t *testing.T) {
 		setupItems(t, db)
 		db.SetMaxOpenConns(1)
 		ctx := ctxT(t)
-		a := newAPI(e, db, runtime.WithMaxPreparedStmts(64))
+		a := newAPI(e, db, sqlgen.WithMaxPreparedStmts(64))
 		defer a.Close()
 		all := genItems(1, 300)
 		if err := a.Insert(ctx, all); err != nil {
@@ -472,10 +472,10 @@ func TestRealEngineSingleConnectionPoolNoLeaks(t *testing.T) {
 				t.Fatalf("Get after early break #%d: %v", i, err)
 			}
 		}
-		if err := a.Transfer(ctx, 1, 2, 5, runtime.DefaultRetryPolicy()); err != nil {
+		if err := a.Transfer(ctx, 1, 2, 5, sqlgen.DefaultRetryPolicy()); err != nil {
 			t.Fatalf("Transfer: %v", err)
 		}
-		if err := a.PipelineTransfer(ctx, 2, 1, 5, runtime.DefaultRetryPolicy()); err != nil {
+		if err := a.PipelineTransfer(ctx, 2, 1, 5, sqlgen.DefaultRetryPolicy()); err != nil {
 			t.Fatalf("PipelineTransfer: %v", err)
 		}
 		if _, err := a.Get(ctx, 2); err != nil {
@@ -491,7 +491,7 @@ func TestRealEnginePreparedStatementPromotion(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
-		a := newAPI(e, db, runtime.WithMaxPreparedStmts(64))
+		a := newAPI(e, db, sqlgen.WithMaxPreparedStmts(64))
 		all := genItems(1, 100)
 		if err := a.Insert(ctx, all); err != nil {
 			t.Fatal(err)
@@ -550,7 +550,7 @@ func TestRealEnginePreparedStatementChurnUnderConcurrency(t *testing.T) {
 		ctx := ctxT(t)
 		awaitEndedSessions(t, e, db)
 		baseline := serverPreparedStmts(t, e, db)
-		a := newAPI(e, db, runtime.WithMaxPreparedStmts(16), runtime.WithMaxSQLVariants(32))
+		a := newAPI(e, db, sqlgen.WithMaxPreparedStmts(16), sqlgen.WithMaxSQLVariants(32))
 		all := genItems(1, 400)
 		if err := a.Insert(ctx, all); err != nil {
 			t.Fatal(err)

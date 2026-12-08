@@ -18,31 +18,31 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 var errFuzzAbort = errors.New("fuzz abort")
 
 type fuzzFut struct {
 	kind string
-	e    *runtime.ExecFuture
-	r    *runtime.RowFuture[pgq.Item]
-	s    *runtime.SliceFuture[pgq.Item]
-	w    *runtime.SliceFuture[pgq.Written]
-	n    *runtime.RowFuture[int64]   // a producer of a forwarded value
-	ns   *runtime.SliceFuture[int64] // FwdItemsAbove
+	e    *sqlgen.ExecFuture
+	r    *sqlgen.RowFuture[pgq.Item]
+	s    *sqlgen.SliceFuture[pgq.Item]
+	w    *sqlgen.SliceFuture[pgq.Written]
+	n    *sqlgen.RowFuture[int64]   // a producer of a forwarded value
+	ns   *sqlgen.SliceFuture[int64] // FwdItemsAbove
 }
 
 // fuzzCondSrc is what every future offers for building conditions.
 type fuzzCondSrc interface {
-	Found() runtime.PipelineCond
-	NotFound() runtime.PipelineCond
-	RowsEq(int64) runtime.PipelineCond
-	RowsGt(int64) runtime.PipelineCond
-	RowsGe(int64) runtime.PipelineCond
-	RowsLt(int64) runtime.PipelineCond
-	RowsLe(int64) runtime.PipelineCond
+	Found() sqlgen.PipelineCond
+	NotFound() sqlgen.PipelineCond
+	RowsEq(int64) sqlgen.PipelineCond
+	RowsGt(int64) sqlgen.PipelineCond
+	RowsGe(int64) sqlgen.PipelineCond
+	RowsLt(int64) sqlgen.PipelineCond
+	RowsLe(int64) sqlgen.PipelineCond
 }
 
 func (f fuzzFut) src() fuzzCondSrc {
@@ -74,17 +74,17 @@ type fuzzGen struct {
 	// block or its Else that the code is outside of (a build error by design, not fuzzed).
 	conds []fuzzCondOf
 	ifs   []fuzzIf
-	tries []*runtime.Try[*pgq.Pipeline]
+	tries []*sqlgen.Try[*pgq.Pipeline]
 	trace []string
 	// avail are the forwarded values a consumer queued here may use: those produced in this If branch or
 	// in an enclosing one (a value from a sibling branch is a build error by design, not fuzzed).
-	avail []runtime.Arg[int64]
+	avail []sqlgen.Arg[int64]
 }
 
 // fuzzCondOf is what a condition leaf can be over: a future, or (try set) the outcome of a Try block.
 type fuzzCondOf struct {
 	f   fuzzFut
-	try *runtime.Try[*pgq.Pipeline]
+	try *sqlgen.Try[*pgq.Pipeline]
 }
 
 // fut records f as queued here.
@@ -94,10 +94,10 @@ func (g *fuzzGen) fut(f fuzzFut) {
 }
 
 // fwdArg returns a forwarded value in scope, or (sometimes, or when there is none) a plain one.
-func (g *fuzzGen) fwdArg() (runtime.Arg[int64], string) {
+func (g *fuzzGen) fwdArg() (sqlgen.Arg[int64], string) {
 	if len(g.avail) == 0 || g.rnd.IntN(4) == 0 {
 		v := int64(g.rnd.IntN(70))
-		return runtime.Val(v), fmt.Sprint(v)
+		return sqlgen.Val(v), fmt.Sprint(v)
 	}
 	k := g.rnd.IntN(len(g.avail))
 	return g.avail[k], fmt.Sprintf("v%d", k)
@@ -108,7 +108,7 @@ func (g *fuzzGen) tr(depth int, f string, a ...any) {
 }
 
 // leaf returns a random condition over o.
-func (g *fuzzGen) leaf(o fuzzCondOf) runtime.PipelineCond {
+func (g *fuzzGen) leaf(o fuzzCondOf) sqlgen.PipelineCond {
 	if o.try != nil {
 		if g.rnd.IntN(2) == 0 {
 			return o.try.Committed()
@@ -144,7 +144,7 @@ func (g *fuzzGen) leaf(o fuzzCondOf) runtime.PipelineCond {
 
 // cond returns a random condition: one leaf, or two or three leaves over any earlier operations
 // combined with And / Or and optionally negated.
-func (g *fuzzGen) cond() runtime.PipelineCond {
+func (g *fuzzGen) cond() sqlgen.PipelineCond {
 	c := g.leaf(g.conds[g.rnd.IntN(len(g.conds))])
 	for extra := g.rnd.IntN(3); extra > 0; extra-- {
 		o := g.leaf(g.conds[g.rnd.IntN(len(g.conds))])
@@ -262,7 +262,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 			g.fut(fuzzFut{kind: "bump", w: f})
 		case k == 12 || k == 13:
 			// a producer of a forwarded value: 0 or 1 rows, several rows, exactly one row, a RETURNING id
-			var f *runtime.RowFuture[int64]
+			var f *sqlgen.RowFuture[int64]
 			switch g.rnd.IntN(4) {
 			case 0:
 				f = p.FwdScoreOf(id)
@@ -302,7 +302,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 				g.fut(fuzzFut{kind: "fwdabove", ns: p.FwdItemsAbove(a)})
 			default:
 				g.tr(depth, "insert %d score %s", id+40, as)
-				g.fut(fuzzFut{kind: "fwdins", e: p.FwdInsertItem(runtime.Val(id+40), "f", a)})
+				g.fut(fuzzFut{kind: "fwdins", e: p.FwdInsertItem(sqlgen.Val(id+40), "f", a)})
 			}
 		case k >= 16:
 			if depth >= 3 {
@@ -311,8 +311,8 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 			// a Try block, with an Else half of the time: what is queued in either is out of scope after it, but
 			// for the forwarded values, which an If arm on the block's outcome may use
 			marks, mark, num := len(g.conds), len(g.avail), len(g.tries)
-			var made [2][]runtime.Arg[int64] // by the body, by the Else
-			part := func(label string, n int, made *[]runtime.Arg[int64]) func(*pgq.Pipeline) {
+			var made [2][]sqlgen.Arg[int64] // by the body, by the Else
+			part := func(label string, n int, made *[]sqlgen.Arg[int64]) func(*pgq.Pipeline) {
 				return func(p *pgq.Pipeline) {
 					g.tr(depth, "%s#%d", label, num)
 					g.gen(p, depth+1, n)
@@ -326,7 +326,7 @@ func (g *fuzzGen) gen(p *pgq.Pipeline, depth, n int) {
 			}
 			g.tries = append(g.tries, b)
 			g.conds = append(g.conds, fuzzCondOf{try: b})
-			for i, outcome := range []runtime.PipelineCond{b.Committed(), b.RolledBack()} {
+			for i, outcome := range []sqlgen.PipelineCond{b.Committed(), b.RolledBack()} {
 				if len(made[i]) == 0 || g.rnd.IntN(2) == 0 {
 					continue
 				}
@@ -349,7 +349,7 @@ func fuzzClassify(err error) string {
 		return "ok"
 	case errors.Is(err, errFuzzAbort):
 		return "abort"
-	case errors.Is(err, runtime.ErrAssertionFailed), errors.Is(err, runtime.ErrArgUnresolved):
+	case errors.Is(err, sqlgen.ErrAssertionFailed), errors.Is(err, sqlgen.ErrArgUnresolved):
 		return errKind(err)
 	case errors.As(err, &pe):
 		return "pg" + pe.Code
@@ -373,32 +373,32 @@ func (g *fuzzGen) describe(err error) string {
 	}
 	for _, b := range g.tries {
 		e := b.Err()
-		fmt.Fprintf(&sb, " try[%s,rb=%v,sk=%v]", fuzzClassify(e), errors.Is(e, runtime.ErrRolledBack), errors.Is(e, runtime.ErrBranchNotTaken))
+		fmt.Fprintf(&sb, " try[%s,rb=%v,sk=%v]", fuzzClassify(e), errors.Is(e, sqlgen.ErrRolledBack), errors.Is(e, sqlgen.ErrBranchNotTaken))
 	}
 	for _, f := range g.futs {
 		switch {
 		case f.e != nil:
 			n, e := f.e.RowsAffected()
-			fmt.Fprintf(&sb, " %s[%d,%s,sk=%v]", f.kind, n, fuzzClassify(e), errors.Is(e, runtime.ErrBranchNotTaken))
+			fmt.Fprintf(&sb, " %s[%d,%s,sk=%v]", f.kind, n, fuzzClassify(e), errors.Is(e, sqlgen.ErrBranchNotTaken))
 		case f.r != nil:
 			v, e := f.r.Get()
-			fmt.Fprintf(&sb, " get[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, runtime.ErrBranchNotTaken))
+			fmt.Fprintf(&sb, " get[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, sqlgen.ErrBranchNotTaken))
 		case f.s != nil:
 			v, e := f.s.Get()
-			fmt.Fprintf(&sb, " many[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, runtime.ErrBranchNotTaken))
+			fmt.Fprintf(&sb, " many[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, sqlgen.ErrBranchNotTaken))
 		case f.w != nil:
 			v, e := f.w.Get()
 			// UPDATE ... RETURNING returns rows in the order the executor met them, which SQL leaves
 			// unspecified (a CTE-wrapped UPDATE and a plain one can differ): compare them by id
 			v = slices.Clone(v)
 			slices.SortFunc(v, func(a, b pgq.Written) int { return cmp.Compare(a.ID, b.ID) })
-			fmt.Fprintf(&sb, " bump[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, runtime.ErrBranchNotTaken))
+			fmt.Fprintf(&sb, " bump[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, sqlgen.ErrBranchNotTaken))
 		case f.n != nil:
 			v, e := f.n.Get()
-			fmt.Fprintf(&sb, " fwd[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, runtime.ErrBranchNotTaken))
+			fmt.Fprintf(&sb, " fwd[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, sqlgen.ErrBranchNotTaken))
 		case f.ns != nil:
 			v, e := f.ns.Get()
-			fmt.Fprintf(&sb, " above[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, runtime.ErrBranchNotTaken))
+			fmt.Fprintf(&sb, " above[%v,%s,sk=%v]", v, fuzzClassify(e), errors.Is(e, sqlgen.ErrBranchNotTaken))
 		}
 	}
 	return sb.String()
@@ -468,7 +468,7 @@ func fuzzProgram(p *pgq.Pipeline, seed uint64) *fuzzGen {
 
 // uncaughtGuard reports whether err is a failed assertion or an Abort that no Try block caught.
 func uncaughtGuard(err error) bool {
-	return errors.Is(err, errFuzzAbort) || errors.Is(err, runtime.ErrAssertionFailed)
+	return errors.Is(err, errFuzzAbort) || errors.Is(err, sqlgen.ErrAssertionFailed)
 }
 
 func TestRealEnginePipelineDifferentialFuzz(t *testing.T) {

@@ -1,7 +1,7 @@
 package mysqlwire
 
 // Hermetic tests of Try blocks on a server that cannot prepare ROLLBACK TO SAVEPOINT (MySQL): the end of a block
-// that is to be undone stops the batch, and the driver goes on with the rest of it (rt.MySQLBatch.TryResume).
+// that is to be undone stops the batch, and the driver goes on with the rest of it (genrt.MySQLBatch.TryResume).
 
 import (
 	"context"
@@ -16,16 +16,16 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // tryDesc is a statement gated in its WHERE clause, as generated code renders every one.
-var tryDesc = &rt.QueryDescriptor{Name: "Upd", StmtID: 1, StmtVerb: rt.VerbUpdate,
+var tryDesc = &genrt.QueryDescriptor{Name: "Upd", StmtID: 1, StmtVerb: genrt.VerbUpdate,
 	Segments: []string{"UPDATE t SET v = 1", ""},
-	Slots:    []rt.Slot{{Kind: rt.SlotBranchGuardWhere}}}
+	Slots:    []genrt.Slot{{Kind: genrt.SlotBranchGuardWhere}}}
 
-// batchMarkerRe matches the end of a block of a batch on MySQL, which builds its marker (rt.MySQLBatch.TryResume).
+// batchMarkerRe matches the end of a block of a batch on MySQL, which builds its marker (genrt.MySQLBatch.TryResume).
 var batchMarkerRe = regexp.MustCompile(`CONCAT\('(sg:[A-Za-z0-9_-]{11}:)',\d+\)`)
 
 // markerOf returns what the markers of the batch q begin with: the marker prefix and the batch's nonce.
@@ -86,16 +86,16 @@ func tryRun(t *testing.T, ctx context.Context, route func(q string) (driver.Rows
 	multi := &seqConnector{conns: []driver.Conn{comp}}
 	db := sql.OpenDB(fakeConnector{conn: &userConn{Conn: &minConn{}, c: &connector{loc: time.UTC, multi: multi}}})
 	t.Cleanup(func() { _ = db.Close() })
-	cache := rt.NewStmtCache()
+	cache := genrt.NewStmtCache()
 	t.Cleanup(func() { _ = cache.Close() })
-	var tries [2]*rt.Try[*rt.Pipeline]
-	same := func(p *rt.Pipeline) *rt.Pipeline { return p }
-	queue := func(p *rt.Pipeline) *rt.ExecFuture {
-		return p.QueueExec(1, tryDesc, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
+	var tries [2]*genrt.Try[*genrt.Pipeline]
+	same := func(p *genrt.Pipeline) *genrt.Pipeline { return p }
+	queue := func(p *genrt.Pipeline) *genrt.ExecFuture {
+		return p.QueueExec(1, tryDesc, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
 	}
-	err = rt.RunPipelineTx(ctx, db, cache, nil, false, rt.EngineMySQL, nil, nil, func(p *rt.Pipeline) error {
+	err = genrt.RunPipelineTx(ctx, db, cache, nil, false, genrt.EngineMySQL, nil, nil, func(p *genrt.Pipeline) error {
 		for i := range tries {
-			tries[i] = rt.QueueTry(p, func(p *rt.Pipeline) { queue(p).AssertRows(1) }, same)
+			tries[i] = genrt.QueueTry(p, func(p *genrt.Pipeline) { queue(p).AssertRows(1) }, same)
 		}
 		queue(p)
 		return nil
@@ -179,8 +179,8 @@ func TestTryBlocksResumeBehindTheEndOfEachBlockUndone(t *testing.T) {
 				}
 				return summaryOf(q, counts), nil, true
 			})
-			if err != nil || !errors.Is(blocks[0], runtime.ErrRolledBack) ||
-				!errors.Is(blocks[1], runtime.ErrRolledBack) {
+			if err != nil || !errors.Is(blocks[0], sqlgen.ErrRolledBack) ||
+				!errors.Is(blocks[1], sqlgen.ErrRolledBack) {
 				t.Fatalf("err = %v, blocks %v", err, blocks)
 			}
 			if len(batches) != 3 {
@@ -327,7 +327,7 @@ func TestTryBlocksEndedBetweenTurns(t *testing.T) {
 			if want == nil {
 				want = context.Canceled
 			}
-			if !errors.Is(err, want) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) != c.unknown {
+			if !errors.Is(err, want) || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) != c.unknown {
 				t.Fatalf("err = %v, want %v, outcome unknown: %v", err, want, c.unknown)
 			}
 			if len(batches) != c.turns || comp.closed != c.closed {
@@ -354,7 +354,7 @@ func TestTryBlocksContextEndedBeforeTheFirstTurn(t *testing.T) {
 		}
 		return nil, nil, false
 	})
-	if !errors.Is(err, context.Canceled) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || len(batches) != 0 ||
+	if !errors.Is(err, context.Canceled) || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) || len(batches) != 0 ||
 		comp.closed {
 		t.Fatalf("err = %v, queries %q, companion closed: %v", err, batches, comp.closed)
 	}

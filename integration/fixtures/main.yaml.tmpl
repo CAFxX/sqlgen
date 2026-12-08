@@ -65,7 +65,7 @@ statements:
       LIMIT :limit:int64
 <%template "itemConds" .%>
 
-  # Widest sqlgen.Order the generator accepts (rt.MaxOrderCols): every column is sortable.
+  # Widest sqlgen.Order the generator accepts (genrt.MaxOrderCols): every column is sortable.
   - name: WideRows
     kind: many
     result_type: Wide

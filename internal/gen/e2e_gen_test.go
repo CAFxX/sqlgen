@@ -5,8 +5,8 @@ package gen_test
 import (
 	"context"
 	"database/sql"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"iter"
 	"slices"
 	"sync"
@@ -14,33 +14,33 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV4
 
-const sqlDialect = rt.DialectQuestion
-const sqlEngine = rt.EngineSQLite
+const sqlDialect = genrt.DialectQuestion
+const sqlEngine = genrt.EngineSQLite
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *rt.StmtCache
-	txCache     *rt.TxStmtCache
+	cache       *genrt.StmtCache
+	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[11]atomic.Pointer[rt.ManagedStmt]
+	fastSlots   *[11]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
 // WithTx and WithPrepared share it.
-func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
+func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       rt.NewStmtCache(opts...),
+		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([11]atomic.Pointer[rt.ManagedStmt]),
+		fastSlots:   new([11]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
 // CacheStats returns aggregated telemetry across all 16 statement cache shards.
-func (q *Queries) CacheStats() runtime.CacheStats { return q.cache.Stats() }
+func (q *Queries) CacheStats() sqlgen.CacheStats { return q.cache.Stats() }
 
 // Close closes the underlying StmtCache.
 func (q *Queries) Close() error {
@@ -71,18 +71,18 @@ func (q *Queries) Tx() *sql.Tx {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = rt.NewTxStmtCache(tx)
+	cp.txCache = genrt.NewTxStmtCache(tx)
 	return &cp
 }
 
 // InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
 // already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
 // and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
-func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
+func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -91,21 +91,21 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *rt.Pipeline
+	p *genrt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: genrt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
-func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...runtime.TxOption) error {
+func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
+	return genrt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *genrt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -113,16 +113,16 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package
 // (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
-// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
-func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
-		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
+// operation fails the pipeline with sqlgen.ErrInvalidArgument when p runs on another engine.
+func WrapPipeline(p *sqlgen.Pipeline) *Pipeline {
+	if !genrt.ValidPipeline((*genrt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *sqlgen.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: (*rt.Pipeline)(p)}
+	return &Pipeline{p: (*genrt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
+func (pl *Pipeline) Runtime() *sqlgen.Pipeline { return (*sqlgen.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
 // the transaction rolls back, or, inside a Try block, that block does.
@@ -132,7 +132,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.RefuseViewFlush(pl.p)
+		return genrt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -140,19 +140,19 @@ func (pl *Pipeline) Flush() error {
 // If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
-func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
+func (pl *Pipeline) If(cond sqlgen.PipelineCond, fn func(*Pipeline)) *sqlgen.IfChain[*Pipeline] {
+	return (*sqlgen.IfChain[*Pipeline])(genrt.If(pl.p, genrt.PipelineCond(cond), fn, pl.arm))
 }
 
 // Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their
 // writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument
 // rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error
 // fails the pipeline. Err says what became of the block once the pipeline ran.
-func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {
-	return (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))
+func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
+	return (*sqlgen.Try[*Pipeline])(genrt.QueueTry(pl.p, fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 type BatchUserInput struct {
 	ID     int64
@@ -416,25 +416,25 @@ type paramsCreateUser struct {
 	Bio   string
 }
 
-var descCreateUser = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descCreateUser = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "CreateUser",
 	Package:   "gen_test",
-	StmtVerb:  rt.VerbInsert,
+	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO users (id, org_id, email, role, score, bio)\nVALUES (?, ?, ?, ?, ?, ?)",
 	Segments:  []string{"INSERT INTO users (id, org_id, email, role, score, bio)\n", "", ", ", ", ", ", ", ", ", ", ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
 	},
 })
 
-func expandCreateUserParams(dst *[]any, dialect rt.Dialect, p paramsCreateUser) error {
+func expandCreateUserParams(dst *[]any, dialect genrt.Dialect, p paramsCreateUser) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.ID)
@@ -446,15 +446,15 @@ func expandCreateUserParams(dst *[]any, dialect rt.Dialect, p paramsCreateUser) 
 	return nil
 }
 
-func computeCreateUserKey(p paramsCreateUser) (rt.VariantKey, uint64, uint64, int) {
+func computeCreateUserKey(p paramsCreateUser) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 10
-	vk := rt.MakeVariantKey(descCreateUser.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descCreateUser.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -468,17 +468,17 @@ func (q *Queries) CreateUser(ctx context.Context, id int64, orgID int64, email s
 		Bio:   bio,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateUserKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreateUserParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateUser.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descCreateUser, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateUser.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descCreateUser, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) CreateUser(id int64, orgID int64, email string, role string, score int64, bio string) *runtime.ExecFuture {
+func (pl *Pipeline) CreateUser(id int64, orgID int64, email string, role string, score int64, bio string) *sqlgen.ExecFuture {
 	p := paramsCreateUser{
 		ID:    id,
 		OrgID: orgID,
@@ -488,23 +488,23 @@ func (pl *Pipeline) CreateUser(id int64, orgID int64, email string, role string,
 		Bio:   bio,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateUserKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCreateUserParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[0]
 	}
 	fut := pl.p.QueueExec(descCreateUser.StmtID, descCreateUser, in, vk, slot, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // GetUserByIDCols selects output columns of GetUserByID: OR the GetUserByIDCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type GetUserByIDCols uint64
 
 const (
@@ -522,37 +522,37 @@ type paramsGetUserByID struct {
 	SelectCols GetUserByIDCols
 }
 
-var descGetUserByID = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descGetUserByID = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "GetUserByID",
 	Package:   "gen_test",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id = ?",
 	Segments:  []string{"SELECT ", "\n", "FROM users\nWHERE id = ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"id", "org_id", "email", "role", "score", "bio"},
 	ResultCols:     []string{"id", "org_id", "email", "role", "score", "bio"},
 })
 
-func expandGetUserByIDParams(dst *[]any, dialect rt.Dialect, p paramsGetUserByID) error {
+func expandGetUserByIDParams(dst *[]any, dialect genrt.Dialect, p paramsGetUserByID) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.GetUserByID", uint64(p.SelectCols), uint64(GetUserByIDColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.GetUserByID", uint64(p.SelectCols), uint64(GetUserByIDColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.ID)
 	return nil
 }
 
-func expandGetUserByIDArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandGetUserByIDArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandGetUserByIDParams(dst, dialect, params.(paramsGetUserByID))
 }
 
-func computeGetUserByIDKey(p paramsGetUserByID) (rt.VariantKey, uint64, uint64, int) {
+func computeGetUserByIDKey(p paramsGetUserByID) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & GetUserByIDColsAll)
@@ -560,26 +560,26 @@ func computeGetUserByIDKey(p paramsGetUserByID) (rt.VariantKey, uint64, uint64, 
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descGetUserByID.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descGetUserByID.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// GetUserByIDQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func GetUserByIDQuery(id int64, selectCols ...GetUserByIDCols) runtime.Query {
+// GetUserByIDQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func GetUserByIDQuery(id int64, selectCols ...GetUserByIDCols) sqlgen.Query {
 	p := paramsGetUserByID{
 		ID:         id,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeGetUserByIDKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descGetUserByID, in, p, expandGetUserByIDArgs)
+	return genrt.NewQuery(descGetUserByID, in, p, expandGetUserByIDArgs)
 }
 
 func scanGetUserByIDRow(scanner interface{ Scan(...any) error }, dst *User, colMask uint64) error {
@@ -627,21 +627,21 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64, selectCols ...GetUs
 	var zero User
 	p := paramsGetUserByID{
 		ID:         id,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetUserByIDKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetUserByIDParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetUserByID.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, rt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetUserByID, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetUserByID.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetUserByID, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -654,37 +654,37 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64, selectCols ...GetUs
 	return item, nil
 }
 
-func (pl *Pipeline) GetUserByID(id int64, selectCols ...GetUserByIDCols) *runtime.RowFuture[User] {
+func (pl *Pipeline) GetUserByID(id int64, selectCols ...GetUserByIDCols) *sqlgen.RowFuture[User] {
 	p := paramsGetUserByID{
 		ID:         id,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetUserByIDKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandGetUserByIDParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[1]
 	}
-	fut := rt.QueueRow(pl.p, descGetUserByID.StmtID, descGetUserByID, in, vk, rt.FastSlot(colMask, slot), argBuf, expandErr,
-		func(rs rt.RowScanner, dst *User) error { return scanGetUserByIDRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descGetUserByID.StmtID, descGetUserByID, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *User) error { return scanGetUserByIDRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[User])(fut)
+	return (*sqlgen.RowFuture[User])(fut)
 }
 
 // GetUserByIDConds are the conditions that sqlgen.yaml declares on GetUserByID (the conds: key of the statement), as
 // methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
 // in the same round trip as the statement; NULL counts as false.
-type GetUserByIDConds struct{ f *rt.RowFuture[User] }
+type GetUserByIDConds struct{ f *genrt.RowFuture[User] }
 
 // GetUserByIDWhere returns the conditions of GetUserByID for f, the future of a GetUserByID operation. A condition applied to
-// the future of another statement fails the pipeline with runtime.ErrInvalidArgument before anything is sent.
-func GetUserByIDWhere(f *runtime.RowFuture[User]) GetUserByIDConds {
-	return GetUserByIDConds{(*rt.RowFuture[User])(f)}
+// the future of another statement fails the pipeline with sqlgen.ErrInvalidArgument before anything is sent.
+func GetUserByIDWhere(f *sqlgen.RowFuture[User]) GetUserByIDConds {
+	return GetUserByIDConds{(*genrt.RowFuture[User])(f)}
 }
 
 // ScoreAtLeast is true when the operation returned its row and the SQL below holds for it
@@ -693,13 +693,13 @@ func GetUserByIDWhere(f *runtime.RowFuture[User]) GetUserByIDConds {
 // SQL (each ? is bound to the arguments, in order):
 //
 //	score >= ?
-func (fut GetUserByIDConds) ScoreAtLeast(minParam int64) runtime.PipelineCond {
-	return runtime.PipelineCond(fut.f.CondOf(descGetUserByID, "score >= \x00", minParam))
+func (fut GetUserByIDConds) ScoreAtLeast(minParam int64) sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descGetUserByID, "score >= \x00", minParam))
 }
 
 // ListUsersByIDsCols selects output columns of ListUsersByIDs: OR the ListUsersByIDsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type ListUsersByIDsCols uint64
 
 const (
@@ -717,54 +717,54 @@ type paramsListUsersByIDs struct {
 	SelectCols ListUsersByIDsCols
 }
 
-var descListUsersByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descListUsersByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "ListUsersByIDs",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{"ASC"},
 	Segments:    []string{"SELECT ", "\n", "FROM users\nWHERE id IN (", ")\n", "ORDER BY id ASC"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSlice},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"id", "org_id", "email", "role", "score", "bio"},
 	NumSlices:      1,
 })
 
-func expandListUsersByIDsParams(dst *[]any, dialect rt.Dialect, p paramsListUsersByIDs) error {
+func expandListUsersByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsListUsersByIDs) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.ListUsersByIDs", uint64(p.SelectCols), uint64(ListUsersByIDsColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.ListUsersByIDs", uint64(p.SelectCols), uint64(ListUsersByIDsColsAll)); err != nil {
 		return err
 	}
 	if len(p.IDs) == 0 {
-		return rt.EmptySliceError("gen_test.ListUsersByIDs", "IDs")
+		return genrt.EmptySliceError("gen_test.ListUsersByIDs", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
 			*dst = append(*dst, v)
 		}
 	} else {
-		idxBuf := rt.AcquireIndices(len(p.IDs))
+		idxBuf := genrt.AcquireIndices(len(p.IDs))
 		idx := *idxBuf
 		slices.SortFunc(idx, func(i, j int) int { return compareint64Asc(p.IDs[i], p.IDs[j]) })
 		for _, k := range idx {
 			*dst = append(*dst, p.IDs[k])
 		}
-		rt.ReleaseIndices(idxBuf)
+		genrt.ReleaseIndices(idxBuf)
 	}
 	return nil
 }
 
-func expandListUsersByIDsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandListUsersByIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandListUsersByIDsParams(dst, dialect, params.(paramsListUsersByIDs))
 }
 
-func computeListUsersByIDsKey(p paramsListUsersByIDs) (rt.VariantKey, uint64, uint64, int) {
+func computeListUsersByIDsKey(p paramsListUsersByIDs) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & ListUsersByIDsColsAll)
@@ -772,32 +772,32 @@ func computeListUsersByIDsKey(p paramsListUsersByIDs) (rt.VariantKey, uint64, ui
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := rt.MakeVariantKey(descListUsersByIDs.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descListUsersByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// ListUsersByIDsQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func ListUsersByIDsQuery(ids []int64, selectCols ...ListUsersByIDsCols) runtime.Query {
+// ListUsersByIDsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ListUsersByIDsQuery(ids []int64, selectCols ...ListUsersByIDsCols) sqlgen.Query {
 	p := paramsListUsersByIDs{
 		IDs:        ids,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeListUsersByIDsKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return rt.NewQuery(descListUsersByIDs, in, p, expandListUsersByIDsArgs)
+	return genrt.NewQuery(descListUsersByIDs, in, p, expandListUsersByIDsArgs)
 }
 
 func scanListUsersByIDsRow(scanner interface{ Scan(...any) error }, dst *User, colMask uint64) error {
@@ -844,13 +844,13 @@ func scanListUsersByIDsRow(scanner interface{ Scan(...any) error }, dst *User, c
 func (q *Queries) ListUsersByIDs(ctx context.Context, ids []int64, selectCols ...ListUsersByIDsCols) ([]User, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsListUsersByIDs{
 		IDs:        ids,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("gen_test.ListUsersByIDs", uint64(p.SelectCols), uint64(ListUsersByIDsColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.ListUsersByIDs", uint64(p.SelectCols), uint64(ListUsersByIDsColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeListUsersByIDsKey(p)
@@ -867,13 +867,13 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, ids []int64, selectCols ..
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.ListUsersByIDsSeq(ctx, ids, selectCols...))
+	out, err := sqlgen.AppendTo(nil, targetQ.ListUsersByIDsSeq(ctx, ids, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -885,35 +885,35 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 		var zero User
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.ListUsersByIDs", "IDs"))
+			yield(zero, genrt.EmptySliceError("gen_test.ListUsersByIDs", "IDs"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
 			return
 		}
 		p := paramsListUsersByIDs{
 			IDs:        ids,
-			SelectCols: rt.OrCols(selectCols),
+			SelectCols: genrt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("gen_test.ListUsersByIDs", uint64(p.SelectCols), uint64(ListUsersByIDsColsAll)); err != nil {
+		if err := genrt.CheckCols("gen_test.ListUsersByIDs", uint64(p.SelectCols), uint64(ListUsersByIDsColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
 		var sortedIdx *[]int
 		if !isint64AscSorted(ids) {
-			sortedIdx = rt.AcquireIndices(totalRows)
-			defer rt.ReleaseIndices(sortedIdx)
+			sortedIdx = genrt.AcquireIndices(totalRows)
+			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 		}
 		_, colMask, flagMask, _ := computeListUsersByIDsKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		firstChunk := q.cache.PlanBatchChunk(descListUsersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -923,7 +923,7 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeListUsersByIDsKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			if sortedIdx == nil {
 				_ = expandListUsersByIDsParams(argBuf, sqlDialect, chunkP)
 			} else {
@@ -934,14 +934,14 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 			}
 			var sliceLensBuf [1]int
 			sliceLensBuf[0] = len(chunkP.IDs)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListUsersByIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descListUsersByIDs, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -949,7 +949,7 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 			var item User
 			for sqlRows.Next() {
 				if err := scanListUsersByIDsRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -958,7 +958,7 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -968,33 +968,33 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 	}
 }
 
-func (pl *Pipeline) ListUsersByIDs(ids []int64, selectCols ...ListUsersByIDsCols) *runtime.SliceFuture[User] {
+func (pl *Pipeline) ListUsersByIDs(ids []int64, selectCols ...ListUsersByIDsCols) *sqlgen.SliceFuture[User] {
 	p := paramsListUsersByIDs{
 		IDs:        ids,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeListUsersByIDsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandListUsersByIDsParams(argBuf, sqlDialect, p)
-	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "gen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descListUsersByIDs.StmtID, descListUsersByIDs, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *User) error { return scanListUsersByIDsRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descListUsersByIDs.StmtID, descListUsersByIDs, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *User) error { return scanListUsersByIDsRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[User])(fut)
+	return (*sqlgen.SliceFuture[User])(fut)
 }
 
 // SelectUserProfileSubsetCols selects output columns of SelectUserProfileSubset: OR the SelectUserProfileSubsetCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type SelectUserProfileSubsetCols uint64
 
 const (
@@ -1018,7 +1018,7 @@ type paramsSelectUserProfileSubset struct {
 
 // SelectUserProfileSubsetOption is an option of SelectUserProfileSubset: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by WithExtra. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type SelectUserProfileSubsetOption interface {
 	isSelectUserProfileSubsetOption()
 }
@@ -1029,40 +1029,40 @@ func newParamsSelectUserProfileSubset(p paramsSelectUserProfileSubset, opts []Se
 		switch opt_.(type) {
 		case block_WithExtra:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.SelectUserProfileSubset", "WithExtra", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.SelectUserProfileSubset", "WithExtra", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 		default:
-			return p, rt.ArgumentError("gen_test.SelectUserProfileSubset", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.SelectUserProfileSubset", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descSelectUserProfileSubset = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descSelectUserProfileSubset = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "SelectUserProfileSubset",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"u.id"},
 	SortKeyMods: []string{"ASC"},
 	Segments:    []string{"SELECT ", "\n", "\n", "FROM users u\nWHERE u.org_id = ", "\n", "ORDER BY u.id ASC"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" , u.bio "},
 		}},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"u.id", "u.email", "u.role", "u.score"},
 })
 
-func expandSelectUserProfileSubsetParams(dst *[]any, dialect rt.Dialect, p paramsSelectUserProfileSubset) error {
+func expandSelectUserProfileSubsetParams(dst *[]any, dialect genrt.Dialect, p paramsSelectUserProfileSubset) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.SelectUserProfileSubset", uint64(p.SelectCols), uint64(SelectUserProfileSubsetColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.SelectUserProfileSubset", uint64(p.SelectCols), uint64(SelectUserProfileSubsetColsAll)); err != nil {
 		return err
 	}
 	if p.blocks&(1<<0) != 0 {
@@ -1071,11 +1071,11 @@ func expandSelectUserProfileSubsetParams(dst *[]any, dialect rt.Dialect, p param
 	return nil
 }
 
-func expandSelectUserProfileSubsetArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandSelectUserProfileSubsetArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandSelectUserProfileSubsetParams(dst, dialect, params.(paramsSelectUserProfileSubset))
 }
 
-func computeSelectUserProfileSubsetKey(p paramsSelectUserProfileSubset) (rt.VariantKey, uint64, uint64, int) {
+func computeSelectUserProfileSubsetKey(p paramsSelectUserProfileSubset) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & SelectUserProfileSubsetColsAll)
@@ -1083,26 +1083,26 @@ func computeSelectUserProfileSubsetKey(p paramsSelectUserProfileSubset) (rt.Vari
 		colMask = 0
 	}
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descSelectUserProfileSubset.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descSelectUserProfileSubset.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// SelectUserProfileSubsetQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func SelectUserProfileSubsetQuery(args SelectUserProfileSubsetParams, opts ...SelectUserProfileSubsetOption) runtime.Query {
+// SelectUserProfileSubsetQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func SelectUserProfileSubsetQuery(args SelectUserProfileSubsetParams, opts ...SelectUserProfileSubsetOption) sqlgen.Query {
 	p, optErr := newParamsSelectUserProfileSubset(paramsSelectUserProfileSubset{SelectUserProfileSubsetParams: args}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeSelectUserProfileSubsetKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descSelectUserProfileSubset, in, p, expandSelectUserProfileSubsetArgs)
+	return genrt.NewQuery(descSelectUserProfileSubset, in, p, expandSelectUserProfileSubsetArgs)
 }
 
 func scanSelectUserProfileSubsetRow(scanner interface{ Scan(...any) error }, dst *SelectUserProfileSubsetRow, colMask uint64, flagMask uint64) error {
@@ -1143,7 +1143,7 @@ func scanSelectUserProfileSubsetRow(scanner interface{ Scan(...any) error }, dst
 }
 
 func (q *Queries) SelectUserProfileSubset(ctx context.Context, args SelectUserProfileSubsetParams, opts ...SelectUserProfileSubsetOption) ([]SelectUserProfileSubsetRow, error) {
-	return runtime.AppendTo(nil, q.SelectUserProfileSubsetSeq(ctx, args, opts...))
+	return sqlgen.AppendTo(nil, q.SelectUserProfileSubsetSeq(ctx, args, opts...))
 }
 
 func (q *Queries) SelectUserProfileSubsetSeq(ctx context.Context, args SelectUserProfileSubsetParams, opts ...SelectUserProfileSubsetOption) iter.Seq2[SelectUserProfileSubsetRow, error] {
@@ -1156,27 +1156,27 @@ func (q *Queries) SelectUserProfileSubsetSeq(ctx context.Context, args SelectUse
 		}
 		vk, colMask, flagMask, approxArgs := computeSelectUserProfileSubsetKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandSelectUserProfileSubsetParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSelectUserProfileSubset.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSelectUserProfileSubset, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSelectUserProfileSubset.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSelectUserProfileSubset, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item SelectUserProfileSubsetRow
 		for sqlRows.Next() {
 			if err := scanSelectUserProfileSubsetRow(sqlRows, &item, colMask, flagMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1185,36 +1185,36 @@ func (q *Queries) SelectUserProfileSubsetSeq(ctx context.Context, args SelectUse
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) SelectUserProfileSubset(args SelectUserProfileSubsetParams, opts ...SelectUserProfileSubsetOption) *runtime.SliceFuture[SelectUserProfileSubsetRow] {
+func (pl *Pipeline) SelectUserProfileSubset(args SelectUserProfileSubsetParams, opts ...SelectUserProfileSubsetOption) *sqlgen.SliceFuture[SelectUserProfileSubsetRow] {
 	p, optErr := newParamsSelectUserProfileSubset(paramsSelectUserProfileSubset{SelectUserProfileSubsetParams: args}, opts)
 	vk, colMask, flagMask, approxArgs := computeSelectUserProfileSubsetKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandSelectUserProfileSubsetParams(argBuf, sqlDialect, p)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := rt.QueueSlice(pl.p, descSelectUserProfileSubset.StmtID, descSelectUserProfileSubset, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *SelectUserProfileSubsetRow) error {
+	fut := genrt.QueueSlice(pl.p, descSelectUserProfileSubset.StmtID, descSelectUserProfileSubset, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *SelectUserProfileSubsetRow) error {
 			return scanSelectUserProfileSubsetRow(rs, dst, colMask, flagMask)
 		},
 	)
-	return (*runtime.SliceFuture[SelectUserProfileSubsetRow])(fut)
+	return (*sqlgen.SliceFuture[SelectUserProfileSubsetRow])(fut)
 }
 
 // SearchUsersCoupledCols selects output columns of SearchUsersCoupled: OR the SearchUsersCoupledCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type SearchUsersCoupledCols uint64
 
 const (
@@ -1225,7 +1225,7 @@ const (
 
 type paramsSearchUsersCoupled struct {
 	OrgTiers   []string
-	OrgSub     runtime.Query
+	OrgSub     sqlgen.Query
 	Roles      []string
 	blocks     uint64
 	SelectCols SearchUsersCoupledCols
@@ -1233,7 +1233,7 @@ type paramsSearchUsersCoupled struct {
 
 // SearchUsersCoupledOption is an option of SearchUsersCoupled: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by WithOrg, WithRoles, and SearchUsersCoupledCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type SearchUsersCoupledOption interface {
 	isSearchUsersCoupledOption()
 }
@@ -1246,73 +1246,73 @@ func newParamsSearchUsersCoupled(p paramsSearchUsersCoupled, opts []SearchUsersC
 		switch o_ := opt_.(type) {
 		case block_WithOrg:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.SearchUsersCoupled", "WithOrg", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.SearchUsersCoupled", "WithOrg", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.OrgTiers = o_.orgTiers_
 			p.OrgSub = o_.orgSub_
 		case block_WithRoles:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.ArgumentError("gen_test.SearchUsersCoupled", "WithRoles", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.SearchUsersCoupled", "WithRoles", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.Roles = o_.roles_
 		case SearchUsersCoupledCols:
-			if err := rt.CheckCols("gen_test.SearchUsersCoupled", uint64(o_), uint64(SearchUsersCoupledColsAll)); err != nil {
+			if err := genrt.CheckCols("gen_test.SearchUsersCoupled", uint64(o_), uint64(SearchUsersCoupledColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.ArgumentError("gen_test.SearchUsersCoupled", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.SearchUsersCoupled", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descSearchUsersCoupled = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descSearchUsersCoupled = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "SearchUsersCoupled",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"u.id"},
 	SortKeyMods: []string{"ASC"},
 	Segments:    []string{"SELECT ", "\n", "\n", "FROM users u\n", "\nWHERE 1=1\n", "\n", "\n", "ORDER BY u.id ASC"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" , o.name "},
 		}},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" LEFT JOIN orgs o ON o.id = u.org_id "},
 		}},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND o.tier IN (", ") AND u.org_id IN (", ") "},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotSlice},
-				{Kind: rt.SlotQuery},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotSlice},
+				{Kind: genrt.SlotQuery},
 			},
 			NumSlices: 1,
 			NumSubs:   1,
 		}},
-		{Kind: rt.SlotOptBlock, FlagBit: 1, Inner: &rt.QueryDescriptor{
+		{Kind: genrt.SlotOptBlock, FlagBit: 1, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND u.role IN (", ") "},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotSlice},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotSlice},
 			},
 			NumSlices: 1,
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"u.id", "u.email"},
 	NumSlices:      2,
 	NumSubs:        1,
 })
 
-func expandSearchUsersCoupledParams(dst *[]any, dialect rt.Dialect, p paramsSearchUsersCoupled) error {
+func expandSearchUsersCoupledParams(dst *[]any, dialect genrt.Dialect, p paramsSearchUsersCoupled) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.SearchUsersCoupled", uint64(p.SelectCols), uint64(SearchUsersCoupledColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.SearchUsersCoupled", uint64(p.SelectCols), uint64(SearchUsersCoupledColsAll)); err != nil {
 		return err
 	}
 	if p.blocks&(1<<0) != 0 {
@@ -1321,18 +1321,18 @@ func expandSearchUsersCoupledParams(dst *[]any, dialect rt.Dialect, p paramsSear
 	}
 	if p.blocks&(1<<0) != 0 {
 		if len(p.OrgTiers) == 0 {
-			return rt.EmptySliceError("gen_test.SearchUsersCoupled", "OrgTiers")
+			return genrt.EmptySliceError("gen_test.SearchUsersCoupled", "OrgTiers")
 		}
 		for _, v := range p.OrgTiers {
 			*dst = append(*dst, v)
 		}
-		if err := rt.AppendQueryArgs(&p.OrgSub, dst, sqlEngine, "gen_test.SearchUsersCoupled", "OrgSub"); err != nil {
+		if err := genrt.AppendQueryArgs(&p.OrgSub, dst, sqlEngine, "gen_test.SearchUsersCoupled", "OrgSub"); err != nil {
 			return err
 		}
 	}
 	if p.blocks&(1<<1) != 0 {
 		if len(p.Roles) == 0 {
-			return rt.EmptySliceError("gen_test.SearchUsersCoupled", "Roles")
+			return genrt.EmptySliceError("gen_test.SearchUsersCoupled", "Roles")
 		}
 		for _, v := range p.Roles {
 			*dst = append(*dst, v)
@@ -1341,11 +1341,11 @@ func expandSearchUsersCoupledParams(dst *[]any, dialect rt.Dialect, p paramsSear
 	return nil
 }
 
-func expandSearchUsersCoupledArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandSearchUsersCoupledArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandSearchUsersCoupledParams(dst, dialect, params.(paramsSearchUsersCoupled))
 }
 
-func computeSearchUsersCoupledKey(p paramsSearchUsersCoupled) (rt.VariantKey, uint64, uint64, int) {
+func computeSearchUsersCoupledKey(p paramsSearchUsersCoupled) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & SearchUsersCoupledColsAll)
@@ -1353,9 +1353,9 @@ func computeSearchUsersCoupledKey(p paramsSearchUsersCoupled) (rt.VariantKey, ui
 		colMask = 0
 	}
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
 	if p.blocks&(1<<0) != 0 {
@@ -1364,26 +1364,26 @@ func computeSearchUsersCoupledKey(p paramsSearchUsersCoupled) (rt.VariantKey, ui
 	}
 	var d1 uint64
 	if p.blocks&(1<<0) != 0 {
-		d1 = rt.QueryShapeTag(p.OrgSub)
+		d1 = genrt.QueryShapeTag(p.OrgSub)
 	}
 	var d2 uint64
 	if p.blocks&(1<<1) != 0 {
 		d2 = uint64(len(p.Roles))
 		approxArgs += len(p.Roles)
 	}
-	vk := rt.MakeVariantKey(descSearchUsersCoupled.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
+	vk := genrt.MakeVariantKey(descSearchUsersCoupled.StmtID, colMask, flagMask, orderKey, d0, d1, d2)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// SearchUsersCoupledQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func SearchUsersCoupledQuery(opts ...SearchUsersCoupledOption) runtime.Query {
+// SearchUsersCoupledQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func SearchUsersCoupledQuery(opts ...SearchUsersCoupledOption) sqlgen.Query {
 	p, optErr := newParamsSearchUsersCoupled(paramsSearchUsersCoupled{}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeSearchUsersCoupledKey(p)
 	var sliceLensBuf [2]int
-	var subsBuf [1]runtime.Query
+	var subsBuf [1]sqlgen.Query
 	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.OrgTiers)
 	}
@@ -1393,13 +1393,13 @@ func SearchUsersCoupledQuery(opts ...SearchUsersCoupledOption) runtime.Query {
 	if p.blocks&(1<<1) != 0 {
 		sliceLensBuf[1] = len(p.Roles)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
-	return rt.NewQuery(descSearchUsersCoupled, in, p, expandSearchUsersCoupledArgs)
+	return genrt.NewQuery(descSearchUsersCoupled, in, p, expandSearchUsersCoupledArgs)
 }
 
 func scanSearchUsersCoupledRow(scanner interface{ Scan(...any) error }, dst *SearchUsersCoupledRow, colMask uint64, flagMask uint64) error {
@@ -1432,7 +1432,7 @@ func scanSearchUsersCoupledRow(scanner interface{ Scan(...any) error }, dst *Sea
 }
 
 func (q *Queries) SearchUsersCoupled(ctx context.Context, opts ...SearchUsersCoupledOption) ([]SearchUsersCoupledRow, error) {
-	return runtime.AppendTo(nil, q.SearchUsersCoupledSeq(ctx, opts...))
+	return sqlgen.AppendTo(nil, q.SearchUsersCoupledSeq(ctx, opts...))
 }
 
 func (q *Queries) SearchUsersCoupledSeq(ctx context.Context, opts ...SearchUsersCoupledOption) iter.Seq2[SearchUsersCoupledRow, error] {
@@ -1445,14 +1445,14 @@ func (q *Queries) SearchUsersCoupledSeq(ctx context.Context, opts ...SearchUsers
 		}
 		vk, colMask, flagMask, approxArgs := computeSearchUsersCoupledKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandSearchUsersCoupledParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
 		var sliceLensBuf [2]int
-		var subsBuf [1]runtime.Query
+		var subsBuf [1]sqlgen.Query
 		if p.blocks&(1<<0) != 0 {
 			sliceLensBuf[0] = len(p.OrgTiers)
 		}
@@ -1462,23 +1462,23 @@ func (q *Queries) SearchUsersCoupledSeq(ctx context.Context, opts ...SearchUsers
 		if p.blocks&(1<<1) != 0 {
 			sliceLensBuf[1] = len(p.Roles)
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 			Subs:      subsBuf[:],
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSearchUsersCoupled.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchUsersCoupled, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSearchUsersCoupled.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchUsersCoupled, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item SearchUsersCoupledRow
 		for sqlRows.Next() {
 			if err := scanSearchUsersCoupledRow(sqlRows, &item, colMask, flagMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1487,23 +1487,23 @@ func (q *Queries) SearchUsersCoupledSeq(ctx context.Context, opts ...SearchUsers
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) SearchUsersCoupled(opts ...SearchUsersCoupledOption) *runtime.SliceFuture[SearchUsersCoupledRow] {
+func (pl *Pipeline) SearchUsersCoupled(opts ...SearchUsersCoupledOption) *sqlgen.SliceFuture[SearchUsersCoupledRow] {
 	p, optErr := newParamsSearchUsersCoupled(paramsSearchUsersCoupled{}, opts)
 	vk, colMask, flagMask, approxArgs := computeSearchUsersCoupledKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandSearchUsersCoupledParams(argBuf, sqlDialect, p)
 	}
 	var sliceLensBuf [2]int
-	var subsBuf [1]runtime.Query
+	var subsBuf [1]sqlgen.Query
 	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.OrgTiers)
 	}
@@ -1513,18 +1513,18 @@ func (pl *Pipeline) SearchUsersCoupled(opts ...SearchUsersCoupledOption) *runtim
 	if p.blocks&(1<<1) != 0 {
 		sliceLensBuf[1] = len(p.Roles)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descSearchUsersCoupled.StmtID, descSearchUsersCoupled, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *SearchUsersCoupledRow) error {
+	fut := genrt.QueueSlice(pl.p, descSearchUsersCoupled.StmtID, descSearchUsersCoupled, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *SearchUsersCoupledRow) error {
 			return scanSearchUsersCoupledRow(rs, dst, colMask, flagMask)
 		},
 	)
-	return (*runtime.SliceFuture[SearchUsersCoupledRow])(fut)
+	return (*sqlgen.SliceFuture[SearchUsersCoupledRow])(fut)
 }
 
 type paramsSubOrgsByMinID struct {
@@ -1535,7 +1535,7 @@ type paramsSubOrgsByMinID struct {
 
 // SubOrgsByMinIDOption is an option of SubOrgsByMinID: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by OnlyActive. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type SubOrgsByMinIDOption interface {
 	isSubOrgsByMinIDOption()
 }
@@ -1546,36 +1546,36 @@ func newParamsSubOrgsByMinID(p paramsSubOrgsByMinID, opts []SubOrgsByMinIDOption
 		switch o_ := opt_.(type) {
 		case block_OnlyActive:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.SubOrgsByMinID", "OnlyActive", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.SubOrgsByMinID", "OnlyActive", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.ActiveVal = o_.activeVal_
 		default:
-			return p, rt.ArgumentError("gen_test.SubOrgsByMinID", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.SubOrgsByMinID", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descSubOrgsByMinID = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descSubOrgsByMinID = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "SubOrgsByMinID",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM orgs WHERE id >= ", " ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND active = ", " "},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandSubOrgsByMinIDParams(dst *[]any, dialect rt.Dialect, p paramsSubOrgsByMinID) error {
+func expandSubOrgsByMinIDParams(dst *[]any, dialect genrt.Dialect, p paramsSubOrgsByMinID) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.MinID)
@@ -1585,41 +1585,41 @@ func expandSubOrgsByMinIDParams(dst *[]any, dialect rt.Dialect, p paramsSubOrgsB
 	return nil
 }
 
-func expandSubOrgsByMinIDArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandSubOrgsByMinIDArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandSubOrgsByMinIDParams(dst, dialect, params.(paramsSubOrgsByMinID))
 }
 
-func computeSubOrgsByMinIDKey(p paramsSubOrgsByMinID) (rt.VariantKey, uint64, uint64, int) {
+func computeSubOrgsByMinIDKey(p paramsSubOrgsByMinID) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descSubOrgsByMinID.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descSubOrgsByMinID.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// SubOrgsByMinIDQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func SubOrgsByMinIDQuery(minID int64, opts ...SubOrgsByMinIDOption) runtime.Query {
+// SubOrgsByMinIDQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func SubOrgsByMinIDQuery(minID int64, opts ...SubOrgsByMinIDOption) sqlgen.Query {
 	p, optErr := newParamsSubOrgsByMinID(paramsSubOrgsByMinID{
 		MinID: minID,
 	}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeSubOrgsByMinIDKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descSubOrgsByMinID, in, p, expandSubOrgsByMinIDArgs)
+	return genrt.NewQuery(descSubOrgsByMinID, in, p, expandSubOrgsByMinIDArgs)
 }
 
 // PageUsersCols selects output columns of PageUsers: OR the PageUsersCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type PageUsersCols uint64
 
 const (
@@ -1636,8 +1636,8 @@ type PageUsersOrderCol uint8
 // PageUsersOrderTerm is a sort column with a direction, accepted by PageUsersOrderOf.
 type PageUsersOrderTerm uint8
 
-func (c PageUsersOrderCol) Asc() PageUsersOrderTerm  { return PageUsersOrderTerm(rt.Asc(uint8(c))) }
-func (c PageUsersOrderCol) Desc() PageUsersOrderTerm { return PageUsersOrderTerm(rt.Desc(uint8(c))) }
+func (c PageUsersOrderCol) Asc() PageUsersOrderTerm  { return PageUsersOrderTerm(genrt.Asc(uint8(c))) }
+func (c PageUsersOrderCol) Desc() PageUsersOrderTerm { return PageUsersOrderTerm(genrt.Desc(uint8(c))) }
 
 const (
 	PageUsersOrderByRole  PageUsersOrderCol = 0
@@ -1647,19 +1647,19 @@ const (
 
 // PageUsersOrder is the sort of PageUsers, built by PageUsersOrderOf. The zero PageUsersOrder is the order the statement lists:
 // every sort column, in that order, ascending. A cursor (PageUsersSeek) is only valid with the order it was built under.
-type PageUsersOrder struct{ o rt.Order }
+type PageUsersOrder struct{ o genrt.Order }
 
 // PageUsersOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
 // tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
+// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.
 func PageUsersOrderOf(terms ...PageUsersOrderTerm) PageUsersOrder {
-	return PageUsersOrder{rt.PackOrder(3, terms...)}
+	return PageUsersOrder{genrt.PackOrder(3, terms...)}
 }
 
 // PageUsersSeek is the keyset cursor of PageUsers: the position after one row in the sort order it was built with
 // (PageUsersSeekAfter, PageUsersSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type PageUsersSeek struct{ s rt.Seek }
+// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.
+type PageUsersSeek struct{ s genrt.Seek }
 
 // PageUsersSeekKey holds the values of the sort columns (role, score, id) of the row a page follows, for
 // example the values of a decoded page token. Pass it to PageUsersSeekAt.
@@ -1671,13 +1671,13 @@ type PageUsersSeekKey struct {
 
 // PageUsersSeekAt returns the cursor positioned after the row with the sort column values key, in order.
 func PageUsersSeekAt(order PageUsersOrder, key PageUsersSeekKey) PageUsersSeek {
-	return PageUsersSeek{rt.NewSeek(order.o, []any{key.Role, key.Score, key.ID})}
+	return PageUsersSeek{genrt.NewSeek(order.o, []any{key.Role, key.Score, key.ID})}
 }
 
 // PageUsersSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
 // when the rows are sorted by order. Use it with that same order as the statement's sort.
 func PageUsersSeekAfter(row PageUsersRow, order PageUsersOrder) PageUsersSeek {
-	return PageUsersSeek{rt.NewSeek(order.o, []any{row.Role, row.Score, row.ID})}
+	return PageUsersSeek{genrt.NewSeek(order.o, []any{row.Role, row.Score, row.ID})}
 }
 
 // PageUsersParams holds the required parameters of PageUsers; those of its optional blocks travel in their options.
@@ -1696,7 +1696,7 @@ type paramsPageUsers struct {
 
 // PageUsersOption is an option of PageUsers: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by RoleFilter. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type PageUsersOption interface {
 	isPageUsersOption()
 }
@@ -1707,68 +1707,68 @@ func newParamsPageUsers(p paramsPageUsers, opts []PageUsersOption) (paramsPageUs
 		switch o_ := opt_.(type) {
 		case block_RoleFilter:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.PageUsers", "RoleFilter", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.PageUsers", "RoleFilter", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.FilterRole = o_.filterRole_
 		default:
-			return p, rt.ArgumentError("gen_test.PageUsers", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.PageUsers", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descPageUsers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descPageUsers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:       "PageUsers",
 	Package:    "gen_test",
-	StmtVerb:   rt.VerbSelect,
+	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"role", "score", "id"},
 	Segments:   []string{"SELECT ", "\n", "FROM users\nWHERE ", "\n", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSeek},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSeek},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND role = ", " "},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
-		{Kind: rt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotOrder},
+		{Kind: genrt.SlotScalar},
 	},
 	SelectColExprs: []string{"id", "role", "score", "email"},
 	OrderCols:      []string{"role", "score", "id"},
 })
 
-func expandPageUsersParams(dst *[]any, dialect rt.Dialect, p paramsPageUsers) error {
+func expandPageUsersParams(dst *[]any, dialect genrt.Dialect, p paramsPageUsers) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.PageUsers", uint64(p.SelectCols), uint64(PageUsersColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.PageUsers", uint64(p.SelectCols), uint64(PageUsersColsAll)); err != nil {
 		return err
 	}
 	if p.Seek.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "gen_test.PageUsers", "Seek", "Order", descPageUsers.OrderCols, p.Order.o, p.Seek.s); err != nil {
+		if err := genrt.AppendSeekArgs(dst, dialect, "gen_test.PageUsers", "Seek", "Order", descPageUsers.OrderCols, p.Order.o, p.Seek.s); err != nil {
 			return err
 		}
 	}
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.FilterRole)
 	}
-	if err := rt.CheckOrder("gen_test.PageUsers", "Order", descPageUsers.OrderCols, p.Order.o); err != nil {
+	if err := genrt.CheckOrder("gen_test.PageUsers", "Order", descPageUsers.OrderCols, p.Order.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandPageUsersArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandPageUsersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandPageUsersParams(dst, dialect, params.(paramsPageUsers))
 }
 
-func computePageUsersKey(p paramsPageUsers) (rt.VariantKey, uint64, uint64, int) {
+func computePageUsersKey(p paramsPageUsers) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & PageUsersColsAll)
@@ -1779,30 +1779,30 @@ func computePageUsersKey(p paramsPageUsers) (rt.VariantKey, uint64, uint64, int)
 		colMask = 0
 	}
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
 	hasSeek = p.Seek.s.IsActive()
 	orderSpec = p.Order.o
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
-	vk := rt.MakeVariantKey(descPageUsers.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descPageUsers.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// PageUsersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PageUsersQuery(args PageUsersParams, opts ...PageUsersOption) runtime.Query {
+// PageUsersQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PageUsersQuery(args PageUsersParams, opts ...PageUsersOption) sqlgen.Query {
 	p, optErr := newParamsPageUsers(paramsPageUsers{PageUsersParams: args}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computePageUsersKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Order.o,
 		HasSeek:   p.Seek.s.IsActive(),
 	}
-	return rt.NewQuery(descPageUsers, in, p, expandPageUsersArgs)
+	return genrt.NewQuery(descPageUsers, in, p, expandPageUsersArgs)
 }
 
 func scanPageUsersRow(scanner interface{ Scan(...any) error }, dst *PageUsersRow, colMask uint64) error {
@@ -1839,7 +1839,7 @@ func scanPageUsersRow(scanner interface{ Scan(...any) error }, dst *PageUsersRow
 }
 
 func (q *Queries) PageUsers(ctx context.Context, args PageUsersParams, opts ...PageUsersOption) ([]PageUsersRow, error) {
-	return runtime.AppendTo(nil, q.PageUsersSeq(ctx, args, opts...))
+	return sqlgen.AppendTo(nil, q.PageUsersSeq(ctx, args, opts...))
 }
 
 func (q *Queries) PageUsersSeq(ctx context.Context, args PageUsersParams, opts ...PageUsersOption) iter.Seq2[PageUsersRow, error] {
@@ -1852,29 +1852,29 @@ func (q *Queries) PageUsersSeq(ctx context.Context, args PageUsersParams, opts .
 		}
 		vk, colMask, flagMask, approxArgs := computePageUsersKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandPageUsersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			OrderSpec: p.Order.o,
 			HasSeek:   p.Seek.s.IsActive(),
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPageUsers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageUsers, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPageUsers.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageUsers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item PageUsersRow
 		for sqlRows.Next() {
 			if err := scanPageUsersRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1883,36 +1883,36 @@ func (q *Queries) PageUsersSeq(ctx context.Context, args PageUsersParams, opts .
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) PageUsers(args PageUsersParams, opts ...PageUsersOption) *runtime.SliceFuture[PageUsersRow] {
+func (pl *Pipeline) PageUsers(args PageUsersParams, opts ...PageUsersOption) *sqlgen.SliceFuture[PageUsersRow] {
 	p, optErr := newParamsPageUsers(paramsPageUsers{PageUsersParams: args}, opts)
 	vk, colMask, flagMask, approxArgs := computePageUsersKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandPageUsersParams(argBuf, sqlDialect, p)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Order.o,
 		HasSeek:   p.Seek.s.IsActive(),
 	}
-	fut := rt.QueueSlice(pl.p, descPageUsers.StmtID, descPageUsers, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *PageUsersRow) error { return scanPageUsersRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descPageUsers.StmtID, descPageUsers, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *PageUsersRow) error { return scanPageUsersRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[PageUsersRow])(fut)
+	return (*sqlgen.SliceFuture[PageUsersRow])(fut)
 }
 
 // UsersFromCTEAndInSubqueryCols selects output columns of UsersFromCTEAndInSubquery: OR the UsersFromCTEAndInSubqueryCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type UsersFromCTEAndInSubqueryCols uint64
 
 const (
@@ -1922,50 +1922,50 @@ const (
 )
 
 type paramsUsersFromCTEAndInSubquery struct {
-	Ctesub     runtime.Query
-	Idsub      runtime.Query
+	Ctesub     sqlgen.Query
+	Idsub      sqlgen.Query
 	SelectCols UsersFromCTEAndInSubqueryCols
 }
 
-var descUsersFromCTEAndInSubquery = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descUsersFromCTEAndInSubquery = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "UsersFromCTEAndInSubquery",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"f.id"},
 	SortKeyMods: []string{"ASC"},
 	Segments:    []string{"WITH filtered AS (", ")\nSELECT ", "\n", "FROM filtered f\nWHERE f.id IN (", ")\n", "ORDER BY f.id ASC"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotQuery},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"f.id", "f.email"},
 	NumSubs:        2,
 })
 
-func expandUsersFromCTEAndInSubqueryParams(dst *[]any, dialect rt.Dialect, p paramsUsersFromCTEAndInSubquery) error {
+func expandUsersFromCTEAndInSubqueryParams(dst *[]any, dialect genrt.Dialect, p paramsUsersFromCTEAndInSubquery) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.UsersFromCTEAndInSubquery", uint64(p.SelectCols), uint64(UsersFromCTEAndInSubqueryColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.UsersFromCTEAndInSubquery", uint64(p.SelectCols), uint64(UsersFromCTEAndInSubqueryColsAll)); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Ctesub, dst, sqlEngine, "gen_test.UsersFromCTEAndInSubquery", "Ctesub"); err != nil {
+	if err := genrt.AppendQueryArgs(&p.Ctesub, dst, sqlEngine, "gen_test.UsersFromCTEAndInSubquery", "Ctesub"); err != nil {
 		return err
 	}
-	if err := rt.AppendQueryArgs(&p.Idsub, dst, sqlEngine, "gen_test.UsersFromCTEAndInSubquery", "Idsub"); err != nil {
+	if err := genrt.AppendQueryArgs(&p.Idsub, dst, sqlEngine, "gen_test.UsersFromCTEAndInSubquery", "Idsub"); err != nil {
 		return err
 	}
 	return nil
 }
 
-func expandUsersFromCTEAndInSubqueryArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandUsersFromCTEAndInSubqueryArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandUsersFromCTEAndInSubqueryParams(dst, dialect, params.(paramsUsersFromCTEAndInSubquery))
 }
 
-func computeUsersFromCTEAndInSubqueryKey(p paramsUsersFromCTEAndInSubquery) (rt.VariantKey, uint64, uint64, int) {
+func computeUsersFromCTEAndInSubqueryKey(p paramsUsersFromCTEAndInSubquery) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & UsersFromCTEAndInSubqueryColsAll)
@@ -1973,35 +1973,35 @@ func computeUsersFromCTEAndInSubqueryKey(p paramsUsersFromCTEAndInSubquery) (rt.
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = rt.QueryShapeTag(p.Ctesub)
+	d0 = genrt.QueryShapeTag(p.Ctesub)
 	var d1 uint64
-	d1 = rt.QueryShapeTag(p.Idsub)
-	vk := rt.MakeVariantKey(descUsersFromCTEAndInSubquery.StmtID, colMask, flagMask, orderKey, d0, d1)
+	d1 = genrt.QueryShapeTag(p.Idsub)
+	vk := genrt.MakeVariantKey(descUsersFromCTEAndInSubquery.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// UsersFromCTEAndInSubqueryQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func UsersFromCTEAndInSubqueryQuery(ctesub runtime.Query, idsub runtime.Query, selectCols ...UsersFromCTEAndInSubqueryCols) runtime.Query {
+// UsersFromCTEAndInSubqueryQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UsersFromCTEAndInSubqueryQuery(ctesub sqlgen.Query, idsub sqlgen.Query, selectCols ...UsersFromCTEAndInSubqueryCols) sqlgen.Query {
 	p := paramsUsersFromCTEAndInSubquery{
 		Ctesub:     ctesub,
 		Idsub:      idsub,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeUsersFromCTEAndInSubqueryKey(p)
-	var subsBuf [2]runtime.Query
+	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Ctesub
 	subsBuf[1] = p.Idsub
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	return rt.NewQuery(descUsersFromCTEAndInSubquery, in, p, expandUsersFromCTEAndInSubqueryArgs)
+	return genrt.NewQuery(descUsersFromCTEAndInSubquery, in, p, expandUsersFromCTEAndInSubqueryArgs)
 }
 
 func scanUsersFromCTEAndInSubqueryRow(scanner interface{ Scan(...any) error }, dst *UsersFromCTEAndInSubqueryRow, colMask uint64) error {
@@ -2029,45 +2029,45 @@ func scanUsersFromCTEAndInSubqueryRow(scanner interface{ Scan(...any) error }, d
 	return nil
 }
 
-func (q *Queries) UsersFromCTEAndInSubquery(ctx context.Context, ctesub runtime.Query, idsub runtime.Query, selectCols ...UsersFromCTEAndInSubqueryCols) ([]UsersFromCTEAndInSubqueryRow, error) {
-	return runtime.AppendTo(nil, q.UsersFromCTEAndInSubquerySeq(ctx, ctesub, idsub, selectCols...))
+func (q *Queries) UsersFromCTEAndInSubquery(ctx context.Context, ctesub sqlgen.Query, idsub sqlgen.Query, selectCols ...UsersFromCTEAndInSubqueryCols) ([]UsersFromCTEAndInSubqueryRow, error) {
+	return sqlgen.AppendTo(nil, q.UsersFromCTEAndInSubquerySeq(ctx, ctesub, idsub, selectCols...))
 }
 
-func (q *Queries) UsersFromCTEAndInSubquerySeq(ctx context.Context, ctesub runtime.Query, idsub runtime.Query, selectCols ...UsersFromCTEAndInSubqueryCols) iter.Seq2[UsersFromCTEAndInSubqueryRow, error] {
+func (q *Queries) UsersFromCTEAndInSubquerySeq(ctx context.Context, ctesub sqlgen.Query, idsub sqlgen.Query, selectCols ...UsersFromCTEAndInSubqueryCols) iter.Seq2[UsersFromCTEAndInSubqueryRow, error] {
 	return func(yield func(UsersFromCTEAndInSubqueryRow, error) bool) {
 		var zero UsersFromCTEAndInSubqueryRow
 		p := paramsUsersFromCTEAndInSubquery{
 			Ctesub:     ctesub,
 			Idsub:      idsub,
-			SelectCols: rt.OrCols(selectCols),
+			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeUsersFromCTEAndInSubqueryKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUsersFromCTEAndInSubqueryParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		var subsBuf [2]runtime.Query
+		var subsBuf [2]sqlgen.Query
 		subsBuf[0] = p.Ctesub
 		subsBuf[1] = p.Idsub
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 			Subs:     subsBuf[:],
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUsersFromCTEAndInSubquery.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUsersFromCTEAndInSubquery, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUsersFromCTEAndInSubquery.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUsersFromCTEAndInSubquery, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item UsersFromCTEAndInSubqueryRow
 		for sqlRows.Next() {
 			if err := scanUsersFromCTEAndInSubqueryRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -2076,94 +2076,94 @@ func (q *Queries) UsersFromCTEAndInSubquerySeq(ctx context.Context, ctesub runti
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) UsersFromCTEAndInSubquery(ctesub runtime.Query, idsub runtime.Query, selectCols ...UsersFromCTEAndInSubqueryCols) *runtime.SliceFuture[UsersFromCTEAndInSubqueryRow] {
+func (pl *Pipeline) UsersFromCTEAndInSubquery(ctesub sqlgen.Query, idsub sqlgen.Query, selectCols ...UsersFromCTEAndInSubqueryCols) *sqlgen.SliceFuture[UsersFromCTEAndInSubqueryRow] {
 	p := paramsUsersFromCTEAndInSubquery{
 		Ctesub:     ctesub,
 		Idsub:      idsub,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeUsersFromCTEAndInSubqueryKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUsersFromCTEAndInSubqueryParams(argBuf, sqlDialect, p)
-	var subsBuf [2]runtime.Query
+	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Ctesub
 	subsBuf[1] = p.Idsub
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descUsersFromCTEAndInSubquery.StmtID, descUsersFromCTEAndInSubquery, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *UsersFromCTEAndInSubqueryRow) error {
+	fut := genrt.QueueSlice(pl.p, descUsersFromCTEAndInSubquery.StmtID, descUsersFromCTEAndInSubquery, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *UsersFromCTEAndInSubqueryRow) error {
 			return scanUsersFromCTEAndInSubqueryRow(rs, dst, colMask)
 		},
 	)
-	return (*runtime.SliceFuture[UsersFromCTEAndInSubqueryRow])(fut)
+	return (*sqlgen.SliceFuture[UsersFromCTEAndInSubqueryRow])(fut)
 }
 
 type paramsSubUserIDsByScore struct {
 	MinScore int64
 }
 
-var descSubUserIDsByScore = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descSubUserIDsByScore = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "SubUserIDsByScore",
 	Package:   "gen_test",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT id FROM users WHERE score >= ?",
 	Segments:  []string{"SELECT id ", "FROM users WHERE score >= ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandSubUserIDsByScoreParams(dst *[]any, dialect rt.Dialect, p paramsSubUserIDsByScore) error {
+func expandSubUserIDsByScoreParams(dst *[]any, dialect genrt.Dialect, p paramsSubUserIDsByScore) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.MinScore)
 	return nil
 }
 
-func expandSubUserIDsByScoreArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandSubUserIDsByScoreArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandSubUserIDsByScoreParams(dst, dialect, params.(paramsSubUserIDsByScore))
 }
 
-func computeSubUserIDsByScoreKey(p paramsSubUserIDsByScore) (rt.VariantKey, uint64, uint64, int) {
+func computeSubUserIDsByScoreKey(p paramsSubUserIDsByScore) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descSubUserIDsByScore.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descSubUserIDsByScore.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// SubUserIDsByScoreQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func SubUserIDsByScoreQuery(minScore int64) runtime.Query {
+// SubUserIDsByScoreQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func SubUserIDsByScoreQuery(minScore int64) sqlgen.Query {
 	p := paramsSubUserIDsByScore{
 		MinScore: minScore,
 	}
 	_, colMask, flagMask, _ := computeSubUserIDsByScoreKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descSubUserIDsByScore, in, p, expandSubUserIDsByScoreArgs)
+	return genrt.NewQuery(descSubUserIDsByScore, in, p, expandSubUserIDsByScoreArgs)
 }
 
 // InsertUsersBatchReturningCols selects output columns of InsertUsersBatchReturning: OR the InsertUsersBatchReturningCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type InsertUsersBatchReturningCols uint64
 
 const (
@@ -2178,31 +2178,31 @@ type paramsInsertUsersBatchReturning struct {
 	SelectCols InsertUsersBatchReturningCols
 }
 
-var descInsertUsersBatchReturning = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descInsertUsersBatchReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "InsertUsersBatchReturning",
 	Package:      "gen_test",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO batch_users (id, name, points)\n", "", "", "\nRETURNING ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ""}, NumFields: 3}},
-		{Kind: rt.SlotInsertTupleValuesClose},
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", ""}, NumFields: 3}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
 	},
 	SelectColExprs: []string{"id", "name", "points"},
 	NumTuples:      1,
 })
 
-func expandInsertUsersBatchReturningParams(dst *[]any, dialect rt.Dialect, p paramsInsertUsersBatchReturning) error {
+func expandInsertUsersBatchReturningParams(dst *[]any, dialect genrt.Dialect, p paramsInsertUsersBatchReturning) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.InsertUsersBatchReturning", uint64(p.SelectCols), uint64(InsertUsersBatchReturningColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.InsertUsersBatchReturning", uint64(p.SelectCols), uint64(InsertUsersBatchReturningColsAll)); err != nil {
 		return err
 	}
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.InsertUsersBatchReturning", "Rows")
+		return genrt.EmptySliceError("gen_test.InsertUsersBatchReturning", "Rows")
 	}
 	if isBatchUserInputSorted(p.Rows) {
 		for i := range p.Rows {
@@ -2211,7 +2211,7 @@ func expandInsertUsersBatchReturningParams(dst *[]any, dialect rt.Dialect, p par
 			*dst = append(*dst, p.Rows[i].Points)
 		}
 	} else {
-		idxBuf := rt.AcquireIndices(len(p.Rows))
+		idxBuf := genrt.AcquireIndices(len(p.Rows))
 		idx := *idxBuf
 		slices.SortFunc(idx, func(i, j int) int { return compareBatchUserInput(p.Rows[i], p.Rows[j]) })
 		for _, k := range idx {
@@ -2219,16 +2219,16 @@ func expandInsertUsersBatchReturningParams(dst *[]any, dialect rt.Dialect, p par
 			*dst = append(*dst, p.Rows[k].Name)
 			*dst = append(*dst, p.Rows[k].Points)
 		}
-		rt.ReleaseIndices(idxBuf)
+		genrt.ReleaseIndices(idxBuf)
 	}
 	return nil
 }
 
-func expandInsertUsersBatchReturningArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandInsertUsersBatchReturningArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandInsertUsersBatchReturningParams(dst, dialect, params.(paramsInsertUsersBatchReturning))
 }
 
-func computeInsertUsersBatchReturningKey(p paramsInsertUsersBatchReturning) (rt.VariantKey, uint64, uint64, int) {
+func computeInsertUsersBatchReturningKey(p paramsInsertUsersBatchReturning) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & InsertUsersBatchReturningColsAll)
@@ -2236,14 +2236,14 @@ func computeInsertUsersBatchReturningKey(p paramsInsertUsersBatchReturning) (rt.
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 3
-	vk := rt.MakeVariantKey(descInsertUsersBatchReturning.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descInsertUsersBatchReturning.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -2283,9 +2283,9 @@ func (q *Queries) InsertUsersBatchReturning(ctx context.Context, rows []BatchUse
 	totalRows := len(rows)
 	p := paramsInsertUsersBatchReturning{
 		Rows:       rows,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("gen_test.InsertUsersBatchReturning", uint64(p.SelectCols), uint64(InsertUsersBatchReturningColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.InsertUsersBatchReturning", uint64(p.SelectCols), uint64(InsertUsersBatchReturningColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeInsertUsersBatchReturningKey(p)
@@ -2302,13 +2302,13 @@ func (q *Queries) InsertUsersBatchReturning(ctx context.Context, rows []BatchUse
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.InsertUsersBatchReturningSeq(ctx, rows, selectCols...))
+	out, err := sqlgen.AppendTo(nil, targetQ.InsertUsersBatchReturningSeq(ctx, rows, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -2324,26 +2324,26 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 		}
 		p := paramsInsertUsersBatchReturning{
 			Rows:       rows,
-			SelectCols: rt.OrCols(selectCols),
+			SelectCols: genrt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("gen_test.InsertUsersBatchReturning", uint64(p.SelectCols), uint64(InsertUsersBatchReturningColsAll)); err != nil {
+		if err := genrt.CheckCols("gen_test.InsertUsersBatchReturning", uint64(p.SelectCols), uint64(InsertUsersBatchReturningColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
 		var sortedIdx *[]int
 		if !isBatchUserInputSorted(rows) {
-			sortedIdx = rt.AcquireIndices(totalRows)
-			defer rt.ReleaseIndices(sortedIdx)
+			sortedIdx = genrt.AcquireIndices(totalRows)
+			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareBatchUserInput(rows[i], rows[j]) })
 		}
 		_, colMask, flagMask, _ := computeInsertUsersBatchReturningKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 3)
 		firstChunk := q.cache.PlanBatchChunk(descInsertUsersBatchReturning.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -2353,7 +2353,7 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 			chunkP := p
 			chunkP.Rows = chunkRows
 			vk, _, _, approxArgs := computeInsertUsersBatchReturningKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			if sortedIdx == nil {
 				_ = expandInsertUsersBatchReturningParams(argBuf, sqlDialect, chunkP)
 			} else {
@@ -2366,14 +2366,14 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 			}
 			var tupleLensBuf [1]int
 			tupleLensBuf[0] = len(chunkP.Rows)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertUsersBatchReturning.StmtID, shapeTag, chunkSize, nil, sqlDialect, descInsertUsersBatchReturning, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -2381,7 +2381,7 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 			var item InsertUsersBatchReturningRow
 			for sqlRows.Next() {
 				if err := scanInsertUsersBatchReturningRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -2390,7 +2390,7 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -2400,33 +2400,33 @@ func (q *Queries) InsertUsersBatchReturningSeq(ctx context.Context, rows []Batch
 	}
 }
 
-func (pl *Pipeline) InsertUsersBatchReturning(rows []BatchUserInput, selectCols ...InsertUsersBatchReturningCols) *runtime.SliceFuture[InsertUsersBatchReturningRow] {
+func (pl *Pipeline) InsertUsersBatchReturning(rows []BatchUserInput, selectCols ...InsertUsersBatchReturningCols) *sqlgen.SliceFuture[InsertUsersBatchReturningRow] {
 	if len(rows) == 0 {
-		return (*runtime.SliceFuture[InsertUsersBatchReturningRow])(rt.QueueSliceNoop[InsertUsersBatchReturningRow](pl.p, descInsertUsersBatchReturning))
+		return (*sqlgen.SliceFuture[InsertUsersBatchReturningRow])(genrt.QueueSliceNoop[InsertUsersBatchReturningRow](pl.p, descInsertUsersBatchReturning))
 	}
 	p := paramsInsertUsersBatchReturning{
 		Rows:       rows,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertUsersBatchReturningKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertUsersBatchReturningParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 3) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertUsersBatchReturning", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 3), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 3) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "InsertUsersBatchReturning", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 3), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descInsertUsersBatchReturning.StmtID, descInsertUsersBatchReturning, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *InsertUsersBatchReturningRow) error {
+	fut := genrt.QueueSlice(pl.p, descInsertUsersBatchReturning.StmtID, descInsertUsersBatchReturning, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *InsertUsersBatchReturningRow) error {
 			return scanInsertUsersBatchReturningRow(rs, dst, colMask)
 		},
 	)
-	return (*runtime.SliceFuture[InsertUsersBatchReturningRow])(fut)
+	return (*sqlgen.SliceFuture[InsertUsersBatchReturningRow])(fut)
 }
 
 // InsertUsersBatchReturningStreamSeq runs InsertUsersBatchReturning over the Rows rows pulled from seq, in chunks, and yields their rows in order.
@@ -2436,7 +2436,7 @@ func (q *Queries) InsertUsersBatchReturningStreamSeq(ctx context.Context, seq it
 	return func(yield func(InsertUsersBatchReturningRow, error) bool) {
 		var zero InsertUsersBatchReturningRow
 		if seq == nil {
-			yield(zero, runtime.ErrNilArgument)
+			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
 		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 3))
@@ -2447,7 +2447,7 @@ func (q *Queries) InsertUsersBatchReturningStreamSeq(ctx context.Context, seq it
 			*bufPtr = chunk[:0]
 			batchUserInputChunkPool.Put(bufPtr)
 		}()
-		defer rt.BeginParts(q.txCache, true).End()
+		defer genrt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -2484,31 +2484,31 @@ func (q *Queries) InsertUsersBatchReturningStreamSeq(ctx context.Context, seq it
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) InsertUsersBatchReturningStream(ctx context.Context, seq iter.Seq2[BatchUserInput, error], selectCols ...InsertUsersBatchReturningCols) ([]InsertUsersBatchReturningRow, error) {
-	return runtime.AppendTo(nil, q.InsertUsersBatchReturningStreamSeq(ctx, seq, selectCols...))
+	return sqlgen.AppendTo(nil, q.InsertUsersBatchReturningStreamSeq(ctx, seq, selectCols...))
 }
 
 type paramsUpdateUsersBatchFromValues struct {
 	Rows []BatchBonusInput
 }
 
-var descUpdateUsersBatchFromValues = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descUpdateUsersBatchFromValues = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "UpdateUsersBatchFromValues",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbUpdate,
+	StmtVerb: genrt.VerbUpdate,
 	Segments: []string{"WITH updates(id, bonus) AS (\n  VALUES ", "\n)\nUPDATE batch_users\nSET points = batch_users.points + (SELECT u.bonus FROM updates u WHERE u.id = batch_users.id)\nWHERE ", "batch_users.id IN (SELECT u.id FROM updates u)", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotBranchGuardOpen},
-		{Kind: rt.SlotBranchGuardClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotBranchGuardClose},
 	},
 	NumTuples: 1,
 })
 
-func expandUpdateUsersBatchFromValuesParams(dst *[]any, dialect rt.Dialect, p paramsUpdateUsersBatchFromValues) error {
+func expandUpdateUsersBatchFromValuesParams(dst *[]any, dialect genrt.Dialect, p paramsUpdateUsersBatchFromValues) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.UpdateUsersBatchFromValues", "Rows")
+		return genrt.EmptySliceError("gen_test.UpdateUsersBatchFromValues", "Rows")
 	}
 	if isBatchBonusInputSorted(p.Rows) {
 		for i := range p.Rows {
@@ -2516,52 +2516,52 @@ func expandUpdateUsersBatchFromValuesParams(dst *[]any, dialect rt.Dialect, p pa
 			*dst = append(*dst, p.Rows[i].Bonus)
 		}
 	} else {
-		idxBuf := rt.AcquireIndices(len(p.Rows))
+		idxBuf := genrt.AcquireIndices(len(p.Rows))
 		idx := *idxBuf
 		slices.SortFunc(idx, func(i, j int) int { return compareBatchBonusInput(p.Rows[i], p.Rows[j]) })
 		for _, k := range idx {
 			*dst = append(*dst, p.Rows[k].ID)
 			*dst = append(*dst, p.Rows[k].Bonus)
 		}
-		rt.ReleaseIndices(idxBuf)
+		genrt.ReleaseIndices(idxBuf)
 	}
 	return nil
 }
 
-func computeUpdateUsersBatchFromValuesKey(p paramsUpdateUsersBatchFromValues) (rt.VariantKey, uint64, uint64, int) {
+func computeUpdateUsersBatchFromValuesKey(p paramsUpdateUsersBatchFromValues) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := rt.MakeVariantKey(descUpdateUsersBatchFromValues.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descUpdateUsersBatchFromValues.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBonusInput) (sql.Result, error) {
 	totalRows := len(rows)
 	if totalRows == 0 {
-		return nil, rt.EmptySliceError("gen_test.UpdateUsersBatchFromValues", "Rows")
+		return nil, genrt.EmptySliceError("gen_test.UpdateUsersBatchFromValues", "Rows")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "UpdateUsersBatchFromValues", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
+		return nil, &sqlgen.CollectionTooLargeError{Statement: "UpdateUsersBatchFromValues", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
 	}
 	p := paramsUpdateUsersBatchFromValues{
 		Rows: rows,
 	}
 	var sortedIdx *[]int
 	if !isBatchBonusInputSorted(rows) {
-		sortedIdx = rt.AcquireIndices(totalRows)
-		defer rt.ReleaseIndices(sortedIdx)
+		sortedIdx = genrt.AcquireIndices(totalRows)
+		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareBatchBonusInput(rows[i], rows[j]) })
 	}
 	_, colMask, flagMask, _ := computeUpdateUsersBatchFromValuesKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descUpdateUsersBatchFromValues.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -2572,11 +2572,11 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 		if err != nil {
 			return nil, err
 		}
-		txCache = rt.NewTxStmtCache(autoTx)
+		txCache = genrt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes genrt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -2586,7 +2586,7 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 		chunkP := p
 		chunkP.Rows = chunkRows
 		vk, _, _, approxArgs := computeUpdateUsersBatchFromValuesKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
 			_ = expandUpdateUsersBatchFromValuesParams(argBuf, sqlDialect, chunkP)
 		} else {
@@ -2598,73 +2598,73 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 		}
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Rows)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descUpdateUsersBatchFromValues.StmtID, shapeTag, chunkSize, nil, sqlDialect, descUpdateUsersBatchFromValues, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
 	return batchRes, nil
 }
 
-func (pl *Pipeline) UpdateUsersBatchFromValues(rows []BatchBonusInput) *runtime.ExecFuture {
+func (pl *Pipeline) UpdateUsersBatchFromValues(rows []BatchBonusInput) *sqlgen.ExecFuture {
 	p := paramsUpdateUsersBatchFromValues{
 		Rows: rows,
 	}
 	vk, colMask, flagMask, approxArgs := computeUpdateUsersBatchFromValuesKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpdateUsersBatchFromValuesParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UpdateUsersBatchFromValues", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UpdateUsersBatchFromValues", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := pl.p.QueueExec(descUpdateUsersBatchFromValues.StmtID, descUpdateUsersBatchFromValues, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 type paramsInsertQuadBatch struct {
 	Rows []QuadInput
 }
 
-var descInsertQuadBatch = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descInsertQuadBatch = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "InsertQuadBatch",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbInsert,
+	StmtVerb: genrt.VerbInsert,
 	Segments: []string{"INSERT INTO quad_items (id, group_key, priority, created_ts)\n", "", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ""}, NumFields: 4}},
-		{Kind: rt.SlotInsertTupleValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", ", ""}, NumFields: 4}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
 })
 
-func expandInsertQuadBatchParams(dst *[]any, dialect rt.Dialect, p paramsInsertQuadBatch) error {
+func expandInsertQuadBatchParams(dst *[]any, dialect genrt.Dialect, p paramsInsertQuadBatch) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.InsertQuadBatch", "Rows")
+		return genrt.EmptySliceError("gen_test.InsertQuadBatch", "Rows")
 	}
 	if isQuadInputSorted(p.Rows) {
 		for i := range p.Rows {
@@ -2674,7 +2674,7 @@ func expandInsertQuadBatchParams(dst *[]any, dialect rt.Dialect, p paramsInsertQ
 			*dst = append(*dst, p.Rows[i].CreatedTs)
 		}
 	} else {
-		idxBuf := rt.AcquireIndices(len(p.Rows))
+		idxBuf := genrt.AcquireIndices(len(p.Rows))
 		idx := *idxBuf
 		slices.SortFunc(idx, func(i, j int) int { return compareQuadInput(p.Rows[i], p.Rows[j]) })
 		for _, k := range idx {
@@ -2683,29 +2683,29 @@ func expandInsertQuadBatchParams(dst *[]any, dialect rt.Dialect, p paramsInsertQ
 			*dst = append(*dst, p.Rows[k].Priority)
 			*dst = append(*dst, p.Rows[k].CreatedTs)
 		}
-		rt.ReleaseIndices(idxBuf)
+		genrt.ReleaseIndices(idxBuf)
 	}
 	return nil
 }
 
-func computeInsertQuadBatchKey(p paramsInsertQuadBatch) (rt.VariantKey, uint64, uint64, int) {
+func computeInsertQuadBatchKey(p paramsInsertQuadBatch) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 4
-	vk := rt.MakeVariantKey(descInsertQuadBatch.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descInsertQuadBatch.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Result, error) {
 	if len(rows) == 0 {
-		return rt.BatchExecResult{}, nil
+		return genrt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsInsertQuadBatch{
@@ -2713,12 +2713,12 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 	}
 	var sortedIdx *[]int
 	if !isQuadInputSorted(rows) {
-		sortedIdx = rt.AcquireIndices(totalRows)
-		defer rt.ReleaseIndices(sortedIdx)
+		sortedIdx = genrt.AcquireIndices(totalRows)
+		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareQuadInput(rows[i], rows[j]) })
 	}
 	_, colMask, flagMask, _ := computeInsertQuadBatchKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 4)
 	firstChunk := q.cache.PlanBatchChunk(descInsertQuadBatch.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -2729,11 +2729,11 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 		if err != nil {
 			return nil, err
 		}
-		txCache = rt.NewTxStmtCache(autoTx)
+		txCache = genrt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes genrt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -2743,7 +2743,7 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 		chunkP := p
 		chunkP.Rows = chunkRows
 		vk, _, _, approxArgs := computeInsertQuadBatchKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
 			_ = expandInsertQuadBatchParams(argBuf, sqlDialect, chunkP)
 		} else {
@@ -2757,52 +2757,52 @@ func (q *Queries) InsertQuadBatch(ctx context.Context, rows []QuadInput) (sql.Re
 		}
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Rows)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descInsertQuadBatch.StmtID, shapeTag, chunkSize, nil, sqlDialect, descInsertQuadBatch, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
 	return batchRes, nil
 }
 
-func (pl *Pipeline) InsertQuadBatch(rows []QuadInput) *runtime.ExecFuture {
+func (pl *Pipeline) InsertQuadBatch(rows []QuadInput) *sqlgen.ExecFuture {
 	if len(rows) == 0 {
-		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
+		return (*sqlgen.ExecFuture)(pl.p.QueueExecNoop())
 	}
 	p := paramsInsertQuadBatch{
 		Rows: rows,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertQuadBatchKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertQuadBatchParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "InsertQuadBatch", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "InsertQuadBatch", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := pl.p.QueueExec(descInsertQuadBatch.StmtID, descInsertQuadBatch, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // InsertQuadBatchStream runs InsertQuadBatch over the Rows rows pulled from seq, in chunks, and sums the results.
@@ -2810,7 +2810,7 @@ func (pl *Pipeline) InsertQuadBatch(rows []QuadInput) *runtime.ExecFuture {
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) InsertQuadBatchStream(ctx context.Context, seq iter.Seq2[QuadInput, error]) (sql.Result, error) {
 	if seq == nil {
-		return nil, runtime.ErrNilArgument
+		return nil, sqlgen.ErrNilArgument
 	}
 	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 4))
 	bufPtr := quadInputChunkPool.Get().(*[]QuadInput)
@@ -2820,8 +2820,8 @@ func (q *Queries) InsertQuadBatchStream(ctx context.Context, seq iter.Seq2[QuadI
 		*bufPtr = chunk[:0]
 		quadInputChunkPool.Put(bufPtr)
 	}()
-	var batchRes rt.BatchExecResult
-	defer rt.BeginParts(q.txCache, true).End()
+	var batchRes genrt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -2830,7 +2830,7 @@ func (q *Queries) InsertQuadBatchStream(ctx context.Context, seq iter.Seq2[QuadI
 		if err != nil {
 			return err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}
@@ -2856,30 +2856,30 @@ type paramsUserIDsNearScore struct {
 	IDs   []int64
 }
 
-var descUserIDsNearScore = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descUserIDsNearScore = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "UserIDsNearScore",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM users\nWHERE (score = ", " OR score + 1 = ", " OR score + 2 = ", ") AND id IN (", ")", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSlice},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	NumSlices: 1,
 })
 
-func expandUserIDsNearScoreParams(dst *[]any, dialect rt.Dialect, p paramsUserIDsNearScore) error {
+func expandUserIDsNearScoreParams(dst *[]any, dialect genrt.Dialect, p paramsUserIDsNearScore) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Score)
 	*dst = append(*dst, p.Score)
 	*dst = append(*dst, p.Score)
 	if len(p.IDs) == 0 {
-		return rt.EmptySliceError("gen_test.UserIDsNearScore", "IDs")
+		return genrt.EmptySliceError("gen_test.UserIDsNearScore", "IDs")
 	}
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
@@ -2887,27 +2887,27 @@ func expandUserIDsNearScoreParams(dst *[]any, dialect rt.Dialect, p paramsUserID
 	return nil
 }
 
-func expandUserIDsNearScoreArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandUserIDsNearScoreArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandUserIDsNearScoreParams(dst, dialect, params.(paramsUserIDsNearScore))
 }
 
-func computeUserIDsNearScoreKey(p paramsUserIDsNearScore) (rt.VariantKey, uint64, uint64, int) {
+func computeUserIDsNearScoreKey(p paramsUserIDsNearScore) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := rt.MakeVariantKey(descUserIDsNearScore.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descUserIDsNearScore.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// UserIDsNearScoreQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func UserIDsNearScoreQuery(score int64, ids []int64) runtime.Query {
+// UserIDsNearScoreQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UserIDsNearScoreQuery(score int64, ids []int64) sqlgen.Query {
 	p := paramsUserIDsNearScore{
 		Score: score,
 		IDs:   ids,
@@ -2915,12 +2915,12 @@ func UserIDsNearScoreQuery(score int64, ids []int64) runtime.Query {
 	_, colMask, flagMask, _ := computeUserIDsNearScoreKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return rt.NewQuery(descUserIDsNearScore, in, p, expandUserIDsNearScoreArgs)
+	return genrt.NewQuery(descUserIDsNearScore, in, p, expandUserIDsNearScoreArgs)
 }
 
 func scanUserIDsNearScoreRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -2955,13 +2955,13 @@ func (q *Queries) UserIDsNearScore(ctx context.Context, score int64, ids []int64
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.UserIDsNearScoreSeq(ctx, score, ids))
+	out, err := sqlgen.AppendTo(nil, targetQ.UserIDsNearScoreSeq(ctx, score, ids))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -2973,7 +2973,7 @@ func (q *Queries) UserIDsNearScoreSeq(ctx context.Context, score int64, ids []in
 		var zero int64
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.UserIDsNearScore", "IDs"))
+			yield(zero, genrt.EmptySliceError("gen_test.UserIDsNearScore", "IDs"))
 			return
 		}
 		p := paramsUserIDsNearScore{
@@ -2981,13 +2981,13 @@ func (q *Queries) UserIDsNearScoreSeq(ctx context.Context, score int64, ids []in
 			IDs:   ids,
 		}
 		_, colMask, flagMask, _ := computeUserIDsNearScoreKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
 		firstChunk := q.cache.PlanBatchChunk(descUserIDsNearScore.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -2997,18 +2997,18 @@ func (q *Queries) UserIDsNearScoreSeq(ctx context.Context, score int64, ids []in
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeUserIDsNearScoreKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			_ = expandUserIDsNearScoreParams(argBuf, sqlDialect, chunkP)
 			var sliceLensBuf [1]int
 			sliceLensBuf[0] = len(chunkP.IDs)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserIDsNearScore.StmtID, shapeTag, chunkSize, nil, sqlDialect, descUserIDsNearScore, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3016,7 +3016,7 @@ func (q *Queries) UserIDsNearScoreSeq(ctx context.Context, score int64, ids []in
 			var item int64
 			for sqlRows.Next() {
 				if err := scanUserIDsNearScoreRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -3025,7 +3025,7 @@ func (q *Queries) UserIDsNearScoreSeq(ctx context.Context, score int64, ids []in
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3035,38 +3035,38 @@ func (q *Queries) UserIDsNearScoreSeq(ctx context.Context, score int64, ids []in
 	}
 }
 
-func (pl *Pipeline) UserIDsNearScore(score int64, ids []int64) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) UserIDsNearScore(score int64, ids []int64) *sqlgen.SliceFuture[int64] {
 	p := paramsUserIDsNearScore{
 		Score: score,
 		IDs:   ids,
 	}
 	vk, colMask, flagMask, approxArgs := computeUserIDsNearScoreKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUserIDsNearScoreParams(argBuf, sqlDialect, p)
-	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UserIDsNearScore", Package: "gen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
+	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UserIDsNearScore", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descUserIDsNearScore.StmtID, descUserIDsNearScore, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanUserIDsNearScoreRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descUserIDsNearScore.StmtID, descUserIDsNearScore, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanUserIDsNearScoreRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[int64])(fut)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 // UserIDsNearScoreStreamSeq runs UserIDsNearScore over the IDs rows pulled from seq, in chunks, and yields their rows in order.
 // seq provides the rows of the collection parameter.
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) UserIDsNearScoreStreamSeq(ctx context.Context, score int64, seq iter.Seq2[int64, error]) iter.Seq2[int64, error] {
 	return func(yield func(int64, error) bool) {
 		var zero int64
 		if seq == nil {
-			yield(zero, runtime.ErrNilArgument)
+			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
 		totalRows := 0
@@ -3078,7 +3078,7 @@ func (q *Queries) UserIDsNearScoreStreamSeq(ctx context.Context, score int64, se
 			*bufPtr = chunk[:0]
 			chunkPool_int64.Put(bufPtr)
 		}()
-		defer rt.BeginParts(q.txCache, true).End()
+		defer genrt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -3109,7 +3109,7 @@ func (q *Queries) UserIDsNearScoreStreamSeq(ctx context.Context, score int64, se
 			}
 		}
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.UserIDsNearScore", "IDs"))
+			yield(zero, genrt.EmptySliceError("gen_test.UserIDsNearScore", "IDs"))
 			return
 		}
 		_ = flushChunk()
@@ -3118,64 +3118,64 @@ func (q *Queries) UserIDsNearScoreStreamSeq(ctx context.Context, score int64, se
 
 // UserIDsNearScoreStream runs UserIDsNearScore over the IDs rows pulled from seq, in chunks, and returns their rows in order.
 // seq provides the rows of the collection parameter.
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) UserIDsNearScoreStream(ctx context.Context, score int64, seq iter.Seq2[int64, error]) ([]int64, error) {
-	return runtime.AppendTo(nil, q.UserIDsNearScoreStreamSeq(ctx, score, seq))
+	return sqlgen.AppendTo(nil, q.UserIDsNearScoreStreamSeq(ctx, score, seq))
 }
 
 type paramsUserEmailBytes struct {
 	ID int64
 }
 
-var descUserEmailBytes = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descUserEmailBytes = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "UserEmailBytes",
 	Package:   "gen_test",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT CAST(email AS BLOB) AS raw FROM users WHERE id = ?",
 	Segments:  []string{"SELECT CAST(email AS BLOB) AS raw ", "FROM users WHERE id = ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"raw"},
 	ResultExpr: "CAST(email AS BLOB)",
 })
 
-func expandUserEmailBytesParams(dst *[]any, dialect rt.Dialect, p paramsUserEmailBytes) error {
+func expandUserEmailBytesParams(dst *[]any, dialect genrt.Dialect, p paramsUserEmailBytes) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.ID)
 	return nil
 }
 
-func expandUserEmailBytesArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandUserEmailBytesArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandUserEmailBytesParams(dst, dialect, params.(paramsUserEmailBytes))
 }
 
-func computeUserEmailBytesKey(p paramsUserEmailBytes) (rt.VariantKey, uint64, uint64, int) {
+func computeUserEmailBytesKey(p paramsUserEmailBytes) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descUserEmailBytes.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descUserEmailBytes.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// UserEmailBytesQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func UserEmailBytesQuery(id int64) runtime.Query {
+// UserEmailBytesQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UserEmailBytesQuery(id int64) sqlgen.Query {
 	p := paramsUserEmailBytes{
 		ID: id,
 	}
 	_, colMask, flagMask, _ := computeUserEmailBytesKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descUserEmailBytes, in, p, expandUserEmailBytesArgs)
+	return genrt.NewQuery(descUserEmailBytes, in, p, expandUserEmailBytesArgs)
 }
 
 func scanUserEmailBytesRow(scanner interface{ Scan(...any) error }, dst *[]byte, colMask uint64) error {
@@ -3197,15 +3197,15 @@ func (q *Queries) UserEmailBytes(ctx context.Context, id int64) ([]byte, error) 
 	}
 	vk, colMask, flagMask, approxArgs := computeUserEmailBytesKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandUserEmailBytesParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descUserEmailBytes.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descUserEmailBytes, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descUserEmailBytes.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descUserEmailBytes, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3218,76 +3218,76 @@ func (q *Queries) UserEmailBytes(ctx context.Context, id int64) ([]byte, error) 
 	return item, nil
 }
 
-func (pl *Pipeline) UserEmailBytes(id int64) *runtime.RowFuture[[]byte] {
+func (pl *Pipeline) UserEmailBytes(id int64) *sqlgen.RowFuture[[]byte] {
 	p := paramsUserEmailBytes{
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeUserEmailBytesKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUserEmailBytesParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[2]
 	}
-	fut := rt.QueueRow(pl.p, descUserEmailBytes.StmtID, descUserEmailBytes, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *[]byte) error { return scanUserEmailBytesRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descUserEmailBytes.StmtID, descUserEmailBytes, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *[]byte) error { return scanUserEmailBytesRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[[]byte])(fut)
+	return (*sqlgen.RowFuture[[]byte])(fut)
 }
 
 type paramsUserBioIfSet struct {
 }
 
-var descUserBioIfSet = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descUserBioIfSet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "UserBioIfSet",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
 	StaticSQL:   "SELECT NULLIF(bio, '') AS bio FROM users ORDER BY id",
 	Segments:    []string{"SELECT NULLIF(bio, '') AS bio ", "FROM users ", "ORDER BY id"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandUserBioIfSetParams(dst *[]any, dialect rt.Dialect, p paramsUserBioIfSet) error {
+func expandUserBioIfSetParams(dst *[]any, dialect genrt.Dialect, p paramsUserBioIfSet) error {
 	_ = dialect
 	_ = p
 	return nil
 }
 
-func expandUserBioIfSetArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandUserBioIfSetArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandUserBioIfSetParams(dst, dialect, paramsUserBioIfSet{})
 }
 
-func computeUserBioIfSetKey(p paramsUserBioIfSet) (rt.VariantKey, uint64, uint64, int) {
+func computeUserBioIfSetKey(p paramsUserBioIfSet) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 4
-	vk := rt.MakeVariantKey(descUserBioIfSet.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descUserBioIfSet.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// UserBioIfSetQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func UserBioIfSetQuery() runtime.Query {
+// UserBioIfSetQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UserBioIfSetQuery() sqlgen.Query {
 	p := paramsUserBioIfSet{}
 	_, colMask, flagMask, _ := computeUserBioIfSetKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descUserBioIfSet, in, p, expandUserBioIfSetArgs)
+	return genrt.NewQuery(descUserBioIfSet, in, p, expandUserBioIfSetArgs)
 }
 
 func scanUserBioIfSetRow(scanner interface{ Scan(...any) error }, dst **string, colMask uint64) error {
@@ -3303,7 +3303,7 @@ func scanUserBioIfSetRow(scanner interface{ Scan(...any) error }, dst **string, 
 }
 
 func (q *Queries) UserBioIfSet(ctx context.Context) ([]*string, error) {
-	return runtime.AppendTo(nil, q.UserBioIfSetSeq(ctx))
+	return sqlgen.AppendTo(nil, q.UserBioIfSetSeq(ctx))
 }
 
 func (q *Queries) UserBioIfSetSeq(ctx context.Context) iter.Seq2[*string, error] {
@@ -3312,24 +3312,24 @@ func (q *Queries) UserBioIfSetSeq(ctx context.Context) iter.Seq2[*string, error]
 		p := paramsUserBioIfSet{}
 		vk, colMask, flagMask, approxArgs := computeUserBioIfSetKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		_ = expandUserBioIfSetParams(argBuf, sqlDialect, p)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserBioIfSet.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descUserBioIfSet, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserBioIfSet.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descUserBioIfSet, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item *string
 		for sqlRows.Next() {
 			if err := scanUserBioIfSetRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -3338,85 +3338,85 @@ func (q *Queries) UserBioIfSetSeq(ctx context.Context) iter.Seq2[*string, error]
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) UserBioIfSet() *runtime.SliceFuture[*string] {
+func (pl *Pipeline) UserBioIfSet() *sqlgen.SliceFuture[*string] {
 	p := paramsUserBioIfSet{}
 	vk, colMask, flagMask, approxArgs := computeUserBioIfSetKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUserBioIfSetParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[3]
 	}
-	fut := rt.QueueSlice(pl.p, descUserBioIfSet.StmtID, descUserBioIfSet, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst **string) error { return scanUserBioIfSetRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descUserBioIfSet.StmtID, descUserBioIfSet, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst **string) error { return scanUserBioIfSetRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[*string])(fut)
+	return (*sqlgen.SliceFuture[*string])(fut)
 }
 
 type paramsUserEmailOnly struct {
 	ID int64
 }
 
-var descUserEmailOnly = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descUserEmailOnly = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "UserEmailOnly",
 	Package:   "gen_test",
-	StmtVerb:  rt.VerbSelect,
+	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "SELECT email FROM users WHERE id = ?",
 	Segments:  []string{"SELECT email ", "FROM users WHERE id = ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"email"},
 	ResultExpr: "email",
 })
 
-func expandUserEmailOnlyParams(dst *[]any, dialect rt.Dialect, p paramsUserEmailOnly) error {
+func expandUserEmailOnlyParams(dst *[]any, dialect genrt.Dialect, p paramsUserEmailOnly) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.ID)
 	return nil
 }
 
-func expandUserEmailOnlyArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandUserEmailOnlyArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandUserEmailOnlyParams(dst, dialect, params.(paramsUserEmailOnly))
 }
 
-func computeUserEmailOnlyKey(p paramsUserEmailOnly) (rt.VariantKey, uint64, uint64, int) {
+func computeUserEmailOnlyKey(p paramsUserEmailOnly) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descUserEmailOnly.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descUserEmailOnly.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// UserEmailOnlyQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func UserEmailOnlyQuery(id int64) runtime.Query {
+// UserEmailOnlyQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UserEmailOnlyQuery(id int64) sqlgen.Query {
 	p := paramsUserEmailOnly{
 		ID: id,
 	}
 	_, colMask, flagMask, _ := computeUserEmailOnlyKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descUserEmailOnly, in, p, expandUserEmailOnlyArgs)
+	return genrt.NewQuery(descUserEmailOnly, in, p, expandUserEmailOnlyArgs)
 }
 
 func scanUserEmailOnlyRow(scanner interface{ Scan(...any) error }, dst *EmailOnly, colMask uint64) error {
@@ -3439,15 +3439,15 @@ func (q *Queries) UserEmailOnly(ctx context.Context, id int64) (EmailOnly, error
 	}
 	vk, colMask, flagMask, approxArgs := computeUserEmailOnlyKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandUserEmailOnlyParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descUserEmailOnly.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descUserEmailOnly, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descUserEmailOnly.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descUserEmailOnly, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -3460,30 +3460,30 @@ func (q *Queries) UserEmailOnly(ctx context.Context, id int64) (EmailOnly, error
 	return item, nil
 }
 
-func (pl *Pipeline) UserEmailOnly(id int64) *runtime.RowFuture[EmailOnly] {
+func (pl *Pipeline) UserEmailOnly(id int64) *sqlgen.RowFuture[EmailOnly] {
 	p := paramsUserEmailOnly{
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeUserEmailOnlyKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUserEmailOnlyParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[4]
 	}
-	fut := rt.QueueRow(pl.p, descUserEmailOnly.StmtID, descUserEmailOnly, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *EmailOnly) error { return scanUserEmailOnlyRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descUserEmailOnly.StmtID, descUserEmailOnly, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *EmailOnly) error { return scanUserEmailOnlyRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[EmailOnly])(fut)
+	return (*sqlgen.RowFuture[EmailOnly])(fut)
 }
 
 // UserRoleCountsInCols selects output columns of UserRoleCountsIn: OR the UserRoleCountsInCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type UserRoleCountsInCols uint64
 
 const (
@@ -3497,29 +3497,29 @@ type paramsUserRoleCountsIn struct {
 	SelectCols UserRoleCountsInCols
 }
 
-var descUserRoleCountsIn = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descUserRoleCountsIn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "UserRoleCountsIn",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT ", " ", "FROM users WHERE id IN (", ") GROUP BY role", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSlice},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"role", "COUNT(*) AS n"},
 	NumSlices:      1,
 })
 
-func expandUserRoleCountsInParams(dst *[]any, dialect rt.Dialect, p paramsUserRoleCountsIn) error {
+func expandUserRoleCountsInParams(dst *[]any, dialect genrt.Dialect, p paramsUserRoleCountsIn) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.UserRoleCountsIn", uint64(p.SelectCols), uint64(UserRoleCountsInColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.UserRoleCountsIn", uint64(p.SelectCols), uint64(UserRoleCountsInColsAll)); err != nil {
 		return err
 	}
 	if len(p.IDs) == 0 {
-		return rt.EmptySliceError("gen_test.UserRoleCountsIn", "IDs")
+		return genrt.EmptySliceError("gen_test.UserRoleCountsIn", "IDs")
 	}
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
@@ -3527,11 +3527,11 @@ func expandUserRoleCountsInParams(dst *[]any, dialect rt.Dialect, p paramsUserRo
 	return nil
 }
 
-func expandUserRoleCountsInArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandUserRoleCountsInArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandUserRoleCountsInParams(dst, dialect, params.(paramsUserRoleCountsIn))
 }
 
-func computeUserRoleCountsInKey(p paramsUserRoleCountsIn) (rt.VariantKey, uint64, uint64, int) {
+func computeUserRoleCountsInKey(p paramsUserRoleCountsIn) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & UserRoleCountsInColsAll)
@@ -3539,32 +3539,32 @@ func computeUserRoleCountsInKey(p paramsUserRoleCountsIn) (rt.VariantKey, uint64
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := rt.MakeVariantKey(descUserRoleCountsIn.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descUserRoleCountsIn.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// UserRoleCountsInQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func UserRoleCountsInQuery(ids []int64, selectCols ...UserRoleCountsInCols) runtime.Query {
+// UserRoleCountsInQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UserRoleCountsInQuery(ids []int64, selectCols ...UserRoleCountsInCols) sqlgen.Query {
 	p := paramsUserRoleCountsIn{
 		IDs:        ids,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeUserRoleCountsInKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return rt.NewQuery(descUserRoleCountsIn, in, p, expandUserRoleCountsInArgs)
+	return genrt.NewQuery(descUserRoleCountsIn, in, p, expandUserRoleCountsInArgs)
 }
 
 func scanUserRoleCountsInRow(scanner interface{ Scan(...any) error }, dst *UserRoleCountsInRow, colMask uint64) error {
@@ -3595,13 +3595,13 @@ func scanUserRoleCountsInRow(scanner interface{ Scan(...any) error }, dst *UserR
 func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols ...UserRoleCountsInCols) ([]UserRoleCountsInRow, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsUserRoleCountsIn{
 		IDs:        ids,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
-	if err := rt.CheckCols("gen_test.UserRoleCountsIn", uint64(p.SelectCols), uint64(UserRoleCountsInColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.UserRoleCountsIn", uint64(p.SelectCols), uint64(UserRoleCountsInColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeUserRoleCountsInKey(p)
@@ -3618,13 +3618,13 @@ func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols 
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.UserRoleCountsInSeq(ctx, ids, selectCols...))
+	out, err := sqlgen.AppendTo(nil, targetQ.UserRoleCountsInSeq(ctx, ids, selectCols...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -3636,29 +3636,29 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 		var zero UserRoleCountsInRow
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.UserRoleCountsIn", "IDs"))
+			yield(zero, genrt.EmptySliceError("gen_test.UserRoleCountsIn", "IDs"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
 			return
 		}
 		p := paramsUserRoleCountsIn{
 			IDs:        ids,
-			SelectCols: rt.OrCols(selectCols),
+			SelectCols: genrt.OrCols(selectCols),
 		}
-		if err := rt.CheckCols("gen_test.UserRoleCountsIn", uint64(p.SelectCols), uint64(UserRoleCountsInColsAll)); err != nil {
+		if err := genrt.CheckCols("gen_test.UserRoleCountsIn", uint64(p.SelectCols), uint64(UserRoleCountsInColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
 		_, colMask, flagMask, _ := computeUserRoleCountsInKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		firstChunk := q.cache.PlanBatchChunk(descUserRoleCountsIn.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3668,18 +3668,18 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeUserRoleCountsInKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			_ = expandUserRoleCountsInParams(argBuf, sqlDialect, chunkP)
 			var sliceLensBuf [1]int
 			sliceLensBuf[0] = len(chunkP.IDs)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserRoleCountsIn.StmtID, shapeTag, chunkSize, nil, sqlDialect, descUserRoleCountsIn, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3687,7 +3687,7 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 			var item UserRoleCountsInRow
 			for sqlRows.Next() {
 				if err := scanUserRoleCountsInRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -3696,7 +3696,7 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3706,57 +3706,57 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 	}
 }
 
-func (pl *Pipeline) UserRoleCountsIn(ids []int64, selectCols ...UserRoleCountsInCols) *runtime.SliceFuture[UserRoleCountsInRow] {
+func (pl *Pipeline) UserRoleCountsIn(ids []int64, selectCols ...UserRoleCountsInCols) *sqlgen.SliceFuture[UserRoleCountsInRow] {
 	p := paramsUserRoleCountsIn{
 		IDs:        ids,
-		SelectCols: rt.OrCols(selectCols),
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeUserRoleCountsInKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUserRoleCountsInParams(argBuf, sqlDialect, p)
-	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "gen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descUserRoleCountsIn.StmtID, descUserRoleCountsIn, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *UserRoleCountsInRow) error {
+	fut := genrt.QueueSlice(pl.p, descUserRoleCountsIn.StmtID, descUserRoleCountsIn, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *UserRoleCountsInRow) error {
 			return scanUserRoleCountsInRow(rs, dst, colMask)
 		},
 	)
-	return (*runtime.SliceFuture[UserRoleCountsInRow])(fut)
+	return (*sqlgen.SliceFuture[UserRoleCountsInRow])(fut)
 }
 
 type paramsTopUsersIn struct {
 	IDs []int64
 }
 
-var descTopUsersIn = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descTopUsersIn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "TopUsersIn",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{"DESC"},
 	Segments:    []string{"SELECT id ", "FROM users WHERE id IN (", ") ", "ORDER BY id DESC LIMIT 3"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSlice},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	NumSlices: 1,
 })
 
-func expandTopUsersInParams(dst *[]any, dialect rt.Dialect, p paramsTopUsersIn) error {
+func expandTopUsersInParams(dst *[]any, dialect genrt.Dialect, p paramsTopUsersIn) error {
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
-		return rt.EmptySliceError("gen_test.TopUsersIn", "IDs")
+		return genrt.EmptySliceError("gen_test.TopUsersIn", "IDs")
 	}
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
@@ -3764,39 +3764,39 @@ func expandTopUsersInParams(dst *[]any, dialect rt.Dialect, p paramsTopUsersIn) 
 	return nil
 }
 
-func expandTopUsersInArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandTopUsersInArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandTopUsersInParams(dst, dialect, params.(paramsTopUsersIn))
 }
 
-func computeTopUsersInKey(p paramsTopUsersIn) (rt.VariantKey, uint64, uint64, int) {
+func computeTopUsersInKey(p paramsTopUsersIn) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := rt.MakeVariantKey(descTopUsersIn.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descTopUsersIn.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// TopUsersInQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func TopUsersInQuery(ids []int64) runtime.Query {
+// TopUsersInQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func TopUsersInQuery(ids []int64) sqlgen.Query {
 	p := paramsTopUsersIn{
 		IDs: ids,
 	}
 	_, colMask, flagMask, _ := computeTopUsersInKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return rt.NewQuery(descTopUsersIn, in, p, expandTopUsersInArgs)
+	return genrt.NewQuery(descTopUsersIn, in, p, expandTopUsersInArgs)
 }
 
 func scanTopUsersInRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -3814,7 +3814,7 @@ func scanTopUsersInRow(scanner interface{ Scan(...any) error }, dst *int64, colM
 func (q *Queries) TopUsersIn(ctx context.Context, ids []int64) ([]int64, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{Statement: "TopUsersIn", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
 	}
 	p := paramsTopUsersIn{
 		IDs: ids,
@@ -3833,13 +3833,13 @@ func (q *Queries) TopUsersIn(ctx context.Context, ids []int64) ([]int64, error) 
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.TopUsersInSeq(ctx, ids))
+	out, err := sqlgen.AppendTo(nil, targetQ.TopUsersInSeq(ctx, ids))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -3851,24 +3851,24 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 		var zero int64
 		totalRows := len(ids)
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.TopUsersIn", "IDs"))
+			yield(zero, genrt.EmptySliceError("gen_test.TopUsersIn", "IDs"))
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "TopUsersIn", Package: "gen_test", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
 			return
 		}
 		p := paramsTopUsersIn{
 			IDs: ids,
 		}
 		_, colMask, flagMask, _ := computeTopUsersInKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		firstChunk := q.cache.PlanBatchChunk(descTopUsersIn.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3878,18 +3878,18 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeTopUsersInKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			_ = expandTopUsersInParams(argBuf, sqlDialect, chunkP)
 			var sliceLensBuf [1]int
 			sliceLensBuf[0] = len(chunkP.IDs)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descTopUsersIn.StmtID, shapeTag, chunkSize, nil, sqlDialect, descTopUsersIn, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3897,7 +3897,7 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 			var item int64
 			for sqlRows.Next() {
 				if err := scanTopUsersInRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -3906,7 +3906,7 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3916,27 +3916,27 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 	}
 }
 
-func (pl *Pipeline) TopUsersIn(ids []int64) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) TopUsersIn(ids []int64) *sqlgen.SliceFuture[int64] {
 	p := paramsTopUsersIn{
 		IDs: ids,
 	}
 	vk, colMask, flagMask, approxArgs := computeTopUsersInKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandTopUsersInParams(argBuf, sqlDialect, p)
-	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "TopUsersIn", Package: "gen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "TopUsersIn", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descTopUsersIn.StmtID, descTopUsersIn, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanTopUsersInRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descTopUsersIn.StmtID, descTopUsersIn, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanTopUsersInRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[int64])(fut)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 type paramsBumpUsersByIDs struct {
@@ -3944,62 +3944,62 @@ type paramsBumpUsersByIDs struct {
 	IDs   []int64
 }
 
-var descBumpUsersByIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descBumpUsersByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "BumpUsersByIDs",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbUpdate,
+	StmtVerb: genrt.VerbUpdate,
 	Segments: []string{"UPDATE batch_users SET points = points + ", " WHERE ", "id IN (", ")", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotBranchGuardOpen},
-		{Kind: rt.SlotSlice},
-		{Kind: rt.SlotBranchGuardClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotBranchGuardClose},
 	},
 	NumSlices: 1,
 })
 
-func expandBumpUsersByIDsParams(dst *[]any, dialect rt.Dialect, p paramsBumpUsersByIDs) error {
+func expandBumpUsersByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsBumpUsersByIDs) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Bonus)
 	if len(p.IDs) == 0 {
-		return rt.EmptySliceError("gen_test.BumpUsersByIDs", "IDs")
+		return genrt.EmptySliceError("gen_test.BumpUsersByIDs", "IDs")
 	}
 	if isint64AscSorted(p.IDs) {
 		for _, v := range p.IDs {
 			*dst = append(*dst, v)
 		}
 	} else {
-		idxBuf := rt.AcquireIndices(len(p.IDs))
+		idxBuf := genrt.AcquireIndices(len(p.IDs))
 		idx := *idxBuf
 		slices.SortFunc(idx, func(i, j int) int { return compareint64Asc(p.IDs[i], p.IDs[j]) })
 		for _, k := range idx {
 			*dst = append(*dst, p.IDs[k])
 		}
-		rt.ReleaseIndices(idxBuf)
+		genrt.ReleaseIndices(idxBuf)
 	}
 	return nil
 }
 
-func computeBumpUsersByIDsKey(p paramsBumpUsersByIDs) (rt.VariantKey, uint64, uint64, int) {
+func computeBumpUsersByIDsKey(p paramsBumpUsersByIDs) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := rt.MakeVariantKey(descBumpUsersByIDs.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descBumpUsersByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) (sql.Result, error) {
 	totalRows := len(ids)
 	if totalRows == 0 {
-		return nil, rt.EmptySliceError("gen_test.BumpUsersByIDs", "IDs")
+		return nil, genrt.EmptySliceError("gen_test.BumpUsersByIDs", "IDs")
 	}
 	p := paramsBumpUsersByIDs{
 		Bonus: bonus,
@@ -4007,12 +4007,12 @@ func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) 
 	}
 	var sortedIdx *[]int
 	if !isint64AscSorted(ids) {
-		sortedIdx = rt.AcquireIndices(totalRows)
-		defer rt.ReleaseIndices(sortedIdx)
+		sortedIdx = genrt.AcquireIndices(totalRows)
+		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
 	_, colMask, flagMask, _ := computeBumpUsersByIDsKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
 	firstChunk := q.cache.PlanBatchChunk(descBumpUsersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -4023,11 +4023,11 @@ func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) 
 		if err != nil {
 			return nil, err
 		}
-		txCache = rt.NewTxStmtCache(autoTx)
+		txCache = genrt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes genrt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -4037,7 +4037,7 @@ func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) 
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeBumpUsersByIDsKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
 			_ = expandBumpUsersByIDsParams(argBuf, sqlDialect, chunkP)
 		} else {
@@ -4049,58 +4049,58 @@ func (q *Queries) BumpUsersByIDs(ctx context.Context, bonus int64, ids []int64) 
 		}
 		var sliceLensBuf [1]int
 		sliceLensBuf[0] = len(chunkP.IDs)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descBumpUsersByIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descBumpUsersByIDs, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
 	return batchRes, nil
 }
 
-func (pl *Pipeline) BumpUsersByIDs(bonus int64, ids []int64) *runtime.ExecFuture {
+func (pl *Pipeline) BumpUsersByIDs(bonus int64, ids []int64) *sqlgen.ExecFuture {
 	p := paramsBumpUsersByIDs{
 		Bonus: bonus,
 		IDs:   ids,
 	}
 	vk, colMask, flagMask, approxArgs := computeBumpUsersByIDsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandBumpUsersByIDsParams(argBuf, sqlDialect, p)
-	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "BumpUsersByIDs", Package: "gen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BumpUsersByIDs", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
 	fut := pl.p.QueueExec(descBumpUsersByIDs.StmtID, descBumpUsersByIDs, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // BumpUsersByIDsStream runs BumpUsersByIDs over the IDs rows pulled from seq, in chunks, and sums the results.
 // seq provides the rows of the collection parameter.
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) BumpUsersByIDsStream(ctx context.Context, bonus int64, seq iter.Seq2[int64, error]) (sql.Result, error) {
 	if seq == nil {
-		return nil, runtime.ErrNilArgument
+		return nil, sqlgen.ErrNilArgument
 	}
 	totalRows := 0
 	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 1, 1))
@@ -4111,8 +4111,8 @@ func (q *Queries) BumpUsersByIDsStream(ctx context.Context, bonus int64, seq ite
 		*bufPtr = chunk[:0]
 		chunkPool_int64.Put(bufPtr)
 	}()
-	var batchRes rt.BatchExecResult
-	defer rt.BeginParts(q.txCache, true).End()
+	var batchRes genrt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -4121,7 +4121,7 @@ func (q *Queries) BumpUsersByIDsStream(ctx context.Context, bonus int64, seq ite
 		if err != nil {
 			return err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}
@@ -4138,7 +4138,7 @@ func (q *Queries) BumpUsersByIDsStream(ctx context.Context, bonus int64, seq ite
 		}
 	}
 	if totalRows == 0 {
-		return nil, rt.EmptySliceError("gen_test.BumpUsersByIDs", "IDs")
+		return nil, genrt.EmptySliceError("gen_test.BumpUsersByIDs", "IDs")
 	}
 	if err := flushChunk(); err != nil {
 		return nil, err
@@ -4150,24 +4150,24 @@ type paramsDeleteQuadsByKeys struct {
 	Keys []QuadDelKey
 }
 
-var descDeleteQuadsByKeys = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descDeleteQuadsByKeys = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "DeleteQuadsByKeys",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbDelete,
+	StmtVerb: genrt.VerbDelete,
 	Segments: []string{"DELETE FROM quad_items WHERE ", "(group_key, id) IN (", ")", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotBranchGuardOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotBranchGuardClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotBranchGuardClose},
 	},
 	NumTuples: 1,
 })
 
-func expandDeleteQuadsByKeysParams(dst *[]any, dialect rt.Dialect, p paramsDeleteQuadsByKeys) error {
+func expandDeleteQuadsByKeysParams(dst *[]any, dialect genrt.Dialect, p paramsDeleteQuadsByKeys) error {
 	_ = dialect
 	_ = p
 	if len(p.Keys) == 0 {
-		return rt.EmptySliceError("gen_test.DeleteQuadsByKeys", "Keys")
+		return genrt.EmptySliceError("gen_test.DeleteQuadsByKeys", "Keys")
 	}
 	for i := range p.Keys {
 		*dst = append(*dst, p.Keys[i].GroupKey)
@@ -4176,31 +4176,31 @@ func expandDeleteQuadsByKeysParams(dst *[]any, dialect rt.Dialect, p paramsDelet
 	return nil
 }
 
-func computeDeleteQuadsByKeysKey(p paramsDeleteQuadsByKeys) (rt.VariantKey, uint64, uint64, int) {
+func computeDeleteQuadsByKeysKey(p paramsDeleteQuadsByKeys) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Keys))
 	approxArgs += len(p.Keys) * 2
-	vk := rt.MakeVariantKey(descDeleteQuadsByKeys.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descDeleteQuadsByKeys.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) DeleteQuadsByKeys(ctx context.Context, keys []QuadDelKey) (sql.Result, error) {
 	totalRows := len(keys)
 	if totalRows == 0 {
-		return nil, rt.EmptySliceError("gen_test.DeleteQuadsByKeys", "Keys")
+		return nil, genrt.EmptySliceError("gen_test.DeleteQuadsByKeys", "Keys")
 	}
 	p := paramsDeleteQuadsByKeys{
 		Keys: keys,
 	}
 	_, colMask, flagMask, _ := computeDeleteQuadsByKeysKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteQuadsByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -4211,11 +4211,11 @@ func (q *Queries) DeleteQuadsByKeys(ctx context.Context, keys []QuadDelKey) (sql
 		if err != nil {
 			return nil, err
 		}
-		txCache = rt.NewTxStmtCache(autoTx)
+		txCache = genrt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes genrt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -4225,61 +4225,61 @@ func (q *Queries) DeleteQuadsByKeys(ctx context.Context, keys []QuadDelKey) (sql
 		chunkP := p
 		chunkP.Keys = chunkRows
 		vk, _, _, approxArgs := computeDeleteQuadsByKeysKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
 		_ = expandDeleteQuadsByKeysParams(argBuf, sqlDialect, chunkP)
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Keys)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descDeleteQuadsByKeys.StmtID, shapeTag, chunkSize, nil, sqlDialect, descDeleteQuadsByKeys, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
 	return batchRes, nil
 }
 
-func (pl *Pipeline) DeleteQuadsByKeys(keys []QuadDelKey) *runtime.ExecFuture {
+func (pl *Pipeline) DeleteQuadsByKeys(keys []QuadDelKey) *sqlgen.ExecFuture {
 	p := paramsDeleteQuadsByKeys{
 		Keys: keys,
 	}
 	vk, colMask, flagMask, approxArgs := computeDeleteQuadsByKeysKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteQuadsByKeysParams(argBuf, sqlDialect, p)
-	if len(p.Keys) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "DeleteQuadsByKeys", Package: "gen_test", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+	if len(p.Keys) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteQuadsByKeys", Package: "gen_test", Items: len(p.Keys), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := pl.p.QueueExec(descDeleteQuadsByKeys.StmtID, descDeleteQuadsByKeys, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // DeleteQuadsByKeysStream runs DeleteQuadsByKeys over the Keys rows pulled from seq, in chunks, and sums the results.
 // seq provides the rows of the collection parameter.
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) DeleteQuadsByKeysStream(ctx context.Context, seq iter.Seq2[QuadDelKey, error]) (sql.Result, error) {
 	if seq == nil {
-		return nil, runtime.ErrNilArgument
+		return nil, sqlgen.ErrNilArgument
 	}
 	totalRows := 0
 	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 2))
@@ -4290,8 +4290,8 @@ func (q *Queries) DeleteQuadsByKeysStream(ctx context.Context, seq iter.Seq2[Qua
 		*bufPtr = chunk[:0]
 		quadDelKeyChunkPool.Put(bufPtr)
 	}()
-	var batchRes rt.BatchExecResult
-	defer rt.BeginParts(q.txCache, true).End()
+	var batchRes genrt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -4300,7 +4300,7 @@ func (q *Queries) DeleteQuadsByKeysStream(ctx context.Context, seq iter.Seq2[Qua
 		if err != nil {
 			return err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}
@@ -4317,7 +4317,7 @@ func (q *Queries) DeleteQuadsByKeysStream(ctx context.Context, seq iter.Seq2[Qua
 		}
 	}
 	if totalRows == 0 {
-		return nil, rt.EmptySliceError("gen_test.DeleteQuadsByKeys", "Keys")
+		return nil, genrt.EmptySliceError("gen_test.DeleteQuadsByKeys", "Keys")
 	}
 	if err := flushChunk(); err != nil {
 		return nil, err
@@ -4329,24 +4329,24 @@ type QuadIDsByKeysParams struct {
 	Keys []QuadKey
 }
 
-var descQuadIDsByKeys = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descQuadIDsByKeys = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "QuadIDsByKeys",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM quad_items WHERE (group_key, id) IN (", ")", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	NumTuples: 1,
 })
 
-func expandQuadIDsByKeysParams(dst *[]any, dialect rt.Dialect, p QuadIDsByKeysParams) error {
+func expandQuadIDsByKeysParams(dst *[]any, dialect genrt.Dialect, p QuadIDsByKeysParams) error {
 	_ = dialect
 	_ = p
 	if len(p.Keys) == 0 {
-		return rt.EmptySliceError("gen_test.QuadIDsByKeys", "Keys")
+		return genrt.EmptySliceError("gen_test.QuadIDsByKeys", "Keys")
 	}
 	for i := range p.Keys {
 		*dst = append(*dst, p.Keys[i].GroupKey)
@@ -4355,36 +4355,36 @@ func expandQuadIDsByKeysParams(dst *[]any, dialect rt.Dialect, p QuadIDsByKeysPa
 	return nil
 }
 
-func expandQuadIDsByKeysArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandQuadIDsByKeysArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandQuadIDsByKeysParams(dst, dialect, params.(QuadIDsByKeysParams))
 }
 
-func computeQuadIDsByKeysKey(p QuadIDsByKeysParams) (rt.VariantKey, uint64, uint64, int) {
+func computeQuadIDsByKeysKey(p QuadIDsByKeysParams) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Keys))
 	approxArgs += len(p.Keys) * 2
-	vk := rt.MakeVariantKey(descQuadIDsByKeys.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descQuadIDsByKeys.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// QuadIDsByKeysQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func QuadIDsByKeysQuery(p QuadIDsByKeysParams) runtime.Query {
+// QuadIDsByKeysQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func QuadIDsByKeysQuery(p QuadIDsByKeysParams) sqlgen.Query {
 	_, colMask, flagMask, _ := computeQuadIDsByKeysKey(p)
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	return rt.NewQuery(descQuadIDsByKeys, in, p, expandQuadIDsByKeysArgs)
+	return genrt.NewQuery(descQuadIDsByKeys, in, p, expandQuadIDsByKeysArgs)
 }
 
 func scanQuadIDsByKeysRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -4415,13 +4415,13 @@ func (q *Queries) QuadIDsByKeys(ctx context.Context, p QuadIDsByKeysParams) ([]i
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.QuadIDsByKeysSeq(ctx, p))
+	out, err := sqlgen.AppendTo(nil, targetQ.QuadIDsByKeysSeq(ctx, p))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -4433,17 +4433,17 @@ func (q *Queries) QuadIDsByKeysSeq(ctx context.Context, p QuadIDsByKeysParams) i
 		var zero int64
 		totalRows := len(p.Keys)
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.QuadIDsByKeys", "Keys"))
+			yield(zero, genrt.EmptySliceError("gen_test.QuadIDsByKeys", "Keys"))
 			return
 		}
 		_, colMask, flagMask, _ := computeQuadIDsByKeysKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		firstChunk := q.cache.PlanBatchChunk(descQuadIDsByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -4453,18 +4453,18 @@ func (q *Queries) QuadIDsByKeysSeq(ctx context.Context, p QuadIDsByKeysParams) i
 			chunkP := p
 			chunkP.Keys = chunkRows
 			vk, _, _, approxArgs := computeQuadIDsByKeysKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			_ = expandQuadIDsByKeysParams(argBuf, sqlDialect, chunkP)
 			var tupleLensBuf [1]int
 			tupleLensBuf[0] = len(chunkP.Keys)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descQuadIDsByKeys.StmtID, shapeTag, chunkSize, nil, sqlDialect, descQuadIDsByKeys, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -4472,7 +4472,7 @@ func (q *Queries) QuadIDsByKeysSeq(ctx context.Context, p QuadIDsByKeysParams) i
 			var item int64
 			for sqlRows.Next() {
 				if err := scanQuadIDsByKeysRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -4481,7 +4481,7 @@ func (q *Queries) QuadIDsByKeysSeq(ctx context.Context, p QuadIDsByKeysParams) i
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -4491,38 +4491,38 @@ func (q *Queries) QuadIDsByKeysSeq(ctx context.Context, p QuadIDsByKeysParams) i
 	}
 }
 
-func (pl *Pipeline) QuadIDsByKeys(p QuadIDsByKeysParams) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) QuadIDsByKeys(p QuadIDsByKeysParams) *sqlgen.SliceFuture[int64] {
 	vk, colMask, flagMask, approxArgs := computeQuadIDsByKeysKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandQuadIDsByKeysParams(argBuf, sqlDialect, p)
-	if len(p.Keys) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "QuadIDsByKeys", Package: "gen_test", Items: len(p.Keys), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+	if len(p.Keys) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "QuadIDsByKeys", Package: "gen_test", Items: len(p.Keys), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descQuadIDsByKeys.StmtID, descQuadIDsByKeys, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanQuadIDsByKeysRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descQuadIDsByKeys.StmtID, descQuadIDsByKeys, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanQuadIDsByKeysRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[int64])(fut)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 // QuadIDsByKeysStreamSeq runs QuadIDsByKeys over the Keys rows pulled from seq, in chunks, and yields their rows in order.
-// seq provides the rows: p.Keys must be empty (runtime.ErrInvalidArgument otherwise).
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+// seq provides the rows: p.Keys must be empty (sqlgen.ErrInvalidArgument otherwise).
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) QuadIDsByKeysStreamSeq(ctx context.Context, p QuadIDsByKeysParams, seq iter.Seq2[QuadKey, error]) iter.Seq2[int64, error] {
 	return func(yield func(int64, error) bool) {
 		var zero int64
 		if seq == nil {
-			yield(zero, runtime.ErrNilArgument)
+			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
 		if len(p.Keys) != 0 {
-			yield(zero, rt.ArgumentError("gen_test.QuadIDsByKeys", "Keys", "must be empty: Stream takes the rows from seq"))
+			yield(zero, genrt.ArgumentError("gen_test.QuadIDsByKeys", "Keys", "must be empty: Stream takes the rows from seq"))
 			return
 		}
 		totalRows := 0
@@ -4534,7 +4534,7 @@ func (q *Queries) QuadIDsByKeysStreamSeq(ctx context.Context, p QuadIDsByKeysPar
 			*bufPtr = chunk[:0]
 			quadKeyChunkPool.Put(bufPtr)
 		}()
-		defer rt.BeginParts(q.txCache, true).End()
+		defer genrt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -4567,7 +4567,7 @@ func (q *Queries) QuadIDsByKeysStreamSeq(ctx context.Context, p QuadIDsByKeysPar
 			}
 		}
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.QuadIDsByKeys", "Keys"))
+			yield(zero, genrt.EmptySliceError("gen_test.QuadIDsByKeys", "Keys"))
 			return
 		}
 		_ = flushChunk()
@@ -4575,15 +4575,15 @@ func (q *Queries) QuadIDsByKeysStreamSeq(ctx context.Context, p QuadIDsByKeysPar
 }
 
 // QuadIDsByKeysStream runs QuadIDsByKeys over the Keys rows pulled from seq, in chunks, and returns their rows in order.
-// seq provides the rows: p.Keys must be empty (runtime.ErrInvalidArgument otherwise).
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+// seq provides the rows: p.Keys must be empty (sqlgen.ErrInvalidArgument otherwise).
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) QuadIDsByKeysStream(ctx context.Context, p QuadIDsByKeysParams, seq iter.Seq2[QuadKey, error]) ([]int64, error) {
-	return runtime.AppendTo(nil, q.QuadIDsByKeysStreamSeq(ctx, p, seq))
+	return sqlgen.AppendTo(nil, q.QuadIDsByKeysStreamSeq(ctx, p, seq))
 }
 
 // PageQuadCols selects output columns of PageQuad: OR the PageQuadCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type PageQuadCols uint64
 
 const (
@@ -4600,8 +4600,8 @@ type PageQuadOrderCol uint8
 // PageQuadOrderTerm is a sort column with a direction, accepted by PageQuadOrderOf.
 type PageQuadOrderTerm uint8
 
-func (c PageQuadOrderCol) Asc() PageQuadOrderTerm  { return PageQuadOrderTerm(rt.Asc(uint8(c))) }
-func (c PageQuadOrderCol) Desc() PageQuadOrderTerm { return PageQuadOrderTerm(rt.Desc(uint8(c))) }
+func (c PageQuadOrderCol) Asc() PageQuadOrderTerm  { return PageQuadOrderTerm(genrt.Asc(uint8(c))) }
+func (c PageQuadOrderCol) Desc() PageQuadOrderTerm { return PageQuadOrderTerm(genrt.Desc(uint8(c))) }
 
 const (
 	PageQuadOrderByGroupKey  PageQuadOrderCol = 0
@@ -4612,19 +4612,19 @@ const (
 
 // PageQuadOrder is the sort of PageQuad, built by PageQuadOrderOf. The zero PageQuadOrder is the order the statement lists:
 // every sort column, in that order, ascending. A cursor (PageQuadSeek) is only valid with the order it was built under.
-type PageQuadOrder struct{ o rt.Order }
+type PageQuadOrder struct{ o genrt.Order }
 
 // PageQuadOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
 // tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
+// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.
 func PageQuadOrderOf(terms ...PageQuadOrderTerm) PageQuadOrder {
-	return PageQuadOrder{rt.PackOrder(4, terms...)}
+	return PageQuadOrder{genrt.PackOrder(4, terms...)}
 }
 
 // PageQuadSeek is the keyset cursor of PageQuad: the position after one row in the sort order it was built with
 // (PageQuadSeekAfter, PageQuadSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type PageQuadSeek struct{ s rt.Seek }
+// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.
+type PageQuadSeek struct{ s genrt.Seek }
 
 // PageQuadSeekKey holds the values of the sort columns (group_key, priority, created_ts, id) of the row a page follows, for
 // example the values of a decoded page token. Pass it to PageQuadSeekAt.
@@ -4637,13 +4637,13 @@ type PageQuadSeekKey struct {
 
 // PageQuadSeekAt returns the cursor positioned after the row with the sort column values key, in order.
 func PageQuadSeekAt(order PageQuadOrder, key PageQuadSeekKey) PageQuadSeek {
-	return PageQuadSeek{rt.NewSeek(order.o, []any{key.GroupKey, key.Priority, key.CreatedTs, key.ID})}
+	return PageQuadSeek{genrt.NewSeek(order.o, []any{key.GroupKey, key.Priority, key.CreatedTs, key.ID})}
 }
 
 // PageQuadSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
 // when the rows are sorted by order. Use it with that same order as the statement's sort.
 func PageQuadSeekAfter(row QuadItem, order PageQuadOrder) PageQuadSeek {
-	return PageQuadSeek{rt.NewSeek(order.o, []any{row.GroupKey, row.Priority, row.CreatedTs, row.ID})}
+	return PageQuadSeek{genrt.NewSeek(order.o, []any{row.GroupKey, row.Priority, row.CreatedTs, row.ID})}
 }
 
 type PageQuadParams struct {
@@ -4653,48 +4653,48 @@ type PageQuadParams struct {
 	SelectCols PageQuadCols
 }
 
-var descPageQuad = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descPageQuad = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:       "PageQuad",
 	Package:    "gen_test",
-	StmtVerb:   rt.VerbSelect,
+	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"group_key", "priority", "created_ts", "id"},
 	Segments:   []string{"SELECT ", "\n", "FROM quad_items\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSeek},
-		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
-		{Kind: rt.SlotScalar},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSeek},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotOrder},
+		{Kind: genrt.SlotScalar},
 	},
 	SelectColExprs: []string{"id", "group_key", "priority", "created_ts"},
 	OrderCols:      []string{"group_key", "priority", "created_ts", "id"},
 })
 
-func expandPageQuadParams(dst *[]any, dialect rt.Dialect, p PageQuadParams) error {
+func expandPageQuadParams(dst *[]any, dialect genrt.Dialect, p PageQuadParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.PageQuad", uint64(p.SelectCols), uint64(PageQuadColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.PageQuad", uint64(p.SelectCols), uint64(PageQuadColsAll)); err != nil {
 		return err
 	}
 	if p.Seek.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "gen_test.PageQuad", "Seek", "Order", descPageQuad.OrderCols, p.Order.o, p.Seek.s); err != nil {
+		if err := genrt.AppendSeekArgs(dst, dialect, "gen_test.PageQuad", "Seek", "Order", descPageQuad.OrderCols, p.Order.o, p.Seek.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("gen_test.PageQuad", "Order", descPageQuad.OrderCols, p.Order.o); err != nil {
+	if err := genrt.CheckOrder("gen_test.PageQuad", "Order", descPageQuad.OrderCols, p.Order.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandPageQuadArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandPageQuadArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandPageQuadParams(dst, dialect, params.(PageQuadParams))
 }
 
-func computePageQuadKey(p PageQuadParams) (rt.VariantKey, uint64, uint64, int) {
+func computePageQuadKey(p PageQuadParams) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & PageQuadColsAll)
@@ -4705,26 +4705,26 @@ func computePageQuadKey(p PageQuadParams) (rt.VariantKey, uint64, uint64, int) {
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
 	hasSeek = p.Seek.s.IsActive()
 	orderSpec = p.Order.o
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descPageQuad.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descPageQuad.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// PageQuadQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func PageQuadQuery(p PageQuadParams) runtime.Query {
+// PageQuadQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PageQuadQuery(p PageQuadParams) sqlgen.Query {
 	_, colMask, flagMask, _ := computePageQuadKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Order.o,
 		HasSeek:   p.Seek.s.IsActive(),
 	}
-	return rt.NewQuery(descPageQuad, in, p, expandPageQuadArgs)
+	return genrt.NewQuery(descPageQuad, in, p, expandPageQuadArgs)
 }
 
 func scanPageQuadRow(scanner interface{ Scan(...any) error }, dst *QuadItem, colMask uint64) error {
@@ -4761,7 +4761,7 @@ func scanPageQuadRow(scanner interface{ Scan(...any) error }, dst *QuadItem, col
 }
 
 func (q *Queries) PageQuad(ctx context.Context, p PageQuadParams) ([]QuadItem, error) {
-	return runtime.AppendTo(nil, q.PageQuadSeq(ctx, p))
+	return sqlgen.AppendTo(nil, q.PageQuadSeq(ctx, p))
 }
 
 func (q *Queries) PageQuadSeq(ctx context.Context, p PageQuadParams) iter.Seq2[QuadItem, error] {
@@ -4769,29 +4769,29 @@ func (q *Queries) PageQuadSeq(ctx context.Context, p PageQuadParams) iter.Seq2[Q
 		var zero QuadItem
 		vk, colMask, flagMask, approxArgs := computePageQuadKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandPageQuadParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			OrderSpec: p.Order.o,
 			HasSeek:   p.Seek.s.IsActive(),
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPageQuad.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageQuad, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPageQuad.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPageQuad, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item QuadItem
 		for sqlRows.Next() {
 			if err := scanPageQuadRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -4800,27 +4800,27 @@ func (q *Queries) PageQuadSeq(ctx context.Context, p PageQuadParams) iter.Seq2[Q
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) PageQuad(p PageQuadParams) *runtime.SliceFuture[QuadItem] {
+func (pl *Pipeline) PageQuad(p PageQuadParams) *sqlgen.SliceFuture[QuadItem] {
 	vk, colMask, flagMask, approxArgs := computePageQuadKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandPageQuadParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Order.o,
 		HasSeek:   p.Seek.s.IsActive(),
 	}
-	fut := rt.QueueSlice(pl.p, descPageQuad.StmtID, descPageQuad, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *QuadItem) error { return scanPageQuadRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descPageQuad.StmtID, descPageQuad, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *QuadItem) error { return scanPageQuadRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[QuadItem])(fut)
+	return (*sqlgen.SliceFuture[QuadItem])(fut)
 }
 
 type paramsFwdInsertOrder struct {
@@ -4828,25 +4828,25 @@ type paramsFwdInsertOrder struct {
 	Total    int64
 }
 
-var descFwdInsertOrder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdInsertOrder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "FwdInsertOrder",
 	Package:      "gen_test",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	StaticSQL:    "INSERT INTO fwd_orders (customer, total) VALUES (?, ?) RETURNING id",
 	Segments:     []string{"INSERT INTO fwd_orders (customer, total) ", "", ", ", "", " RETURNING id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotColPreds},
 	},
 	ResultCols: []string{"id"},
 	ResultExpr: "id",
 })
 
-func expandFwdInsertOrderParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertOrder) error {
+func expandFwdInsertOrderParams(dst *[]any, dialect genrt.Dialect, p paramsFwdInsertOrder) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Customer)
@@ -4854,19 +4854,19 @@ func expandFwdInsertOrderParams(dst *[]any, dialect rt.Dialect, p paramsFwdInser
 	return nil
 }
 
-func expandFwdInsertOrderArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdInsertOrderArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdInsertOrderParams(dst, dialect, params.(paramsFwdInsertOrder))
 }
 
-func computeFwdInsertOrderKey(p paramsFwdInsertOrder) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdInsertOrderKey(p paramsFwdInsertOrder) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descFwdInsertOrder.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdInsertOrder.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -4890,15 +4890,15 @@ func (q *Queries) FwdInsertOrder(ctx context.Context, customer string, total int
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertOrderKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdInsertOrderParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertOrder.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descFwdInsertOrder, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertOrder.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descFwdInsertOrder, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -4911,26 +4911,26 @@ func (q *Queries) FwdInsertOrder(ctx context.Context, customer string, total int
 	return item, nil
 }
 
-func (pl *Pipeline) FwdInsertOrder(customer string, total int64) *runtime.RowFuture[int64] {
+func (pl *Pipeline) FwdInsertOrder(customer string, total int64) *sqlgen.RowFuture[int64] {
 	p := paramsFwdInsertOrder{
 		Customer: customer,
 		Total:    total,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertOrderKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdInsertOrderParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[5]
 	}
-	fut := rt.QueueRow(pl.p, descFwdInsertOrder.StmtID, descFwdInsertOrder, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanFwdInsertOrderRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descFwdInsertOrder.StmtID, descFwdInsertOrder, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanFwdInsertOrderRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsFwdInsertOrderPlain struct {
@@ -4939,22 +4939,22 @@ type paramsFwdInsertOrderPlain struct {
 	Total    int64
 }
 
-var descFwdInsertOrderPlain = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdInsertOrderPlain = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "FwdInsertOrderPlain",
 	Package:   "gen_test",
-	StmtVerb:  rt.VerbInsert,
+	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT OR IGNORE INTO fwd_orders (id, customer, total) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT OR IGNORE INTO fwd_orders (id, customer, total) ", "", ", ", ", ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
 	},
 })
 
-func expandFwdInsertOrderPlainParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertOrderPlain) error {
+func expandFwdInsertOrderPlainParams(dst *[]any, dialect genrt.Dialect, p paramsFwdInsertOrderPlain) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.ID)
@@ -4963,15 +4963,15 @@ func expandFwdInsertOrderPlainParams(dst *[]any, dialect rt.Dialect, p paramsFwd
 	return nil
 }
 
-func computeFwdInsertOrderPlainKey(p paramsFwdInsertOrderPlain) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdInsertOrderPlainKey(p paramsFwdInsertOrderPlain) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descFwdInsertOrderPlain.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdInsertOrderPlain.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -4982,59 +4982,59 @@ func (q *Queries) FwdInsertOrderPlain(ctx context.Context, id *int64, customer s
 		Total:    total,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertOrderPlainKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdInsertOrderPlainParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertOrderPlain.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descFwdInsertOrderPlain, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertOrderPlain.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descFwdInsertOrderPlain, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) FwdInsertOrderPlain(id *int64, customer string, total int64) *runtime.ExecFuture {
+func (pl *Pipeline) FwdInsertOrderPlain(id *int64, customer string, total int64) *sqlgen.ExecFuture {
 	p := paramsFwdInsertOrderPlain{
 		ID:       id,
 		Customer: customer,
 		Total:    total,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertOrderPlainKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdInsertOrderPlainParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[6]
 	}
 	fut := pl.p.QueueExec(descFwdInsertOrderPlain.StmtID, descFwdInsertOrderPlain, in, vk, slot, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 type paramsFwdInsertOrders struct {
 	Rows []FwdOrderRow
 }
 
-var descFwdInsertOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdInsertOrders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "FwdInsertOrders",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbInsert,
+	StmtVerb: genrt.VerbInsert,
 	Segments: []string{"INSERT INTO fwd_orders (customer, total) ", "", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotInsertTupleValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
 	},
 	NumTuples: 1,
 })
 
-func expandFwdInsertOrdersParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertOrders) error {
+func expandFwdInsertOrdersParams(dst *[]any, dialect genrt.Dialect, p paramsFwdInsertOrders) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.FwdInsertOrders", "Rows")
+		return genrt.EmptySliceError("gen_test.FwdInsertOrders", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
@@ -5043,31 +5043,31 @@ func expandFwdInsertOrdersParams(dst *[]any, dialect rt.Dialect, p paramsFwdInse
 	return nil
 }
 
-func computeFwdInsertOrdersKey(p paramsFwdInsertOrders) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdInsertOrdersKey(p paramsFwdInsertOrders) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := rt.MakeVariantKey(descFwdInsertOrders.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descFwdInsertOrders.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.Result, error) {
 	if len(rows) == 0 {
-		return rt.BatchExecResult{}, nil
+		return genrt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	p := paramsFwdInsertOrders{
 		Rows: rows,
 	}
 	_, colMask, flagMask, _ := computeFwdInsertOrdersKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFwdInsertOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -5078,11 +5078,11 @@ func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.
 		if err != nil {
 			return nil, err
 		}
-		txCache = rt.NewTxStmtCache(autoTx)
+		txCache = genrt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes genrt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -5092,56 +5092,56 @@ func (q *Queries) FwdInsertOrders(ctx context.Context, rows []FwdOrderRow) (sql.
 		chunkP := p
 		chunkP.Rows = chunkRows
 		vk, _, _, approxArgs := computeFwdInsertOrdersKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
 		_ = expandFwdInsertOrdersParams(argBuf, sqlDialect, chunkP)
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Rows)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descFwdInsertOrders.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFwdInsertOrders, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
 	return batchRes, nil
 }
 
-func (pl *Pipeline) FwdInsertOrders(rows []FwdOrderRow) *runtime.ExecFuture {
+func (pl *Pipeline) FwdInsertOrders(rows []FwdOrderRow) *sqlgen.ExecFuture {
 	if len(rows) == 0 {
-		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
+		return (*sqlgen.ExecFuture)(pl.p.QueueExecNoop())
 	}
 	p := paramsFwdInsertOrders{
 		Rows: rows,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertOrdersKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdInsertOrdersParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FwdInsertOrders", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FwdInsertOrders", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := pl.p.QueueExec(descFwdInsertOrders.StmtID, descFwdInsertOrders, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // FwdInsertOrdersStream runs FwdInsertOrders over the Rows rows pulled from seq, in chunks, and sums the results.
@@ -5149,7 +5149,7 @@ func (pl *Pipeline) FwdInsertOrders(rows []FwdOrderRow) *runtime.ExecFuture {
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) FwdInsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOrderRow, error]) (sql.Result, error) {
 	if seq == nil {
-		return nil, runtime.ErrNilArgument
+		return nil, sqlgen.ErrNilArgument
 	}
 	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 2))
 	bufPtr := fwdOrderRowChunkPool.Get().(*[]FwdOrderRow)
@@ -5159,8 +5159,8 @@ func (q *Queries) FwdInsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 		*bufPtr = chunk[:0]
 		fwdOrderRowChunkPool.Put(bufPtr)
 	}()
-	var batchRes rt.BatchExecResult
-	defer rt.BeginParts(q.txCache, true).End()
+	var batchRes genrt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -5169,7 +5169,7 @@ func (q *Queries) FwdInsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 		if err != nil {
 			return err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}
@@ -5194,58 +5194,58 @@ type paramsFwdOrderByCustomer struct {
 	Customer string
 }
 
-var descFwdOrderByCustomer = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdOrderByCustomer = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "FwdOrderByCustomer",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
 	StaticSQL:   "SELECT id AS order_id FROM fwd_orders WHERE customer = ? ORDER BY id",
 	Segments:    []string{"SELECT id AS order_id ", "FROM fwd_orders WHERE customer = ", " ", "ORDER BY id"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"order_id"},
 	ResultExpr: "id",
 })
 
-func expandFwdOrderByCustomerParams(dst *[]any, dialect rt.Dialect, p paramsFwdOrderByCustomer) error {
+func expandFwdOrderByCustomerParams(dst *[]any, dialect genrt.Dialect, p paramsFwdOrderByCustomer) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Customer)
 	return nil
 }
 
-func expandFwdOrderByCustomerArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdOrderByCustomerArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdOrderByCustomerParams(dst, dialect, params.(paramsFwdOrderByCustomer))
 }
 
-func computeFwdOrderByCustomerKey(p paramsFwdOrderByCustomer) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdOrderByCustomerKey(p paramsFwdOrderByCustomer) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descFwdOrderByCustomer.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdOrderByCustomer.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// FwdOrderByCustomerQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FwdOrderByCustomerQuery(customer string) runtime.Query {
+// FwdOrderByCustomerQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func FwdOrderByCustomerQuery(customer string) sqlgen.Query {
 	p := paramsFwdOrderByCustomer{
 		Customer: customer,
 	}
 	_, colMask, flagMask, _ := computeFwdOrderByCustomerKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descFwdOrderByCustomer, in, p, expandFwdOrderByCustomerArgs)
+	return genrt.NewQuery(descFwdOrderByCustomer, in, p, expandFwdOrderByCustomerArgs)
 }
 
 func scanFwdOrderByCustomerRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -5267,15 +5267,15 @@ func (q *Queries) FwdOrderByCustomer(ctx context.Context, customer string) (int6
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdOrderByCustomerKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdOrderByCustomerParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdOrderByCustomer.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descFwdOrderByCustomer, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdOrderByCustomer.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descFwdOrderByCustomer, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5288,25 +5288,25 @@ func (q *Queries) FwdOrderByCustomer(ctx context.Context, customer string) (int6
 	return item, nil
 }
 
-func (pl *Pipeline) FwdOrderByCustomer(customer string) *runtime.RowFuture[int64] {
+func (pl *Pipeline) FwdOrderByCustomer(customer string) *sqlgen.RowFuture[int64] {
 	p := paramsFwdOrderByCustomer{
 		Customer: customer,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdOrderByCustomerKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdOrderByCustomerParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[7]
 	}
-	fut := rt.QueueRow(pl.p, descFwdOrderByCustomer.StmtID, descFwdOrderByCustomer, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanFwdOrderByCustomerRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descFwdOrderByCustomer.StmtID, descFwdOrderByCustomer, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanFwdOrderByCustomerRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsFwdInsertLine struct {
@@ -5315,22 +5315,22 @@ type paramsFwdInsertLine struct {
 	Qty     int64
 }
 
-var descFwdInsertLine = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdInsertLine = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "FwdInsertLine",
 	Package:   "gen_test",
-	StmtVerb:  rt.VerbInsert,
+	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO fwd_lines (order_id, sku, qty) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT INTO fwd_lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
 	},
 })
 
-func expandFwdInsertLineParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertLine) error {
+func expandFwdInsertLineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdInsertLine) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.OrderID)
@@ -5339,24 +5339,24 @@ func expandFwdInsertLineParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsert
 	return nil
 }
 
-func expandFwdInsertLinePipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertLine, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandFwdInsertLinePipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdInsertLine, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdInsertLine", "OrderID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdInsertLine", "OrderID", fwd0))
 	*dst = append(*dst, p.SKU)
 	*dst = append(*dst, p.Qty)
 	return nil
 }
 
-func computeFwdInsertLineKey(p paramsFwdInsertLine) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdInsertLineKey(p paramsFwdInsertLine) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descFwdInsertLine.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdInsertLine.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -5367,35 +5367,35 @@ func (q *Queries) FwdInsertLine(ctx context.Context, orderID int64, sku string, 
 		Qty:     qty,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertLineKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdInsertLineParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertLine.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descFwdInsertLine, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertLine.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descFwdInsertLine, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) FwdInsertLine(orderID runtime.Arg[int64], sku string, qty int64) *runtime.ExecFuture {
+func (pl *Pipeline) FwdInsertLine(orderID sqlgen.Arg[int64], sku string, qty int64) *sqlgen.ExecFuture {
 	p := paramsFwdInsertLine{
 		SKU: sku,
 		Qty: qty,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertLineKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdInsertLinePipelineParams(argBuf, sqlDialect, p, pl.p, orderID)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[8]
 	}
 	fut := pl.p.QueueExec(descFwdInsertLine.StmtID, descFwdInsertLine, in, vk, slot, argBuf, expandErr)
 	pl.p.BindForwarded()
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 type FwdInsertLineStructParams struct {
@@ -5404,21 +5404,21 @@ type FwdInsertLineStructParams struct {
 	Qty     int64
 }
 
-var descFwdInsertLineStruct = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdInsertLineStruct = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "FwdInsertLineStruct",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbInsert,
+	StmtVerb: genrt.VerbInsert,
 	Segments: []string{"INSERT INTO fwd_lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
 	},
 })
 
-func expandFwdInsertLineStructParams(dst *[]any, dialect rt.Dialect, p FwdInsertLineStructParams) error {
+func expandFwdInsertLineStructParams(dst *[]any, dialect genrt.Dialect, p FwdInsertLineStructParams) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.OrderID)
@@ -5427,62 +5427,62 @@ func expandFwdInsertLineStructParams(dst *[]any, dialect rt.Dialect, p FwdInsert
 	return nil
 }
 
-// FwdInsertLineStructPipelineParams is FwdInsertLineStructParams for the Pipeline method: an Arg[T] parameter takes a value (runtime.Val, or
-// runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
-// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (runtime.ErrInvalidArgument).
+// FwdInsertLineStructPipelineParams is FwdInsertLineStructParams for the Pipeline method: an Arg[T] parameter takes a value (sqlgen.Val, or
+// sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
+// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (sqlgen.ErrInvalidArgument).
 type FwdInsertLineStructPipelineParams struct {
-	OrderID runtime.Arg[int64]
-	SKU     runtime.Arg[string]
+	OrderID sqlgen.Arg[int64]
+	SKU     sqlgen.Arg[string]
 	Qty     int64
 }
 
-func expandFwdInsertLineStructPipelineParams(dst *[]any, dialect rt.Dialect, p FwdInsertLineStructParams, h *rt.Pipeline, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[string]) error {
+func expandFwdInsertLineStructPipelineParams(dst *[]any, dialect genrt.Dialect, p FwdInsertLineStructParams, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64], fwd1 sqlgen.Arg[string]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdInsertLineStruct", "OrderID", fwd0))
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdInsertLineStruct", "SKU", fwd1))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdInsertLineStruct", "OrderID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdInsertLineStruct", "SKU", fwd1))
 	*dst = append(*dst, p.Qty)
 	return nil
 }
 
-func computeFwdInsertLineStructKey(p FwdInsertLineStructParams) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdInsertLineStructKey(p FwdInsertLineStructParams) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descFwdInsertLineStruct.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdInsertLineStruct.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) FwdInsertLineStruct(ctx context.Context, p FwdInsertLineStructParams) (sql.Result, error) {
 	vk, colMask, flagMask, approxArgs := computeFwdInsertLineStructKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdInsertLineStructParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertLineStruct.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdInsertLineStruct, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertLineStruct.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdInsertLineStruct, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) FwdInsertLineStruct(pa FwdInsertLineStructPipelineParams) *runtime.ExecFuture {
+func (pl *Pipeline) FwdInsertLineStruct(pa FwdInsertLineStructPipelineParams) *sqlgen.ExecFuture {
 	p := FwdInsertLineStructParams{
 		Qty: pa.Qty,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertLineStructKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdInsertLineStructPipelineParams(argBuf, sqlDialect, p, pl.p, pa.OrderID, pa.SKU)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
 	fut := pl.p.QueueExec(descFwdInsertLineStruct.StmtID, descFwdInsertLineStruct, in, vk, nil, argBuf, expandErr)
 	pl.p.BindForwarded()
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // FwdCountLinesParams holds the required parameters of FwdCountLines; those of its optional blocks travel in their options.
@@ -5498,7 +5498,7 @@ type paramsFwdCountLines struct {
 
 // FwdCountLinesOption is an option of FwdCountLines: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by WithSku. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type FwdCountLinesOption interface {
 	isFwdCountLinesOption()
 }
@@ -5509,38 +5509,38 @@ func newParamsFwdCountLines(p paramsFwdCountLines, opts []FwdCountLinesOption) (
 		switch o_ := opt_.(type) {
 		case block_WithSku:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.FwdCountLines", "WithSku", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.FwdCountLines", "WithSku", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.SKU = o_.sku_
 		default:
-			return p, rt.ArgumentError("gen_test.FwdCountLines", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.FwdCountLines", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descFwdCountLines = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdCountLines = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "FwdCountLines",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT COUNT(*) AS n ", "FROM fwd_lines WHERE order_id = ", " ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND sku = ", ""},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"n"},
 	ResultExpr: "COUNT(*)",
 })
 
-func expandFwdCountLinesParams(dst *[]any, dialect rt.Dialect, p paramsFwdCountLines) error {
+func expandFwdCountLinesParams(dst *[]any, dialect genrt.Dialect, p paramsFwdCountLines) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.OrderID)
@@ -5550,51 +5550,51 @@ func expandFwdCountLinesParams(dst *[]any, dialect rt.Dialect, p paramsFwdCountL
 	return nil
 }
 
-// FwdCountLinesPipelineParams is FwdCountLinesParams for the Pipeline method: an Arg[T] parameter takes a value (runtime.Val, or
-// runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
-// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (runtime.ErrInvalidArgument).
+// FwdCountLinesPipelineParams is FwdCountLinesParams for the Pipeline method: an Arg[T] parameter takes a value (sqlgen.Val, or
+// sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
+// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (sqlgen.ErrInvalidArgument).
 type FwdCountLinesPipelineParams struct {
-	OrderID runtime.Arg[int64]
+	OrderID sqlgen.Arg[int64]
 }
 
-func expandFwdCountLinesPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdCountLines, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandFwdCountLinesPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdCountLines, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdCountLines", "OrderID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdCountLines", "OrderID", fwd0))
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.SKU)
 	}
 	return nil
 }
 
-func expandFwdCountLinesArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdCountLinesArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdCountLinesParams(dst, dialect, params.(paramsFwdCountLines))
 }
 
-func computeFwdCountLinesKey(p paramsFwdCountLines) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdCountLinesKey(p paramsFwdCountLines) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descFwdCountLines.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdCountLines.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// FwdCountLinesQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FwdCountLinesQuery(args FwdCountLinesParams, opts ...FwdCountLinesOption) runtime.Query {
+// FwdCountLinesQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func FwdCountLinesQuery(args FwdCountLinesParams, opts ...FwdCountLinesOption) sqlgen.Query {
 	p, optErr := newParamsFwdCountLines(paramsFwdCountLines{FwdCountLinesParams: args}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeFwdCountLinesKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descFwdCountLines, in, p, expandFwdCountLinesArgs)
+	return genrt.NewQuery(descFwdCountLines, in, p, expandFwdCountLinesArgs)
 }
 
 func scanFwdCountLinesRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -5617,15 +5617,15 @@ func (q *Queries) FwdCountLines(ctx context.Context, args FwdCountLinesParams, o
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdCountLinesKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdCountLinesParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdCountLines.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdCountLines, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdCountLines.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdCountLines, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5638,23 +5638,23 @@ func (q *Queries) FwdCountLines(ctx context.Context, args FwdCountLinesParams, o
 	return item, nil
 }
 
-func (pl *Pipeline) FwdCountLines(pa FwdCountLinesPipelineParams, opts ...FwdCountLinesOption) *runtime.RowFuture[int64] {
+func (pl *Pipeline) FwdCountLines(pa FwdCountLinesPipelineParams, opts ...FwdCountLinesOption) *sqlgen.RowFuture[int64] {
 	p, optErr := newParamsFwdCountLines(paramsFwdCountLines{FwdCountLinesParams: FwdCountLinesParams{}}, opts)
 	vk, colMask, flagMask, approxArgs := computeFwdCountLinesKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandFwdCountLinesPipelineParams(argBuf, sqlDialect, p, pl.p, pa.OrderID)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := rt.QueueRow(pl.p, descFwdCountLines.StmtID, descFwdCountLines, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanFwdCountLinesRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descFwdCountLines.StmtID, descFwdCountLines, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanFwdCountLinesRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsFwdLineSkus struct {
@@ -5662,24 +5662,24 @@ type paramsFwdLineSkus struct {
 	MinQty  int64
 }
 
-var descFwdLineSkus = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdLineSkus = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "FwdLineSkus",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"sku"},
 	SortKeyMods: []string{""},
 	StaticSQL:   "SELECT sku FROM fwd_lines WHERE order_id = ? AND qty >= ? ORDER BY sku",
 	Segments:    []string{"SELECT sku ", "FROM fwd_lines WHERE order_id = ", " AND qty >= ", " ", "ORDER BY sku"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotSelectGuardHaving},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandFwdLineSkusParams(dst *[]any, dialect rt.Dialect, p paramsFwdLineSkus) error {
+func expandFwdLineSkusParams(dst *[]any, dialect genrt.Dialect, p paramsFwdLineSkus) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.OrderID)
@@ -5687,42 +5687,42 @@ func expandFwdLineSkusParams(dst *[]any, dialect rt.Dialect, p paramsFwdLineSkus
 	return nil
 }
 
-func expandFwdLineSkusPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdLineSkus, h *rt.Pipeline, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[int64]) error {
+func expandFwdLineSkusPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdLineSkus, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64], fwd1 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdLineSkus", "OrderID", fwd0))
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdLineSkus", "MinQty", fwd1))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdLineSkus", "OrderID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdLineSkus", "MinQty", fwd1))
 	return nil
 }
 
-func expandFwdLineSkusArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdLineSkusArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdLineSkusParams(dst, dialect, params.(paramsFwdLineSkus))
 }
 
-func computeFwdLineSkusKey(p paramsFwdLineSkus) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdLineSkusKey(p paramsFwdLineSkus) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descFwdLineSkus.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdLineSkus.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// FwdLineSkusQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FwdLineSkusQuery(orderID int64, minQty int64) runtime.Query {
+// FwdLineSkusQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func FwdLineSkusQuery(orderID int64, minQty int64) sqlgen.Query {
 	p := paramsFwdLineSkus{
 		OrderID: orderID,
 		MinQty:  minQty,
 	}
 	_, colMask, flagMask, _ := computeFwdLineSkusKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descFwdLineSkus, in, p, expandFwdLineSkusArgs)
+	return genrt.NewQuery(descFwdLineSkus, in, p, expandFwdLineSkusArgs)
 }
 
 func scanFwdLineSkusRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
@@ -5738,7 +5738,7 @@ func scanFwdLineSkusRow(scanner interface{ Scan(...any) error }, dst *string, co
 }
 
 func (q *Queries) FwdLineSkus(ctx context.Context, orderID int64, minQty int64) ([]string, error) {
-	return runtime.AppendTo(nil, q.FwdLineSkusSeq(ctx, orderID, minQty))
+	return sqlgen.AppendTo(nil, q.FwdLineSkusSeq(ctx, orderID, minQty))
 }
 
 func (q *Queries) FwdLineSkusSeq(ctx context.Context, orderID int64, minQty int64) iter.Seq2[string, error] {
@@ -5750,24 +5750,24 @@ func (q *Queries) FwdLineSkusSeq(ctx context.Context, orderID int64, minQty int6
 		}
 		vk, colMask, flagMask, approxArgs := computeFwdLineSkusKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		_ = expandFwdLineSkusParams(argBuf, sqlDialect, p)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdLineSkus.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descFwdLineSkus, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdLineSkus.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descFwdLineSkus, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item string
 		for sqlRows.Next() {
 			if err := scanFwdLineSkusRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -5776,31 +5776,31 @@ func (q *Queries) FwdLineSkusSeq(ctx context.Context, orderID int64, minQty int6
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) FwdLineSkus(orderID runtime.Arg[int64], minQty runtime.Arg[int64]) *runtime.SliceFuture[string] {
+func (pl *Pipeline) FwdLineSkus(orderID sqlgen.Arg[int64], minQty sqlgen.Arg[int64]) *sqlgen.SliceFuture[string] {
 	p := paramsFwdLineSkus{}
 	vk, colMask, flagMask, approxArgs := computeFwdLineSkusKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdLineSkusPipelineParams(argBuf, sqlDialect, p, pl.p, orderID, minQty)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[9]
 	}
-	fut := rt.QueueSlice(pl.p, descFwdLineSkus.StmtID, descFwdLineSkus, in, vk, slot, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *string) error { return scanFwdLineSkusRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descFwdLineSkus.StmtID, descFwdLineSkus, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanFwdLineSkusRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
-	return (*runtime.SliceFuture[string])(fut)
+	return (*sqlgen.SliceFuture[string])(fut)
 }
 
 type paramsFwdSumQty struct {
@@ -5810,7 +5810,7 @@ type paramsFwdSumQty struct {
 
 // FwdSumQtyOption is an option of FwdSumQty: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by ForOrder. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type FwdSumQtyOption interface {
 	FwdSumQtyPipelineOption
 	isFwdSumQtyOption()
@@ -5828,12 +5828,12 @@ func newParamsFwdSumQty(p paramsFwdSumQty, opts []FwdSumQtyOption) (paramsFwdSum
 		switch o_ := opt_.(type) {
 		case block_ForOrder:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.FwdSumQty", "ForOrder", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.FwdSumQty", "ForOrder", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.ForID = o_.forID_
 		default:
-			return p, rt.ArgumentError("gen_test.FwdSumQty", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.FwdSumQty", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -5841,7 +5841,7 @@ func newParamsFwdSumQty(p paramsFwdSumQty, opts []FwdSumQtyOption) (paramsFwdSum
 
 // forwardedFwdSumQty holds the Arg[T] values of the blocks of a pipeline operation of FwdSumQty.
 type forwardedFwdSumQty struct {
-	ForID runtime.Arg[int64]
+	ForID sqlgen.Arg[int64]
 }
 
 // newPipelineParamsFwdSumQty returns p with the options of a call of FwdSumQty applied.
@@ -5851,44 +5851,44 @@ func newPipelineParamsFwdSumQty(p paramsFwdSumQty, opts []FwdSumQtyPipelineOptio
 		switch o_ := opt_.(type) {
 		case block_ForOrder:
 			if p.blocks&(1<<0) != 0 {
-				return p, f_, rt.ArgumentError("gen_test.FwdSumQty", "ForOrder", "option passed twice")
+				return p, f_, genrt.ArgumentError("gen_test.FwdSumQty", "ForOrder", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.ForID = o_.forID_
-			f_.ForID = runtime.Val(o_.forID_)
+			f_.ForID = sqlgen.Val(o_.forID_)
 		case block_ForOrderArg:
 			if p.blocks&(1<<0) != 0 {
-				return p, f_, rt.ArgumentError("gen_test.FwdSumQty", "ForOrder", "option passed twice")
+				return p, f_, genrt.ArgumentError("gen_test.FwdSumQty", "ForOrder", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			f_.ForID = o_.forID_
 		default:
-			return p, f_, rt.ArgumentError("gen_test.FwdSumQty", "opts", "nil option, or a value no option constructor of this package made")
+			return p, f_, genrt.ArgumentError("gen_test.FwdSumQty", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, f_, nil
 }
 
-var descFwdSumQty = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdSumQty = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "FwdSumQty",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT COALESCE(SUM(qty), 0) AS n ", "FROM fwd_lines WHERE 1=1 ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND order_id = ", ""},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"n"},
 	ResultExpr: "COALESCE(SUM(qty), 0)",
 })
 
-func expandFwdSumQtyParams(dst *[]any, dialect rt.Dialect, p paramsFwdSumQty) error {
+func expandFwdSumQtyParams(dst *[]any, dialect genrt.Dialect, p paramsFwdSumQty) error {
 	_ = dialect
 	_ = p
 	if p.blocks&(1<<0) != 0 {
@@ -5897,43 +5897,43 @@ func expandFwdSumQtyParams(dst *[]any, dialect rt.Dialect, p paramsFwdSumQty) er
 	return nil
 }
 
-func expandFwdSumQtyPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdSumQty, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandFwdSumQtyPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdSumQty, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	if p.blocks&(1<<0) != 0 {
-		*dst = append(*dst, rt.BindArg(h, "gen_test.FwdSumQty", "ForID", fwd0))
+		*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdSumQty", "ForID", fwd0))
 	}
 	return nil
 }
 
-func expandFwdSumQtyArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdSumQtyArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdSumQtyParams(dst, dialect, params.(paramsFwdSumQty))
 }
 
-func computeFwdSumQtyKey(p paramsFwdSumQty) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdSumQtyKey(p paramsFwdSumQty) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descFwdSumQty.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdSumQty.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// FwdSumQtyQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FwdSumQtyQuery(opts ...FwdSumQtyOption) runtime.Query {
+// FwdSumQtyQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func FwdSumQtyQuery(opts ...FwdSumQtyOption) sqlgen.Query {
 	p, optErr := newParamsFwdSumQty(paramsFwdSumQty{}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeFwdSumQtyKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descFwdSumQty, in, p, expandFwdSumQtyArgs)
+	return genrt.NewQuery(descFwdSumQty, in, p, expandFwdSumQtyArgs)
 }
 
 func scanFwdSumQtyRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -5956,15 +5956,15 @@ func (q *Queries) FwdSumQty(ctx context.Context, opts ...FwdSumQtyOption) (int64
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSumQtyKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSumQtyParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSumQty.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdSumQty, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdSumQty.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdSumQty, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -5977,23 +5977,23 @@ func (q *Queries) FwdSumQty(ctx context.Context, opts ...FwdSumQtyOption) (int64
 	return item, nil
 }
 
-func (pl *Pipeline) FwdSumQty(opts ...FwdSumQtyPipelineOption) *runtime.RowFuture[int64] {
+func (pl *Pipeline) FwdSumQty(opts ...FwdSumQtyPipelineOption) *sqlgen.RowFuture[int64] {
 	p, bfwd, optErr := newPipelineParamsFwdSumQty(paramsFwdSumQty{}, opts)
 	vk, colMask, flagMask, approxArgs := computeFwdSumQtyKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandFwdSumQtyPipelineParams(argBuf, sqlDialect, p, pl.p, bfwd.ForID)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := rt.QueueRow(pl.p, descFwdSumQty.StmtID, descFwdSumQty, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanFwdSumQtyRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descFwdSumQty.StmtID, descFwdSumQty, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanFwdSumQtyRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsCountUsersWithRoles struct {
@@ -6003,7 +6003,7 @@ type paramsCountUsersWithRoles struct {
 
 // CountUsersWithRolesOption is an option of CountUsersWithRoles: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by WithRoles. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type CountUsersWithRolesOption interface {
 	isCountUsersWithRolesOption()
 }
@@ -6014,44 +6014,44 @@ func newParamsCountUsersWithRoles(p paramsCountUsersWithRoles, opts []CountUsers
 		switch o_ := opt_.(type) {
 		case block_WithRoles:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.CountUsersWithRoles", "WithRoles", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.CountUsersWithRoles", "WithRoles", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Roles = o_.roles_
 		default:
-			return p, rt.ArgumentError("gen_test.CountUsersWithRoles", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.CountUsersWithRoles", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descCountUsersWithRoles = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descCountUsersWithRoles = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "CountUsersWithRoles",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT COUNT(*) AS n ", "FROM users WHERE 1=1 ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND role IN (", ") "},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotSlice},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotSlice},
 			},
 			NumSlices: 1,
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"n"},
 	ResultExpr: "COUNT(*)",
 	NumSlices:  1,
 })
 
-func expandCountUsersWithRolesParams(dst *[]any, dialect rt.Dialect, p paramsCountUsersWithRoles) error {
+func expandCountUsersWithRolesParams(dst *[]any, dialect genrt.Dialect, p paramsCountUsersWithRoles) error {
 	_ = dialect
 	_ = p
 	if p.blocks&(1<<0) != 0 {
 		if len(p.Roles) == 0 {
-			return rt.EmptySliceError("gen_test.CountUsersWithRoles", "Roles")
+			return genrt.EmptySliceError("gen_test.CountUsersWithRoles", "Roles")
 		}
 		for _, v := range p.Roles {
 			*dst = append(*dst, v)
@@ -6060,44 +6060,44 @@ func expandCountUsersWithRolesParams(dst *[]any, dialect rt.Dialect, p paramsCou
 	return nil
 }
 
-func expandCountUsersWithRolesArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandCountUsersWithRolesArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandCountUsersWithRolesParams(dst, dialect, params.(paramsCountUsersWithRoles))
 }
 
-func computeCountUsersWithRolesKey(p paramsCountUsersWithRoles) (rt.VariantKey, uint64, uint64, int) {
+func computeCountUsersWithRolesKey(p paramsCountUsersWithRoles) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	if p.blocks&(1<<0) != 0 {
 		d0 = uint64(len(p.Roles))
 		approxArgs += len(p.Roles)
 	}
-	vk := rt.MakeVariantKey(descCountUsersWithRoles.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descCountUsersWithRoles.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// CountUsersWithRolesQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func CountUsersWithRolesQuery(opts ...CountUsersWithRolesOption) runtime.Query {
+// CountUsersWithRolesQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CountUsersWithRolesQuery(opts ...CountUsersWithRolesOption) sqlgen.Query {
 	p, optErr := newParamsCountUsersWithRoles(paramsCountUsersWithRoles{}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeCountUsersWithRolesKey(p)
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.Roles)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return rt.NewQuery(descCountUsersWithRoles, in, p, expandCountUsersWithRolesArgs)
+	return genrt.NewQuery(descCountUsersWithRoles, in, p, expandCountUsersWithRolesArgs)
 }
 
 func scanCountUsersWithRolesRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -6120,8 +6120,8 @@ func (q *Queries) CountUsersWithRoles(ctx context.Context, opts ...CountUsersWit
 	}
 	vk, colMask, flagMask, approxArgs := computeCountUsersWithRolesKey(p)
 	_ = colMask
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	if err := expandCountUsersWithRolesParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
@@ -6129,13 +6129,13 @@ func (q *Queries) CountUsersWithRoles(ctx context.Context, opts ...CountUsersWit
 	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.Roles)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	defer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountUsersWithRoles.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCountUsersWithRoles, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountUsersWithRoles.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCountUsersWithRoles, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -6148,10 +6148,10 @@ func (q *Queries) CountUsersWithRoles(ctx context.Context, opts ...CountUsersWit
 	return item, nil
 }
 
-func (pl *Pipeline) CountUsersWithRoles(opts ...CountUsersWithRolesOption) *runtime.RowFuture[int64] {
+func (pl *Pipeline) CountUsersWithRoles(opts ...CountUsersWithRolesOption) *sqlgen.RowFuture[int64] {
 	p, optErr := newParamsCountUsersWithRoles(paramsCountUsersWithRoles{}, opts)
 	vk, colMask, flagMask, approxArgs := computeCountUsersWithRolesKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandCountUsersWithRolesParams(argBuf, sqlDialect, p)
@@ -6160,15 +6160,15 @@ func (pl *Pipeline) CountUsersWithRoles(opts ...CountUsersWithRolesOption) *runt
 	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.Roles)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := rt.QueueRow(pl.p, descCountUsersWithRoles.StmtID, descCountUsersWithRoles, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCountUsersWithRolesRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descCountUsersWithRoles.StmtID, descCountUsersWithRoles, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCountUsersWithRolesRow(rs, dst, colMask) },
 	)
-	return (*runtime.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsImportFwdOrders struct {
@@ -6178,7 +6178,7 @@ type paramsImportFwdOrders struct {
 
 // ImportFwdOrdersOption is an option of ImportFwdOrders: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by SkipConflicts. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type ImportFwdOrdersOption interface {
 	isImportFwdOrdersOption()
 }
@@ -6189,37 +6189,37 @@ func newParamsImportFwdOrders(p paramsImportFwdOrders, opts []ImportFwdOrdersOpt
 		switch opt_.(type) {
 		case block_SkipConflicts:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.ImportFwdOrders", "SkipConflicts", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.ImportFwdOrders", "SkipConflicts", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 		default:
-			return p, rt.ArgumentError("gen_test.ImportFwdOrders", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.ImportFwdOrders", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descImportFwdOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descImportFwdOrders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "ImportFwdOrders",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbInsert,
+	StmtVerb: genrt.VerbInsert,
 	Segments: []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\n", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotInsertTupleValuesClose},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" ON CONFLICT DO NOTHING "},
 		}},
 	},
 	NumTuples: 1,
 })
 
-func expandImportFwdOrdersParams(dst *[]any, dialect rt.Dialect, p paramsImportFwdOrders) error {
+func expandImportFwdOrdersParams(dst *[]any, dialect genrt.Dialect, p paramsImportFwdOrders) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.ImportFwdOrders", "Rows")
+		return genrt.EmptySliceError("gen_test.ImportFwdOrders", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
@@ -6230,18 +6230,18 @@ func expandImportFwdOrdersParams(dst *[]any, dialect rt.Dialect, p paramsImportF
 	return nil
 }
 
-func computeImportFwdOrdersKey(p paramsImportFwdOrders) (rt.VariantKey, uint64, uint64, int) {
+func computeImportFwdOrdersKey(p paramsImportFwdOrders) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := rt.MakeVariantKey(descImportFwdOrders.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descImportFwdOrders.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -6253,11 +6253,11 @@ func (q *Queries) ImportFwdOrders(ctx context.Context, rows []FwdOrderRow, opts 
 		return nil, optErr
 	}
 	if len(rows) == 0 {
-		return rt.BatchExecResult{}, nil
+		return genrt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	_, colMask, flagMask, _ := computeImportFwdOrdersKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descImportFwdOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -6268,11 +6268,11 @@ func (q *Queries) ImportFwdOrders(ctx context.Context, rows []FwdOrderRow, opts 
 		if err != nil {
 			return nil, err
 		}
-		txCache = rt.NewTxStmtCache(autoTx)
+		txCache = genrt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes genrt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -6282,59 +6282,59 @@ func (q *Queries) ImportFwdOrders(ctx context.Context, rows []FwdOrderRow, opts 
 		chunkP := p
 		chunkP.Rows = chunkRows
 		vk, _, _, approxArgs := computeImportFwdOrdersKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
 		_ = expandImportFwdOrdersParams(argBuf, sqlDialect, chunkP)
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Rows)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descImportFwdOrders.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportFwdOrders, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
 	return batchRes, nil
 }
 
-func (pl *Pipeline) ImportFwdOrders(rows []FwdOrderRow, opts ...ImportFwdOrdersOption) *runtime.ExecFuture {
+func (pl *Pipeline) ImportFwdOrders(rows []FwdOrderRow, opts ...ImportFwdOrdersOption) *sqlgen.ExecFuture {
 	p, optErr := newParamsImportFwdOrders(paramsImportFwdOrders{
 		Rows: rows,
 	}, opts)
 	if len(rows) == 0 && optErr == nil {
-		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
+		return (*sqlgen.ExecFuture)(pl.p.QueueExecNoop())
 	}
 	vk, colMask, flagMask, approxArgs := computeImportFwdOrdersKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandImportFwdOrdersParams(argBuf, sqlDialect, p)
 	}
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportFwdOrders", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ImportFwdOrders", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := pl.p.QueueExec(descImportFwdOrders.StmtID, descImportFwdOrders, in, vk, nil, argBuf, expandErr)
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // ImportFwdOrdersStream runs ImportFwdOrders over the rows rows pulled from seq, in chunks, and sums the results.
@@ -6342,7 +6342,7 @@ func (pl *Pipeline) ImportFwdOrders(rows []FwdOrderRow, opts ...ImportFwdOrdersO
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) ImportFwdOrdersStream(ctx context.Context, seq iter.Seq2[FwdOrderRow, error], opts ...ImportFwdOrdersOption) (sql.Result, error) {
 	if seq == nil {
-		return nil, runtime.ErrNilArgument
+		return nil, sqlgen.ErrNilArgument
 	}
 	opts = append([]ImportFwdOrdersOption(nil), opts...)
 	if _, optErr := newParamsImportFwdOrders(paramsImportFwdOrders{}, opts); optErr != nil {
@@ -6356,8 +6356,8 @@ func (q *Queries) ImportFwdOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 		*bufPtr = chunk[:0]
 		fwdOrderRowChunkPool.Put(bufPtr)
 	}()
-	var batchRes rt.BatchExecResult
-	defer rt.BeginParts(q.txCache, true).End()
+	var batchRes genrt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -6366,7 +6366,7 @@ func (q *Queries) ImportFwdOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 		if err != nil {
 			return err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}
@@ -6394,7 +6394,7 @@ type paramsImportFwdOrderIDs struct {
 
 // ImportFwdOrderIDsOption is an option of ImportFwdOrderIDs: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by SkipConflicts. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type ImportFwdOrderIDsOption interface {
 	isImportFwdOrderIDsOption()
 }
@@ -6405,39 +6405,39 @@ func newParamsImportFwdOrderIDs(p paramsImportFwdOrderIDs, opts []ImportFwdOrder
 		switch opt_.(type) {
 		case block_SkipConflicts:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.ImportFwdOrderIDs", "SkipConflicts", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.ImportFwdOrderIDs", "SkipConflicts", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 		default:
-			return p, rt.ArgumentError("gen_test.ImportFwdOrderIDs", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.ImportFwdOrderIDs", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descImportFwdOrderIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descImportFwdOrderIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "ImportFwdOrderIDs",
 	Package:      "gen_test",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\n", "\nRETURNING id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotInsertTupleValuesClose},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" ON CONFLICT DO NOTHING "},
 		}},
-		{Kind: rt.SlotColPreds},
+		{Kind: genrt.SlotColPreds},
 	},
 	NumTuples: 1,
 })
 
-func expandImportFwdOrderIDsParams(dst *[]any, dialect rt.Dialect, p paramsImportFwdOrderIDs) error {
+func expandImportFwdOrderIDsParams(dst *[]any, dialect genrt.Dialect, p paramsImportFwdOrderIDs) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.ImportFwdOrderIDs", "Rows")
+		return genrt.EmptySliceError("gen_test.ImportFwdOrderIDs", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
@@ -6448,22 +6448,22 @@ func expandImportFwdOrderIDsParams(dst *[]any, dialect rt.Dialect, p paramsImpor
 	return nil
 }
 
-func expandImportFwdOrderIDsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandImportFwdOrderIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandImportFwdOrderIDsParams(dst, dialect, params.(paramsImportFwdOrderIDs))
 }
 
-func computeImportFwdOrderIDsKey(p paramsImportFwdOrderIDs) (rt.VariantKey, uint64, uint64, int) {
+func computeImportFwdOrderIDsKey(p paramsImportFwdOrderIDs) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := rt.MakeVariantKey(descImportFwdOrderIDs.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descImportFwdOrderIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -6504,13 +6504,13 @@ func (q *Queries) ImportFwdOrderIDs(ctx context.Context, rows []FwdOrderRow, opt
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.ImportFwdOrderIDsSeq(ctx, rows, opts...))
+	out, err := sqlgen.AppendTo(nil, targetQ.ImportFwdOrderIDsSeq(ctx, rows, opts...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -6532,13 +6532,13 @@ func (q *Queries) ImportFwdOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 			return
 		}
 		_, colMask, flagMask, _ := computeImportFwdOrderIDsKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		firstChunk := q.cache.PlanBatchChunk(descImportFwdOrderIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -6548,18 +6548,18 @@ func (q *Queries) ImportFwdOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 			chunkP := p
 			chunkP.Rows = chunkRows
 			vk, _, _, approxArgs := computeImportFwdOrderIDsKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			_ = expandImportFwdOrderIDsParams(argBuf, sqlDialect, chunkP)
 			var tupleLensBuf [1]int
 			tupleLensBuf[0] = len(chunkP.Rows)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportFwdOrderIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportFwdOrderIDs, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6567,7 +6567,7 @@ func (q *Queries) ImportFwdOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 			var item int64
 			for sqlRows.Next() {
 				if err := scanImportFwdOrderIDsRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -6576,7 +6576,7 @@ func (q *Queries) ImportFwdOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6586,33 +6586,33 @@ func (q *Queries) ImportFwdOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 	}
 }
 
-func (pl *Pipeline) ImportFwdOrderIDs(rows []FwdOrderRow, opts ...ImportFwdOrderIDsOption) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) ImportFwdOrderIDs(rows []FwdOrderRow, opts ...ImportFwdOrderIDsOption) *sqlgen.SliceFuture[int64] {
 	p, optErr := newParamsImportFwdOrderIDs(paramsImportFwdOrderIDs{
 		Rows: rows,
 	}, opts)
 	if len(rows) == 0 && optErr == nil {
-		return (*runtime.SliceFuture[int64])(rt.QueueSliceNoop[int64](pl.p, descImportFwdOrderIDs))
+		return (*sqlgen.SliceFuture[int64])(genrt.QueueSliceNoop[int64](pl.p, descImportFwdOrderIDs))
 	}
 	vk, colMask, flagMask, approxArgs := computeImportFwdOrderIDsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandImportFwdOrderIDsParams(argBuf, sqlDialect, p)
 	}
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportFwdOrderIDs", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ImportFwdOrderIDs", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descImportFwdOrderIDs.StmtID, descImportFwdOrderIDs, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanImportFwdOrderIDsRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descImportFwdOrderIDs.StmtID, descImportFwdOrderIDs, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanImportFwdOrderIDsRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[int64])(fut)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 // ImportFwdOrderIDsStreamSeq runs ImportFwdOrderIDs over the rows rows pulled from seq, in chunks, and yields their rows in order.
@@ -6622,7 +6622,7 @@ func (q *Queries) ImportFwdOrderIDsStreamSeq(ctx context.Context, seq iter.Seq2[
 	return func(yield func(int64, error) bool) {
 		var zero int64
 		if seq == nil {
-			yield(zero, runtime.ErrNilArgument)
+			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
 		opts := append([]ImportFwdOrderIDsOption(nil), opts...)
@@ -6638,7 +6638,7 @@ func (q *Queries) ImportFwdOrderIDsStreamSeq(ctx context.Context, seq iter.Seq2[
 			*bufPtr = chunk[:0]
 			fwdOrderRowChunkPool.Put(bufPtr)
 		}()
-		defer rt.BeginParts(q.txCache, true).End()
+		defer genrt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -6675,12 +6675,12 @@ func (q *Queries) ImportFwdOrderIDsStreamSeq(ctx context.Context, seq iter.Seq2[
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) ImportFwdOrderIDsStream(ctx context.Context, seq iter.Seq2[FwdOrderRow, error], opts ...ImportFwdOrderIDsOption) ([]int64, error) {
-	return runtime.AppendTo(nil, q.ImportFwdOrderIDsStreamSeq(ctx, seq, opts...))
+	return sqlgen.AppendTo(nil, q.ImportFwdOrderIDsStreamSeq(ctx, seq, opts...))
 }
 
 // ImportFwdOrderPairsCols selects output columns of ImportFwdOrderPairs: OR the ImportFwdOrderPairsCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type ImportFwdOrderPairsCols uint64
 
 const (
@@ -6697,7 +6697,7 @@ type paramsImportFwdOrderPairs struct {
 
 // ImportFwdOrderPairsOption is an option of ImportFwdOrderPairs: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by SkipPairs, and ImportFwdOrderPairsCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type ImportFwdOrderPairsOption interface {
 	isImportFwdOrderPairsOption()
 }
@@ -6710,49 +6710,49 @@ func newParamsImportFwdOrderPairs(p paramsImportFwdOrderPairs, opts []ImportFwdO
 		switch o_ := opt_.(type) {
 		case block_SkipPairs:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.ImportFwdOrderPairs", "SkipPairs", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.ImportFwdOrderPairs", "SkipPairs", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 		case ImportFwdOrderPairsCols:
-			if err := rt.CheckCols("gen_test.ImportFwdOrderPairs", uint64(o_), uint64(ImportFwdOrderPairsColsAll)); err != nil {
+			if err := genrt.CheckCols("gen_test.ImportFwdOrderPairs", uint64(o_), uint64(ImportFwdOrderPairsColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.ArgumentError("gen_test.ImportFwdOrderPairs", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.ImportFwdOrderPairs", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descImportFwdOrderPairs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descImportFwdOrderPairs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "ImportFwdOrderPairs",
 	Package:      "gen_test",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\n", "\nRETURNING ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotInsertTupleValuesClose},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" ON CONFLICT DO NOTHING "},
 		}},
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
 	},
 	SelectColExprs: []string{"id", "total"},
 	NumTuples:      1,
 })
 
-func expandImportFwdOrderPairsParams(dst *[]any, dialect rt.Dialect, p paramsImportFwdOrderPairs) error {
+func expandImportFwdOrderPairsParams(dst *[]any, dialect genrt.Dialect, p paramsImportFwdOrderPairs) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.ImportFwdOrderPairs", uint64(p.SelectCols), uint64(ImportFwdOrderPairsColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.ImportFwdOrderPairs", uint64(p.SelectCols), uint64(ImportFwdOrderPairsColsAll)); err != nil {
 		return err
 	}
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.ImportFwdOrderPairs", "Rows")
+		return genrt.EmptySliceError("gen_test.ImportFwdOrderPairs", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
@@ -6763,11 +6763,11 @@ func expandImportFwdOrderPairsParams(dst *[]any, dialect rt.Dialect, p paramsImp
 	return nil
 }
 
-func expandImportFwdOrderPairsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandImportFwdOrderPairsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandImportFwdOrderPairsParams(dst, dialect, params.(paramsImportFwdOrderPairs))
 }
 
-func computeImportFwdOrderPairsKey(p paramsImportFwdOrderPairs) (rt.VariantKey, uint64, uint64, int) {
+func computeImportFwdOrderPairsKey(p paramsImportFwdOrderPairs) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & ImportFwdOrderPairsColsAll)
@@ -6775,14 +6775,14 @@ func computeImportFwdOrderPairsKey(p paramsImportFwdOrderPairs) (rt.VariantKey, 
 		colMask = 0
 	}
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := rt.MakeVariantKey(descImportFwdOrderPairs.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descImportFwdOrderPairs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -6822,7 +6822,7 @@ func (q *Queries) ImportFwdOrderPairs(ctx context.Context, rows []FwdOrderRow, o
 		return nil, nil
 	}
 	totalRows := len(rows)
-	if err := rt.CheckCols("gen_test.ImportFwdOrderPairs", uint64(p.SelectCols), uint64(ImportFwdOrderPairsColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.ImportFwdOrderPairs", uint64(p.SelectCols), uint64(ImportFwdOrderPairsColsAll)); err != nil {
 		return nil, err
 	}
 	_, colMask, flagMask, _ := computeImportFwdOrderPairsKey(p)
@@ -6839,13 +6839,13 @@ func (q *Queries) ImportFwdOrderPairs(ctx context.Context, rows []FwdOrderRow, o
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.ImportFwdOrderPairsSeq(ctx, rows, opts...))
+	out, err := sqlgen.AppendTo(nil, targetQ.ImportFwdOrderPairsSeq(ctx, rows, opts...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -6866,18 +6866,18 @@ func (q *Queries) ImportFwdOrderPairsSeq(ctx context.Context, rows []FwdOrderRow
 		if totalRows == 0 {
 			return
 		}
-		if err := rt.CheckCols("gen_test.ImportFwdOrderPairs", uint64(p.SelectCols), uint64(ImportFwdOrderPairsColsAll)); err != nil {
+		if err := genrt.CheckCols("gen_test.ImportFwdOrderPairs", uint64(p.SelectCols), uint64(ImportFwdOrderPairsColsAll)); err != nil {
 			yield(zero, err)
 			return
 		}
 		_, colMask, flagMask, _ := computeImportFwdOrderPairsKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		firstChunk := q.cache.PlanBatchChunk(descImportFwdOrderPairs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -6887,18 +6887,18 @@ func (q *Queries) ImportFwdOrderPairsSeq(ctx context.Context, rows []FwdOrderRow
 			chunkP := p
 			chunkP.Rows = chunkRows
 			vk, _, _, approxArgs := computeImportFwdOrderPairsKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			_ = expandImportFwdOrderPairsParams(argBuf, sqlDialect, chunkP)
 			var tupleLensBuf [1]int
 			tupleLensBuf[0] = len(chunkP.Rows)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportFwdOrderPairs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportFwdOrderPairs, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6906,7 +6906,7 @@ func (q *Queries) ImportFwdOrderPairsSeq(ctx context.Context, rows []FwdOrderRow
 			var item ImportFwdOrderPairsRow
 			for sqlRows.Next() {
 				if err := scanImportFwdOrderPairsRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -6915,7 +6915,7 @@ func (q *Queries) ImportFwdOrderPairsSeq(ctx context.Context, rows []FwdOrderRow
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6925,35 +6925,35 @@ func (q *Queries) ImportFwdOrderPairsSeq(ctx context.Context, rows []FwdOrderRow
 	}
 }
 
-func (pl *Pipeline) ImportFwdOrderPairs(rows []FwdOrderRow, opts ...ImportFwdOrderPairsOption) *runtime.SliceFuture[ImportFwdOrderPairsRow] {
+func (pl *Pipeline) ImportFwdOrderPairs(rows []FwdOrderRow, opts ...ImportFwdOrderPairsOption) *sqlgen.SliceFuture[ImportFwdOrderPairsRow] {
 	p, optErr := newParamsImportFwdOrderPairs(paramsImportFwdOrderPairs{
 		Rows: rows,
 	}, opts)
 	if len(rows) == 0 && optErr == nil {
-		return (*runtime.SliceFuture[ImportFwdOrderPairsRow])(rt.QueueSliceNoop[ImportFwdOrderPairsRow](pl.p, descImportFwdOrderPairs))
+		return (*sqlgen.SliceFuture[ImportFwdOrderPairsRow])(genrt.QueueSliceNoop[ImportFwdOrderPairsRow](pl.p, descImportFwdOrderPairs))
 	}
 	vk, colMask, flagMask, approxArgs := computeImportFwdOrderPairsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandImportFwdOrderPairsParams(argBuf, sqlDialect, p)
 	}
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "ImportFwdOrderPairs", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ImportFwdOrderPairs", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descImportFwdOrderPairs.StmtID, descImportFwdOrderPairs, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *ImportFwdOrderPairsRow) error {
+	fut := genrt.QueueSlice(pl.p, descImportFwdOrderPairs.StmtID, descImportFwdOrderPairs, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *ImportFwdOrderPairsRow) error {
 			return scanImportFwdOrderPairsRow(rs, dst, colMask)
 		},
 	)
-	return (*runtime.SliceFuture[ImportFwdOrderPairsRow])(fut)
+	return (*sqlgen.SliceFuture[ImportFwdOrderPairsRow])(fut)
 }
 
 // ImportFwdOrderPairsStreamSeq runs ImportFwdOrderPairs over the rows rows pulled from seq, in chunks, and yields their rows in order.
@@ -6963,7 +6963,7 @@ func (q *Queries) ImportFwdOrderPairsStreamSeq(ctx context.Context, seq iter.Seq
 	return func(yield func(ImportFwdOrderPairsRow, error) bool) {
 		var zero ImportFwdOrderPairsRow
 		if seq == nil {
-			yield(zero, runtime.ErrNilArgument)
+			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
 		opts := append([]ImportFwdOrderPairsOption(nil), opts...)
@@ -6979,7 +6979,7 @@ func (q *Queries) ImportFwdOrderPairsStreamSeq(ctx context.Context, seq iter.Seq
 			*bufPtr = chunk[:0]
 			fwdOrderRowChunkPool.Put(bufPtr)
 		}()
-		defer rt.BeginParts(q.txCache, true).End()
+		defer genrt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -7016,7 +7016,7 @@ func (q *Queries) ImportFwdOrderPairsStreamSeq(ctx context.Context, seq iter.Seq
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) ImportFwdOrderPairsStream(ctx context.Context, seq iter.Seq2[FwdOrderRow, error], opts ...ImportFwdOrderPairsOption) ([]ImportFwdOrderPairsRow, error) {
-	return runtime.AppendTo(nil, q.ImportFwdOrderPairsStreamSeq(ctx, seq, opts...))
+	return sqlgen.AppendTo(nil, q.ImportFwdOrderPairsStreamSeq(ctx, seq, opts...))
 }
 
 type paramsCollidingOptionField struct {
@@ -7026,7 +7026,7 @@ type paramsCollidingOptionField struct {
 
 // CollidingOptionFieldOption is an option of CollidingOptionField: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by ByMarker. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type CollidingOptionFieldOption interface {
 	isCollidingOptionFieldOption()
 }
@@ -7037,35 +7037,35 @@ func newParamsCollidingOptionField(p paramsCollidingOptionField, opts []Collidin
 		switch o_ := opt_.(type) {
 		case block_ByMarker:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.CollidingOptionField", "ByMarker", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.CollidingOptionField", "ByMarker", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.IsCollidingOptionFieldOption = o_.isCollidingOptionFieldOption_
 		default:
-			return p, rt.ArgumentError("gen_test.CollidingOptionField", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.CollidingOptionField", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descCollidingOptionField = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descCollidingOptionField = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "CollidingOptionField",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM fwd_orders WHERE 1=1 ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND total = ", " "},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
 
-func expandCollidingOptionFieldParams(dst *[]any, dialect rt.Dialect, p paramsCollidingOptionField) error {
+func expandCollidingOptionFieldParams(dst *[]any, dialect genrt.Dialect, p paramsCollidingOptionField) error {
 	_ = dialect
 	_ = p
 	if p.blocks&(1<<0) != 0 {
@@ -7074,34 +7074,34 @@ func expandCollidingOptionFieldParams(dst *[]any, dialect rt.Dialect, p paramsCo
 	return nil
 }
 
-func expandCollidingOptionFieldArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandCollidingOptionFieldArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandCollidingOptionFieldParams(dst, dialect, params.(paramsCollidingOptionField))
 }
 
-func computeCollidingOptionFieldKey(p paramsCollidingOptionField) (rt.VariantKey, uint64, uint64, int) {
+func computeCollidingOptionFieldKey(p paramsCollidingOptionField) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
-	vk := rt.MakeVariantKey(descCollidingOptionField.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descCollidingOptionField.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// CollidingOptionFieldQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func CollidingOptionFieldQuery(opts ...CollidingOptionFieldOption) runtime.Query {
+// CollidingOptionFieldQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CollidingOptionFieldQuery(opts ...CollidingOptionFieldOption) sqlgen.Query {
 	p, optErr := newParamsCollidingOptionField(paramsCollidingOptionField{}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeCollidingOptionFieldKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descCollidingOptionField, in, p, expandCollidingOptionFieldArgs)
+	return genrt.NewQuery(descCollidingOptionField, in, p, expandCollidingOptionFieldArgs)
 }
 
 func scanCollidingOptionFieldRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -7117,7 +7117,7 @@ func scanCollidingOptionFieldRow(scanner interface{ Scan(...any) error }, dst *i
 }
 
 func (q *Queries) CollidingOptionField(ctx context.Context, opts ...CollidingOptionFieldOption) ([]int64, error) {
-	return runtime.AppendTo(nil, q.CollidingOptionFieldSeq(ctx, opts...))
+	return sqlgen.AppendTo(nil, q.CollidingOptionFieldSeq(ctx, opts...))
 }
 
 func (q *Queries) CollidingOptionFieldSeq(ctx context.Context, opts ...CollidingOptionFieldOption) iter.Seq2[int64, error] {
@@ -7130,24 +7130,24 @@ func (q *Queries) CollidingOptionFieldSeq(ctx context.Context, opts ...Colliding
 		}
 		vk, colMask, flagMask, approxArgs := computeCollidingOptionFieldKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		_ = expandCollidingOptionFieldParams(argBuf, sqlDialect, p)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCollidingOptionField.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCollidingOptionField, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCollidingOptionField.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCollidingOptionField, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item int64
 		for sqlRows.Next() {
 			if err := scanCollidingOptionFieldRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -7156,29 +7156,29 @@ func (q *Queries) CollidingOptionFieldSeq(ctx context.Context, opts ...Colliding
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) CollidingOptionField(opts ...CollidingOptionFieldOption) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) CollidingOptionField(opts ...CollidingOptionFieldOption) *sqlgen.SliceFuture[int64] {
 	p, optErr := newParamsCollidingOptionField(paramsCollidingOptionField{}, opts)
 	vk, colMask, flagMask, approxArgs := computeCollidingOptionFieldKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandCollidingOptionFieldParams(argBuf, sqlDialect, p)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := rt.QueueSlice(pl.p, descCollidingOptionField.StmtID, descCollidingOptionField, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanCollidingOptionFieldRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descCollidingOptionField.StmtID, descCollidingOptionField, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCollidingOptionFieldRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[int64])(fut)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 type paramsImportFwdOrdersKeeping struct {
@@ -7189,7 +7189,7 @@ type paramsImportFwdOrdersKeeping struct {
 
 // ImportFwdOrdersKeepingOption is an option of ImportFwdOrdersKeeping: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by Overwrite. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type ImportFwdOrdersKeepingOption interface {
 	isImportFwdOrdersKeepingOption()
 }
@@ -7200,45 +7200,45 @@ func newParamsImportFwdOrdersKeeping(p paramsImportFwdOrdersKeeping, opts []Impo
 		switch o_ := opt_.(type) {
 		case block_Overwrite:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.ImportFwdOrdersKeeping", "Overwrite", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.ImportFwdOrdersKeeping", "Overwrite", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Keep = o_.keep_
 		default:
-			return p, rt.ArgumentError("gen_test.ImportFwdOrdersKeeping", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.ImportFwdOrdersKeeping", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descImportFwdOrdersKeeping = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descImportFwdOrdersKeeping = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "ImportFwdOrdersKeeping",
 	Package:      "gen_test",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO fwd_orders (id, customer, total) ", "", "", "\n", "\nRETURNING id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ", ", ""}, NumFields: 3}},
-		{Kind: rt.SlotInsertTupleValuesClose},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", ""}, NumFields: 3}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" ON CONFLICT (id) DO UPDATE SET total = excluded.total\n  WHERE fwd_orders.customer NOT IN (", ") "},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotSlice},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotSlice},
 			},
 			NumSlices: 1,
 		}},
-		{Kind: rt.SlotColPreds},
+		{Kind: genrt.SlotColPreds},
 	},
 	NumSlices: 1,
 	NumTuples: 1,
 })
 
-func expandImportFwdOrdersKeepingParams(dst *[]any, dialect rt.Dialect, p paramsImportFwdOrdersKeeping) error {
+func expandImportFwdOrdersKeepingParams(dst *[]any, dialect genrt.Dialect, p paramsImportFwdOrdersKeeping) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.ImportFwdOrdersKeeping", "Rows")
+		return genrt.EmptySliceError("gen_test.ImportFwdOrdersKeeping", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].ID)
@@ -7247,7 +7247,7 @@ func expandImportFwdOrdersKeepingParams(dst *[]any, dialect rt.Dialect, p params
 	}
 	if p.blocks&(1<<0) != 0 {
 		if len(p.Keep) == 0 {
-			return rt.EmptySliceError("gen_test.ImportFwdOrdersKeeping", "Keep")
+			return genrt.EmptySliceError("gen_test.ImportFwdOrdersKeeping", "Keep")
 		}
 		for _, v := range p.Keep {
 			*dst = append(*dst, v)
@@ -7256,17 +7256,17 @@ func expandImportFwdOrdersKeepingParams(dst *[]any, dialect rt.Dialect, p params
 	return nil
 }
 
-func expandImportFwdOrdersKeepingArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandImportFwdOrdersKeepingArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandImportFwdOrdersKeepingParams(dst, dialect, params.(paramsImportFwdOrdersKeeping))
 }
 
-func computeImportFwdOrdersKeepingKey(p paramsImportFwdOrdersKeeping) (rt.VariantKey, uint64, uint64, int) {
+func computeImportFwdOrdersKeepingKey(p paramsImportFwdOrdersKeeping) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
@@ -7276,7 +7276,7 @@ func computeImportFwdOrdersKeepingKey(p paramsImportFwdOrdersKeeping) (rt.Varian
 		d1 = uint64(len(p.Keep))
 		approxArgs += len(p.Keep)
 	}
-	vk := rt.MakeVariantKey(descImportFwdOrdersKeeping.StmtID, colMask, flagMask, orderKey, d0, d1)
+	vk := genrt.MakeVariantKey(descImportFwdOrdersKeeping.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -7303,7 +7303,7 @@ func (q *Queries) ImportFwdOrdersKeeping(ctx context.Context, rows []FwdKeepRow,
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	return runtime.AppendTo(nil, q.ImportFwdOrdersKeepingSeq(ctx, rows, opts...))
+	return sqlgen.AppendTo(nil, q.ImportFwdOrdersKeepingSeq(ctx, rows, opts...))
 }
 
 func (q *Queries) ImportFwdOrdersKeepingSeq(ctx context.Context, rows []FwdKeepRow, opts ...ImportFwdOrdersKeepingOption) iter.Seq2[int64, error] {
@@ -7321,8 +7321,8 @@ func (q *Queries) ImportFwdOrdersKeepingSeq(ctx context.Context, rows []FwdKeepR
 		}
 		vk, colMask, flagMask, approxArgs := computeImportFwdOrdersKeepingKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandImportFwdOrdersKeepingParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
@@ -7333,23 +7333,23 @@ func (q *Queries) ImportFwdOrdersKeepingSeq(ctx context.Context, rows []FwdKeepR
 		if p.blocks&(1<<0) != 0 {
 			sliceLensBuf[0] = len(p.Keep)
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 			TupleLens: tupleLensBuf[:],
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportFwdOrdersKeeping.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descImportFwdOrdersKeeping, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportFwdOrdersKeeping.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descImportFwdOrdersKeeping, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item int64
 		for sqlRows.Next() {
 			if err := scanImportFwdOrdersKeepingRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -7358,22 +7358,22 @@ func (q *Queries) ImportFwdOrdersKeepingSeq(ctx context.Context, rows []FwdKeepR
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) ImportFwdOrdersKeeping(rows []FwdKeepRow, opts ...ImportFwdOrdersKeepingOption) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) ImportFwdOrdersKeeping(rows []FwdKeepRow, opts ...ImportFwdOrdersKeepingOption) *sqlgen.SliceFuture[int64] {
 	p, optErr := newParamsImportFwdOrdersKeeping(paramsImportFwdOrdersKeeping{
 		Rows: rows,
 	}, opts)
 	if len(rows) == 0 && optErr == nil {
-		return (*runtime.SliceFuture[int64])(rt.QueueSliceNoop[int64](pl.p, descImportFwdOrdersKeeping))
+		return (*sqlgen.SliceFuture[int64])(genrt.QueueSliceNoop[int64](pl.p, descImportFwdOrdersKeeping))
 	}
 	vk, colMask, flagMask, approxArgs := computeImportFwdOrdersKeepingKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandImportFwdOrdersKeepingParams(argBuf, sqlDialect, p)
@@ -7384,21 +7384,21 @@ func (pl *Pipeline) ImportFwdOrdersKeeping(rows []FwdKeepRow, opts ...ImportFwdO
 	if p.blocks&(1<<0) != 0 {
 		sliceLensBuf[0] = len(p.Keep)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 		TupleLens: tupleLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descImportFwdOrdersKeeping.StmtID, descImportFwdOrdersKeeping, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanImportFwdOrdersKeepingRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descImportFwdOrdersKeeping.StmtID, descImportFwdOrdersKeeping, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanImportFwdOrdersKeepingRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[int64])(fut)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 // FwdOrdersAboveCols selects output columns of FwdOrdersAbove: OR the FwdOrdersAboveCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type FwdOrdersAboveCols uint64
 
 const (
@@ -7416,7 +7416,7 @@ type paramsFwdOrdersAbove struct {
 
 // FwdOrdersAboveOption is an option of FwdOrdersAbove: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by FromOrder, and FwdOrdersAboveCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type FwdOrdersAboveOption interface {
 	FwdOrdersAbovePipelineOption
 	isFwdOrdersAboveOption()
@@ -7437,17 +7437,17 @@ func newParamsFwdOrdersAbove(p paramsFwdOrdersAbove, opts []FwdOrdersAboveOption
 		switch o_ := opt_.(type) {
 		case block_FromOrder:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.FwdOrdersAbove", "FromOrder", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.FwdOrdersAbove", "FromOrder", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.FromID = o_.fromID_
 		case FwdOrdersAboveCols:
-			if err := rt.CheckCols("gen_test.FwdOrdersAbove", uint64(o_), uint64(FwdOrdersAboveColsAll)); err != nil {
+			if err := genrt.CheckCols("gen_test.FwdOrdersAbove", uint64(o_), uint64(FwdOrdersAboveColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.ArgumentError("gen_test.FwdOrdersAbove", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.FwdOrdersAbove", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -7455,7 +7455,7 @@ func newParamsFwdOrdersAbove(p paramsFwdOrdersAbove, opts []FwdOrdersAboveOption
 
 // forwardedFwdOrdersAbove holds the Arg[T] values of the blocks of a pipeline operation of FwdOrdersAbove.
 type forwardedFwdOrdersAbove struct {
-	FromID runtime.Arg[int64]
+	FromID sqlgen.Arg[int64]
 }
 
 // newPipelineParamsFwdOrdersAbove returns p with the options of a call of FwdOrdersAbove applied.
@@ -7465,56 +7465,56 @@ func newPipelineParamsFwdOrdersAbove(p paramsFwdOrdersAbove, opts []FwdOrdersAbo
 		switch o_ := opt_.(type) {
 		case block_FromOrder:
 			if p.blocks&(1<<0) != 0 {
-				return p, f_, rt.ArgumentError("gen_test.FwdOrdersAbove", "FromOrder", "option passed twice")
+				return p, f_, genrt.ArgumentError("gen_test.FwdOrdersAbove", "FromOrder", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.FromID = o_.fromID_
-			f_.FromID = runtime.Val(o_.fromID_)
+			f_.FromID = sqlgen.Val(o_.fromID_)
 		case block_FromOrderArg:
 			if p.blocks&(1<<0) != 0 {
-				return p, f_, rt.ArgumentError("gen_test.FwdOrdersAbove", "FromOrder", "option passed twice")
+				return p, f_, genrt.ArgumentError("gen_test.FwdOrdersAbove", "FromOrder", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			f_.FromID = o_.fromID_
 		case FwdOrdersAboveCols:
-			if err := rt.CheckCols("gen_test.FwdOrdersAbove", uint64(o_), uint64(FwdOrdersAboveColsAll)); err != nil {
+			if err := genrt.CheckCols("gen_test.FwdOrdersAbove", uint64(o_), uint64(FwdOrdersAboveColsAll)); err != nil {
 				return p, f_, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, f_, rt.ArgumentError("gen_test.FwdOrdersAbove", "opts", "nil option, or a value no option constructor of this package made")
+			return p, f_, genrt.ArgumentError("gen_test.FwdOrdersAbove", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, f_, nil
 }
 
-var descFwdOrdersAbove = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdOrdersAbove = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "FwdOrdersAbove",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
 	Segments:    []string{"SELECT ", " ", "FROM fwd_orders\nWHERE total > ", " ", " ", "ORDER BY id"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND id >= ", ""},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"id", "customer"},
 })
 
-func expandFwdOrdersAboveParams(dst *[]any, dialect rt.Dialect, p paramsFwdOrdersAbove) error {
+func expandFwdOrdersAboveParams(dst *[]any, dialect genrt.Dialect, p paramsFwdOrdersAbove) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.FwdOrdersAbove", uint64(p.SelectCols), uint64(FwdOrdersAboveColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.FwdOrdersAbove", uint64(p.SelectCols), uint64(FwdOrdersAboveColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Min)
@@ -7524,24 +7524,24 @@ func expandFwdOrdersAboveParams(dst *[]any, dialect rt.Dialect, p paramsFwdOrder
 	return nil
 }
 
-func expandFwdOrdersAbovePipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdOrdersAbove, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandFwdOrdersAbovePipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdOrdersAbove, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.FwdOrdersAbove", uint64(p.SelectCols), uint64(FwdOrdersAboveColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.FwdOrdersAbove", uint64(p.SelectCols), uint64(FwdOrdersAboveColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Min)
 	if p.blocks&(1<<0) != 0 {
-		*dst = append(*dst, rt.BindArg(h, "gen_test.FwdOrdersAbove", "FromID", fwd0))
+		*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdOrdersAbove", "FromID", fwd0))
 	}
 	return nil
 }
 
-func expandFwdOrdersAboveArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdOrdersAboveArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdOrdersAboveParams(dst, dialect, params.(paramsFwdOrdersAbove))
 }
 
-func computeFwdOrdersAboveKey(p paramsFwdOrdersAbove) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdOrdersAboveKey(p paramsFwdOrdersAbove) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FwdOrdersAboveColsAll)
@@ -7549,28 +7549,28 @@ func computeFwdOrdersAboveKey(p paramsFwdOrdersAbove) (rt.VariantKey, uint64, ui
 		colMask = 0
 	}
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descFwdOrdersAbove.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdOrdersAbove.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// FwdOrdersAboveQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FwdOrdersAboveQuery(minParam int64, opts ...FwdOrdersAboveOption) runtime.Query {
+// FwdOrdersAboveQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func FwdOrdersAboveQuery(minParam int64, opts ...FwdOrdersAboveOption) sqlgen.Query {
 	p, optErr := newParamsFwdOrdersAbove(paramsFwdOrdersAbove{
 		Min: minParam,
 	}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeFwdOrdersAboveKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descFwdOrdersAbove, in, p, expandFwdOrdersAboveArgs)
+	return genrt.NewQuery(descFwdOrdersAbove, in, p, expandFwdOrdersAboveArgs)
 }
 
 func scanFwdOrdersAboveRow(scanner interface{ Scan(...any) error }, dst *FwdOrdersAboveRow, colMask uint64) error {
@@ -7599,7 +7599,7 @@ func scanFwdOrdersAboveRow(scanner interface{ Scan(...any) error }, dst *FwdOrde
 }
 
 func (q *Queries) FwdOrdersAbove(ctx context.Context, minParam int64, opts ...FwdOrdersAboveOption) ([]FwdOrdersAboveRow, error) {
-	return runtime.AppendTo(nil, q.FwdOrdersAboveSeq(ctx, minParam, opts...))
+	return sqlgen.AppendTo(nil, q.FwdOrdersAboveSeq(ctx, minParam, opts...))
 }
 
 func (q *Queries) FwdOrdersAboveSeq(ctx context.Context, minParam int64, opts ...FwdOrdersAboveOption) iter.Seq2[FwdOrdersAboveRow, error] {
@@ -7614,27 +7614,27 @@ func (q *Queries) FwdOrdersAboveSeq(ctx context.Context, minParam int64, opts ..
 		}
 		vk, colMask, flagMask, approxArgs := computeFwdOrdersAboveKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFwdOrdersAboveParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdOrdersAbove.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdOrdersAbove, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdOrdersAbove.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdOrdersAbove, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FwdOrdersAboveRow
 		for sqlRows.Next() {
 			if err := scanFwdOrdersAboveRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -7643,37 +7643,39 @@ func (q *Queries) FwdOrdersAboveSeq(ctx context.Context, minParam int64, opts ..
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) FwdOrdersAbove(minParam int64, opts ...FwdOrdersAbovePipelineOption) *runtime.SliceFuture[FwdOrdersAboveRow] {
+func (pl *Pipeline) FwdOrdersAbove(minParam int64, opts ...FwdOrdersAbovePipelineOption) *sqlgen.SliceFuture[FwdOrdersAboveRow] {
 	p, bfwd, optErr := newPipelineParamsFwdOrdersAbove(paramsFwdOrdersAbove{
 		Min: minParam,
 	}, opts)
 	vk, colMask, flagMask, approxArgs := computeFwdOrdersAboveKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandFwdOrdersAbovePipelineParams(argBuf, sqlDialect, p, pl.p, bfwd.FromID)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := rt.QueueSlice(pl.p, descFwdOrdersAbove.StmtID, descFwdOrdersAbove, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FwdOrdersAboveRow) error { return scanFwdOrdersAboveRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descFwdOrdersAbove.StmtID, descFwdOrdersAbove, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *FwdOrdersAboveRow) error {
+			return scanFwdOrdersAboveRow(rs, dst, colMask)
+		},
 	)
 	pl.p.BindForwarded()
-	return (*runtime.SliceFuture[FwdOrdersAboveRow])(fut)
+	return (*sqlgen.SliceFuture[FwdOrdersAboveRow])(fut)
 }
 
 // FwdLinesOfOrderCols selects output columns of FwdLinesOfOrder: OR the FwdLinesOfOrderCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type FwdLinesOfOrderCols uint64
 
 const (
@@ -7696,7 +7698,7 @@ type paramsFwdLinesOfOrder struct {
 
 // FwdLinesOfOrderOption is an option of FwdLinesOfOrder: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by AtLeast. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type FwdLinesOfOrderOption interface {
 	FwdLinesOfOrderPipelineOption
 	isFwdLinesOfOrderOption()
@@ -7714,12 +7716,12 @@ func newParamsFwdLinesOfOrder(p paramsFwdLinesOfOrder, opts []FwdLinesOfOrderOpt
 		switch o_ := opt_.(type) {
 		case block_AtLeast:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.FwdLinesOfOrder", "AtLeast", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.FwdLinesOfOrder", "AtLeast", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.AtLeastQty = o_.atLeastQty_
 		default:
-			return p, rt.ArgumentError("gen_test.FwdLinesOfOrder", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.FwdLinesOfOrder", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -7727,7 +7729,7 @@ func newParamsFwdLinesOfOrder(p paramsFwdLinesOfOrder, opts []FwdLinesOfOrderOpt
 
 // forwardedFwdLinesOfOrder holds the Arg[T] values of the blocks of a pipeline operation of FwdLinesOfOrder.
 type forwardedFwdLinesOfOrder struct {
-	AtLeastQty runtime.Arg[int64]
+	AtLeastQty sqlgen.Arg[int64]
 }
 
 // newPipelineParamsFwdLinesOfOrder returns p with the options of a call of FwdLinesOfOrder applied.
@@ -7737,51 +7739,51 @@ func newPipelineParamsFwdLinesOfOrder(p paramsFwdLinesOfOrder, opts []FwdLinesOf
 		switch o_ := opt_.(type) {
 		case block_AtLeast:
 			if p.blocks&(1<<0) != 0 {
-				return p, f_, rt.ArgumentError("gen_test.FwdLinesOfOrder", "AtLeast", "option passed twice")
+				return p, f_, genrt.ArgumentError("gen_test.FwdLinesOfOrder", "AtLeast", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.AtLeastQty = o_.atLeastQty_
-			f_.AtLeastQty = runtime.Val(o_.atLeastQty_)
+			f_.AtLeastQty = sqlgen.Val(o_.atLeastQty_)
 		case block_AtLeastArg:
 			if p.blocks&(1<<0) != 0 {
-				return p, f_, rt.ArgumentError("gen_test.FwdLinesOfOrder", "AtLeast", "option passed twice")
+				return p, f_, genrt.ArgumentError("gen_test.FwdLinesOfOrder", "AtLeast", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			f_.AtLeastQty = o_.atLeastQty_
 		default:
-			return p, f_, rt.ArgumentError("gen_test.FwdLinesOfOrder", "opts", "nil option, or a value no option constructor of this package made")
+			return p, f_, genrt.ArgumentError("gen_test.FwdLinesOfOrder", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, f_, nil
 }
 
-var descFwdLinesOfOrder = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdLinesOfOrder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:        "FwdLinesOfOrder",
 	Package:     "gen_test",
-	StmtVerb:    rt.VerbSelect,
+	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
 	SortKeys:    []string{"sku"},
 	SortKeyMods: []string{""},
 	Segments:    []string{"SELECT ", " ", "FROM fwd_lines\nWHERE order_id = ", " ", " ", "ORDER BY sku"},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND qty >= ", ""},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	SelectColExprs: []string{"sku", "qty"},
 })
 
-func expandFwdLinesOfOrderParams(dst *[]any, dialect rt.Dialect, p paramsFwdLinesOfOrder) error {
+func expandFwdLinesOfOrderParams(dst *[]any, dialect genrt.Dialect, p paramsFwdLinesOfOrder) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.FwdLinesOfOrder", uint64(p.SelectCols), uint64(FwdLinesOfOrderColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.FwdLinesOfOrder", uint64(p.SelectCols), uint64(FwdLinesOfOrderColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.OrderID)
@@ -7791,32 +7793,32 @@ func expandFwdLinesOfOrderParams(dst *[]any, dialect rt.Dialect, p paramsFwdLine
 	return nil
 }
 
-// FwdLinesOfOrderPipelineParams is FwdLinesOfOrderParams for the Pipeline method: an Arg[T] parameter takes a value (runtime.Val, or
-// runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
-// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (runtime.ErrInvalidArgument).
+// FwdLinesOfOrderPipelineParams is FwdLinesOfOrderParams for the Pipeline method: an Arg[T] parameter takes a value (sqlgen.Val, or
+// sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
+// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (sqlgen.ErrInvalidArgument).
 type FwdLinesOfOrderPipelineParams struct {
-	OrderID    runtime.Arg[int64]
+	OrderID    sqlgen.Arg[int64]
 	SelectCols FwdLinesOfOrderCols
 }
 
-func expandFwdLinesOfOrderPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdLinesOfOrder, h *rt.Pipeline, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[int64]) error {
+func expandFwdLinesOfOrderPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdLinesOfOrder, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64], fwd1 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("gen_test.FwdLinesOfOrder", uint64(p.SelectCols), uint64(FwdLinesOfOrderColsAll)); err != nil {
+	if err := genrt.CheckCols("gen_test.FwdLinesOfOrder", uint64(p.SelectCols), uint64(FwdLinesOfOrderColsAll)); err != nil {
 		return err
 	}
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdLinesOfOrder", "OrderID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdLinesOfOrder", "OrderID", fwd0))
 	if p.blocks&(1<<0) != 0 {
-		*dst = append(*dst, rt.BindArg(h, "gen_test.FwdLinesOfOrder", "AtLeastQty", fwd1))
+		*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdLinesOfOrder", "AtLeastQty", fwd1))
 	}
 	return nil
 }
 
-func expandFwdLinesOfOrderArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdLinesOfOrderArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdLinesOfOrderParams(dst, dialect, params.(paramsFwdLinesOfOrder))
 }
 
-func computeFwdLinesOfOrderKey(p paramsFwdLinesOfOrder) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdLinesOfOrderKey(p paramsFwdLinesOfOrder) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FwdLinesOfOrderColsAll)
@@ -7824,26 +7826,26 @@ func computeFwdLinesOfOrderKey(p paramsFwdLinesOfOrder) (rt.VariantKey, uint64, 
 		colMask = 0
 	}
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
-	vk := rt.MakeVariantKey(descFwdLinesOfOrder.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdLinesOfOrder.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// FwdLinesOfOrderQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FwdLinesOfOrderQuery(args FwdLinesOfOrderParams, opts ...FwdLinesOfOrderOption) runtime.Query {
+// FwdLinesOfOrderQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func FwdLinesOfOrderQuery(args FwdLinesOfOrderParams, opts ...FwdLinesOfOrderOption) sqlgen.Query {
 	p, optErr := newParamsFwdLinesOfOrder(paramsFwdLinesOfOrder{FwdLinesOfOrderParams: args}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeFwdLinesOfOrderKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return rt.NewQuery(descFwdLinesOfOrder, in, p, expandFwdLinesOfOrderArgs)
+	return genrt.NewQuery(descFwdLinesOfOrder, in, p, expandFwdLinesOfOrderArgs)
 }
 
 func scanFwdLinesOfOrderRow(scanner interface{ Scan(...any) error }, dst *FwdLinesOfOrderRow, colMask uint64) error {
@@ -7872,7 +7874,7 @@ func scanFwdLinesOfOrderRow(scanner interface{ Scan(...any) error }, dst *FwdLin
 }
 
 func (q *Queries) FwdLinesOfOrder(ctx context.Context, args FwdLinesOfOrderParams, opts ...FwdLinesOfOrderOption) ([]FwdLinesOfOrderRow, error) {
-	return runtime.AppendTo(nil, q.FwdLinesOfOrderSeq(ctx, args, opts...))
+	return sqlgen.AppendTo(nil, q.FwdLinesOfOrderSeq(ctx, args, opts...))
 }
 
 func (q *Queries) FwdLinesOfOrderSeq(ctx context.Context, args FwdLinesOfOrderParams, opts ...FwdLinesOfOrderOption) iter.Seq2[FwdLinesOfOrderRow, error] {
@@ -7885,27 +7887,27 @@ func (q *Queries) FwdLinesOfOrderSeq(ctx context.Context, args FwdLinesOfOrderPa
 		}
 		vk, colMask, flagMask, approxArgs := computeFwdLinesOfOrderKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFwdLinesOfOrderParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdLinesOfOrder.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdLinesOfOrder, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdLinesOfOrder.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFwdLinesOfOrder, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item FwdLinesOfOrderRow
 		for sqlRows.Next() {
 			if err := scanFwdLinesOfOrderRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -7914,32 +7916,34 @@ func (q *Queries) FwdLinesOfOrderSeq(ctx context.Context, args FwdLinesOfOrderPa
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) FwdLinesOfOrder(pa FwdLinesOfOrderPipelineParams, opts ...FwdLinesOfOrderPipelineOption) *runtime.SliceFuture[FwdLinesOfOrderRow] {
+func (pl *Pipeline) FwdLinesOfOrder(pa FwdLinesOfOrderPipelineParams, opts ...FwdLinesOfOrderPipelineOption) *sqlgen.SliceFuture[FwdLinesOfOrderRow] {
 	p, bfwd, optErr := newPipelineParamsFwdLinesOfOrder(paramsFwdLinesOfOrder{FwdLinesOfOrderParams: FwdLinesOfOrderParams{
 		SelectCols: pa.SelectCols,
 	}}, opts)
 	vk, colMask, flagMask, approxArgs := computeFwdLinesOfOrderKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandFwdLinesOfOrderPipelineParams(argBuf, sqlDialect, p, pl.p, pa.OrderID, bfwd.AtLeastQty)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	fut := rt.QueueSlice(pl.p, descFwdLinesOfOrder.StmtID, descFwdLinesOfOrder, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *FwdLinesOfOrderRow) error { return scanFwdLinesOfOrderRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descFwdLinesOfOrder.StmtID, descFwdLinesOfOrder, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *FwdLinesOfOrderRow) error {
+			return scanFwdLinesOfOrderRow(rs, dst, colMask)
+		},
 	)
 	pl.p.BindForwarded()
-	return (*runtime.SliceFuture[FwdLinesOfOrderRow])(fut)
+	return (*sqlgen.SliceFuture[FwdLinesOfOrderRow])(fut)
 }
 
 // FwdOrdersByIDParams holds the required parameters of FwdOrdersByID; those of its optional blocks travel in their options.
@@ -7956,7 +7960,7 @@ type paramsFwdOrdersByID struct {
 
 // FwdOrdersByIDOption is an option of FwdOrdersByID: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by OfCustomer. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type FwdOrdersByIDOption interface {
 	isFwdOrdersByIDOption()
 }
@@ -7967,38 +7971,38 @@ func newParamsFwdOrdersByID(p paramsFwdOrdersByID, opts []FwdOrdersByIDOption) (
 		switch o_ := opt_.(type) {
 		case block_OfCustomer:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.FwdOrdersByID", "OfCustomer", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.FwdOrdersByID", "OfCustomer", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Customer = o_.customer_
 		default:
-			return p, rt.ArgumentError("gen_test.FwdOrdersByID", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.FwdOrdersByID", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descFwdOrdersByID = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdOrdersByID = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "FwdOrdersByID",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbSelect,
+	StmtVerb: genrt.VerbSelect,
 	Segments: []string{"SELECT id ", "FROM fwd_orders\nWHERE total >= ", " ", " AND id IN (", ")", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND customer = ", ""},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSlice},
-		{Kind: rt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	NumSlices: 1,
 })
 
-func expandFwdOrdersByIDParams(dst *[]any, dialect rt.Dialect, p paramsFwdOrdersByID) error {
+func expandFwdOrdersByIDParams(dst *[]any, dialect genrt.Dialect, p paramsFwdOrdersByID) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Min)
@@ -8006,7 +8010,7 @@ func expandFwdOrdersByIDParams(dst *[]any, dialect rt.Dialect, p paramsFwdOrders
 		*dst = append(*dst, p.Customer)
 	}
 	if len(p.IDs) == 0 {
-		return rt.EmptySliceError("gen_test.FwdOrdersByID", "IDs")
+		return genrt.EmptySliceError("gen_test.FwdOrdersByID", "IDs")
 	}
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
@@ -8014,40 +8018,40 @@ func expandFwdOrdersByIDParams(dst *[]any, dialect rt.Dialect, p paramsFwdOrders
 	return nil
 }
 
-func expandFwdOrdersByIDArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdOrdersByIDArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdOrdersByIDParams(dst, dialect, params.(paramsFwdOrdersByID))
 }
 
-func computeFwdOrdersByIDKey(p paramsFwdOrdersByID) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdOrdersByIDKey(p paramsFwdOrdersByID) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
 	d0 = uint64(len(p.IDs))
 	approxArgs += len(p.IDs)
-	vk := rt.MakeVariantKey(descFwdOrdersByID.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descFwdOrdersByID.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// FwdOrdersByIDQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func FwdOrdersByIDQuery(args FwdOrdersByIDParams, opts ...FwdOrdersByIDOption) runtime.Query {
+// FwdOrdersByIDQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func FwdOrdersByIDQuery(args FwdOrdersByIDParams, opts ...FwdOrdersByIDOption) sqlgen.Query {
 	p, optErr := newParamsFwdOrdersByID(paramsFwdOrdersByID{FwdOrdersByIDParams: args}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeFwdOrdersByIDKey(p)
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	return rt.NewQuery(descFwdOrdersByID, in, p, expandFwdOrdersByIDArgs)
+	return genrt.NewQuery(descFwdOrdersByID, in, p, expandFwdOrdersByIDArgs)
 }
 
 func scanFwdOrdersByIDRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
@@ -8082,13 +8086,13 @@ func (q *Queries) FwdOrdersByID(ctx context.Context, args FwdOrdersByIDParams, o
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.FwdOrdersByIDSeq(ctx, args, opts...))
+	out, err := sqlgen.AppendTo(nil, targetQ.FwdOrdersByIDSeq(ctx, args, opts...))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -8105,17 +8109,17 @@ func (q *Queries) FwdOrdersByIDSeq(ctx context.Context, args FwdOrdersByIDParams
 		}
 		totalRows := len(p.IDs)
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.FwdOrdersByID", "IDs"))
+			yield(zero, genrt.EmptySliceError("gen_test.FwdOrdersByID", "IDs"))
 			return
 		}
 		_, colMask, flagMask, _ := computeFwdOrdersByIDKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
 		firstChunk := q.cache.PlanBatchChunk(descFwdOrdersByID.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -8125,18 +8129,18 @@ func (q *Queries) FwdOrdersByIDSeq(ctx context.Context, args FwdOrdersByIDParams
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeFwdOrdersByIDKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			_ = expandFwdOrdersByIDParams(argBuf, sqlDialect, chunkP)
 			var sliceLensBuf [1]int
 			sliceLensBuf[0] = len(chunkP.IDs)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdOrdersByID.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFwdOrdersByID, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -8144,7 +8148,7 @@ func (q *Queries) FwdOrdersByIDSeq(ctx context.Context, args FwdOrdersByIDParams
 			var item int64
 			for sqlRows.Next() {
 				if err := scanFwdOrdersByIDRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -8153,7 +8157,7 @@ func (q *Queries) FwdOrdersByIDSeq(ctx context.Context, args FwdOrdersByIDParams
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -8163,38 +8167,38 @@ func (q *Queries) FwdOrdersByIDSeq(ctx context.Context, args FwdOrdersByIDParams
 	}
 }
 
-func (pl *Pipeline) FwdOrdersByID(args FwdOrdersByIDParams, opts ...FwdOrdersByIDOption) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) FwdOrdersByID(args FwdOrdersByIDParams, opts ...FwdOrdersByIDOption) *sqlgen.SliceFuture[int64] {
 	p, optErr := newParamsFwdOrdersByID(paramsFwdOrdersByID{FwdOrdersByIDParams: args}, opts)
 	vk, colMask, flagMask, approxArgs := computeFwdOrdersByIDKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandFwdOrdersByIDParams(argBuf, sqlDialect, p)
 	}
-	if len(p.IDs) > rt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FwdOrdersByID", Package: "gen_test", Items: len(p.IDs), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
+	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FwdOrdersByID", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.IDs)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descFwdOrdersByID.StmtID, descFwdOrdersByID, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanFwdOrdersByIDRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descFwdOrdersByID.StmtID, descFwdOrdersByID, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanFwdOrdersByIDRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[int64])(fut)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 // FwdOrdersByIDStreamSeq runs FwdOrdersByID over the IDs rows pulled from seq, in chunks, and yields their rows in order.
-// seq provides the rows: args.IDs must be empty (runtime.ErrInvalidArgument otherwise).
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+// seq provides the rows: args.IDs must be empty (sqlgen.ErrInvalidArgument otherwise).
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) FwdOrdersByIDStreamSeq(ctx context.Context, args FwdOrdersByIDParams, seq iter.Seq2[int64, error], opts ...FwdOrdersByIDOption) iter.Seq2[int64, error] {
 	return func(yield func(int64, error) bool) {
 		var zero int64
 		if seq == nil {
-			yield(zero, runtime.ErrNilArgument)
+			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
 		opts := append([]FwdOrdersByIDOption(nil), opts...)
@@ -8203,7 +8207,7 @@ func (q *Queries) FwdOrdersByIDStreamSeq(ctx context.Context, args FwdOrdersByID
 			return
 		}
 		if len(args.IDs) != 0 {
-			yield(zero, rt.ArgumentError("gen_test.FwdOrdersByID", "IDs", "must be empty: Stream takes the rows from seq"))
+			yield(zero, genrt.ArgumentError("gen_test.FwdOrdersByID", "IDs", "must be empty: Stream takes the rows from seq"))
 			return
 		}
 		totalRows := 0
@@ -8215,7 +8219,7 @@ func (q *Queries) FwdOrdersByIDStreamSeq(ctx context.Context, args FwdOrdersByID
 			*bufPtr = chunk[:0]
 			chunkPool_int64.Put(bufPtr)
 		}()
-		defer rt.BeginParts(q.txCache, true).End()
+		defer genrt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -8248,7 +8252,7 @@ func (q *Queries) FwdOrdersByIDStreamSeq(ctx context.Context, args FwdOrdersByID
 			}
 		}
 		if totalRows == 0 {
-			yield(zero, rt.EmptySliceError("gen_test.FwdOrdersByID", "IDs"))
+			yield(zero, genrt.EmptySliceError("gen_test.FwdOrdersByID", "IDs"))
 			return
 		}
 		_ = flushChunk()
@@ -8256,10 +8260,10 @@ func (q *Queries) FwdOrdersByIDStreamSeq(ctx context.Context, args FwdOrdersByID
 }
 
 // FwdOrdersByIDStream runs FwdOrdersByID over the IDs rows pulled from seq, in chunks, and returns their rows in order.
-// seq provides the rows: args.IDs must be empty (runtime.ErrInvalidArgument otherwise).
-// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.
+// seq provides the rows: args.IDs must be empty (sqlgen.ErrInvalidArgument otherwise).
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
 func (q *Queries) FwdOrdersByIDStream(ctx context.Context, args FwdOrdersByIDParams, seq iter.Seq2[int64, error], opts ...FwdOrdersByIDOption) ([]int64, error) {
-	return runtime.AppendTo(nil, q.FwdOrdersByIDStreamSeq(ctx, args, seq, opts...))
+	return sqlgen.AppendTo(nil, q.FwdOrdersByIDStreamSeq(ctx, args, seq, opts...))
 }
 
 type paramsFwdInsertNullableLine struct {
@@ -8268,22 +8272,22 @@ type paramsFwdInsertNullableLine struct {
 	Qty     int64
 }
 
-var descFwdInsertNullableLine = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdInsertNullableLine = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "FwdInsertNullableLine",
 	Package:   "gen_test",
-	StmtVerb:  rt.VerbInsert,
+	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO fwd_lines (order_id, sku, qty) VALUES (?, ?, ?)",
 	Segments:  []string{"INSERT INTO fwd_lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertValuesOpen},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotInsertValuesClose},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
 	},
 })
 
-func expandFwdInsertNullableLineParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertNullableLine) error {
+func expandFwdInsertNullableLineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdInsertNullableLine) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.OrderID)
@@ -8292,24 +8296,24 @@ func expandFwdInsertNullableLineParams(dst *[]any, dialect rt.Dialect, p paramsF
 	return nil
 }
 
-func expandFwdInsertNullableLinePipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdInsertNullableLine, h *rt.Pipeline, fwd0 runtime.Arg[*int64]) error {
+func expandFwdInsertNullableLinePipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdInsertNullableLine, h *genrt.Pipeline, fwd0 sqlgen.Arg[*int64]) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdInsertNullableLine", "OrderID", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdInsertNullableLine", "OrderID", fwd0))
 	*dst = append(*dst, p.SKU)
 	*dst = append(*dst, p.Qty)
 	return nil
 }
 
-func computeFwdInsertNullableLineKey(p paramsFwdInsertNullableLine) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdInsertNullableLineKey(p paramsFwdInsertNullableLine) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descFwdInsertNullableLine.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descFwdInsertNullableLine.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -8320,35 +8324,35 @@ func (q *Queries) FwdInsertNullableLine(ctx context.Context, orderID *int64, sku
 		Qty:     qty,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertNullableLineKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
-	defer rt.ReleaseArgs(argBuf)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdInsertNullableLineParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertNullableLine.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descFwdInsertNullableLine, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdInsertNullableLine.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descFwdInsertNullableLine, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) FwdInsertNullableLine(orderID runtime.Arg[*int64], sku string, qty int64) *runtime.ExecFuture {
+func (pl *Pipeline) FwdInsertNullableLine(orderID sqlgen.Arg[*int64], sku string, qty int64) *sqlgen.ExecFuture {
 	p := paramsFwdInsertNullableLine{
 		SKU: sku,
 		Qty: qty,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertNullableLineKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdInsertNullableLinePipelineParams(argBuf, sqlDialect, p, pl.p, orderID)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	var slot *atomic.Pointer[rt.ManagedStmt]
+	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[10]
 	}
 	fut := pl.p.QueueExec(descFwdInsertNullableLine.StmtID, descFwdInsertNullableLine, in, vk, slot, argBuf, expandErr)
 	pl.p.BindForwarded()
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 type paramsFwdUpsertOrders struct {
@@ -8360,7 +8364,7 @@ type paramsFwdUpsertOrders struct {
 
 // FwdUpsertOrdersOption is an option of FwdUpsertOrders: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by KeepAbove. A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type FwdUpsertOrdersOption interface {
 	FwdUpsertOrdersPipelineOption
 	isFwdUpsertOrdersOption()
@@ -8378,12 +8382,12 @@ func newParamsFwdUpsertOrders(p paramsFwdUpsertOrders, opts []FwdUpsertOrdersOpt
 		switch o_ := opt_.(type) {
 		case block_KeepAbove:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("gen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
+				return p, genrt.ArgumentError("gen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Floor = o_.floor_
 		default:
-			return p, rt.ArgumentError("gen_test.FwdUpsertOrders", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("gen_test.FwdUpsertOrders", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
@@ -8391,7 +8395,7 @@ func newParamsFwdUpsertOrders(p paramsFwdUpsertOrders, opts []FwdUpsertOrdersOpt
 
 // forwardedFwdUpsertOrders holds the Arg[T] values of the blocks of a pipeline operation of FwdUpsertOrders.
 type forwardedFwdUpsertOrders struct {
-	Floor runtime.Arg[int64]
+	Floor sqlgen.Arg[int64]
 }
 
 // newPipelineParamsFwdUpsertOrders returns p with the options of a call of FwdUpsertOrders applied.
@@ -8401,49 +8405,49 @@ func newPipelineParamsFwdUpsertOrders(p paramsFwdUpsertOrders, opts []FwdUpsertO
 		switch o_ := opt_.(type) {
 		case block_KeepAbove:
 			if p.blocks&(1<<0) != 0 {
-				return p, f_, rt.ArgumentError("gen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
+				return p, f_, genrt.ArgumentError("gen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Floor = o_.floor_
-			f_.Floor = runtime.Val(o_.floor_)
+			f_.Floor = sqlgen.Val(o_.floor_)
 		case block_KeepAboveArg:
 			if p.blocks&(1<<0) != 0 {
-				return p, f_, rt.ArgumentError("gen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
+				return p, f_, genrt.ArgumentError("gen_test.FwdUpsertOrders", "KeepAbove", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			f_.Floor = o_.floor_
 		default:
-			return p, f_, rt.ArgumentError("gen_test.FwdUpsertOrders", "opts", "nil option, or a value no option constructor of this package made")
+			return p, f_, genrt.ArgumentError("gen_test.FwdUpsertOrders", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, f_, nil
 }
 
-var descFwdUpsertOrders = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdUpsertOrders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "FwdUpsertOrders",
 	Package:  "gen_test",
-	StmtVerb: rt.VerbInsert,
+	StmtVerb: genrt.VerbInsert,
 	Segments: []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\nON CONFLICT (id) DO UPDATE SET total = ", " ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotInsertTupleValuesClose},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" WHERE fwd_orders.total < ", ""},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
 	},
 	NumTuples: 1,
 })
 
-func expandFwdUpsertOrdersParams(dst *[]any, dialect rt.Dialect, p paramsFwdUpsertOrders) error {
+func expandFwdUpsertOrdersParams(dst *[]any, dialect genrt.Dialect, p paramsFwdUpsertOrders) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.FwdUpsertOrders", "Rows")
+		return genrt.EmptySliceError("gen_test.FwdUpsertOrders", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
@@ -8456,35 +8460,35 @@ func expandFwdUpsertOrdersParams(dst *[]any, dialect rt.Dialect, p paramsFwdUpse
 	return nil
 }
 
-func expandFwdUpsertOrdersPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdUpsertOrders, h *rt.Pipeline, fwd0 runtime.Arg[int64], fwd1 runtime.Arg[int64]) error {
+func expandFwdUpsertOrdersPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdUpsertOrders, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64], fwd1 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.FwdUpsertOrders", "Rows")
+		return genrt.EmptySliceError("gen_test.FwdUpsertOrders", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
 		*dst = append(*dst, p.Rows[i].Total)
 	}
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdUpsertOrders", "NewTotal", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdUpsertOrders", "NewTotal", fwd0))
 	if p.blocks&(1<<0) != 0 {
-		*dst = append(*dst, rt.BindArg(h, "gen_test.FwdUpsertOrders", "Floor", fwd1))
+		*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdUpsertOrders", "Floor", fwd1))
 	}
 	return nil
 }
 
-func computeFwdUpsertOrdersKey(p paramsFwdUpsertOrders) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdUpsertOrdersKey(p paramsFwdUpsertOrders) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := rt.MakeVariantKey(descFwdUpsertOrders.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descFwdUpsertOrders.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -8497,11 +8501,11 @@ func (q *Queries) FwdUpsertOrders(ctx context.Context, rows []FwdOrderRow, newTo
 		return nil, optErr
 	}
 	if len(rows) == 0 {
-		return rt.BatchExecResult{}, nil
+		return genrt.BatchExecResult{}, nil
 	}
 	totalRows := len(rows)
 	_, colMask, flagMask, _ := computeFwdUpsertOrdersKey(p)
-	shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFwdUpsertOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	txCache := q.txCache
@@ -8512,11 +8516,11 @@ func (q *Queries) FwdUpsertOrders(ctx context.Context, rows []FwdOrderRow, newTo
 		if err != nil {
 			return nil, err
 		}
-		txCache = rt.NewTxStmtCache(autoTx)
+		txCache = genrt.NewTxStmtCache(autoTx)
 		defer func() { _ = txCache.Close() }()
 	}
-	defer rt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes rt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
+	var batchRes genrt.BatchExecResult
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -8526,64 +8530,64 @@ func (q *Queries) FwdUpsertOrders(ctx context.Context, rows []FwdOrderRow, newTo
 		chunkP := p
 		chunkP.Rows = chunkRows
 		vk, _, _, approxArgs := computeFwdUpsertOrdersKey(chunkP)
-		argBuf := rt.AcquireArgsCap(approxArgs)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
 		_ = expandFwdUpsertOrdersParams(argBuf, sqlDialect, chunkP)
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(chunkP.Rows)
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
 		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descFwdUpsertOrders.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFwdUpsertOrders, &in, (*argBuf)...)
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 		if err != nil {
 			if autoTx != nil {
 				_ = autoTx.Rollback()
 			}
 			return nil, err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
 	if autoTx != nil {
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
 	return batchRes, nil
 }
 
-func (pl *Pipeline) FwdUpsertOrders(rows []FwdOrderRow, newTotal runtime.Arg[int64], opts ...FwdUpsertOrdersPipelineOption) *runtime.ExecFuture {
+func (pl *Pipeline) FwdUpsertOrders(rows []FwdOrderRow, newTotal sqlgen.Arg[int64], opts ...FwdUpsertOrdersPipelineOption) *sqlgen.ExecFuture {
 	p, bfwd, optErr := newPipelineParamsFwdUpsertOrders(paramsFwdUpsertOrders{
 		Rows: rows,
 	}, opts)
 	if len(rows) == 0 && optErr == nil {
-		rt.BindArg(pl.p, "gen_test.FwdUpsertOrders", "NewTotal", newTotal)
+		genrt.BindArg(pl.p, "gen_test.FwdUpsertOrders", "NewTotal", newTotal)
 		if p.blocks&(1<<0) != 0 {
-			rt.BindArg(pl.p, "gen_test.FwdUpsertOrders", "Floor", bfwd.Floor)
+			genrt.BindArg(pl.p, "gen_test.FwdUpsertOrders", "Floor", bfwd.Floor)
 		}
-		return (*runtime.ExecFuture)(pl.p.QueueExecNoop())
+		return (*sqlgen.ExecFuture)(pl.p.QueueExecNoop())
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdUpsertOrdersKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandFwdUpsertOrdersPipelineParams(argBuf, sqlDialect, p, pl.p, newTotal, bfwd.Floor)
 	}
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FwdUpsertOrders", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 2, 2), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FwdUpsertOrders", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
 	fut := pl.p.QueueExec(descFwdUpsertOrders.StmtID, descFwdUpsertOrders, in, vk, nil, argBuf, expandErr)
 	pl.p.BindForwarded()
-	return (*runtime.ExecFuture)(fut)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 // FwdUpsertOrdersStream runs FwdUpsertOrders over the Rows rows pulled from seq, in chunks, and sums the results.
@@ -8591,7 +8595,7 @@ func (pl *Pipeline) FwdUpsertOrders(rows []FwdOrderRow, newTotal runtime.Arg[int
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) FwdUpsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOrderRow, error], newTotal int64, opts ...FwdUpsertOrdersOption) (sql.Result, error) {
 	if seq == nil {
-		return nil, runtime.ErrNilArgument
+		return nil, sqlgen.ErrNilArgument
 	}
 	opts = append([]FwdUpsertOrdersOption(nil), opts...)
 	if _, optErr := newParamsFwdUpsertOrders(paramsFwdUpsertOrders{}, opts); optErr != nil {
@@ -8605,8 +8609,8 @@ func (q *Queries) FwdUpsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 		*bufPtr = chunk[:0]
 		fwdOrderRowChunkPool.Put(bufPtr)
 	}()
-	var batchRes rt.BatchExecResult
-	defer rt.BeginParts(q.txCache, true).End()
+	var batchRes genrt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, true).End()
 	flushChunk := func() error {
 		if len(chunk) == 0 {
 			return nil
@@ -8615,7 +8619,7 @@ func (q *Queries) FwdUpsertOrdersStream(ctx context.Context, seq iter.Seq2[FwdOr
 		if err != nil {
 			return err
 		}
-		rt.AddResult(&batchRes, res)
+		genrt.AddResult(&batchRes, res)
 		chunk = chunk[:0]
 		return nil
 	}
@@ -8641,27 +8645,27 @@ type paramsFwdUpsertOrderIDs struct {
 	NewTotal int64
 }
 
-var descFwdUpsertOrderIDs = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descFwdUpsertOrderIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:         "FwdUpsertOrderIDs",
 	Package:      "gen_test",
-	StmtVerb:     rt.VerbInsert,
+	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	Segments:     []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\nON CONFLICT (id) DO UPDATE SET total = ", "\nRETURNING id", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotInsertTupleValuesOpen},
-		{Kind: rt.SlotTupleSlice, Tuple: &rt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
-		{Kind: rt.SlotInsertTupleValuesClose},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotColPreds},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
 	},
 	NumTuples: 1,
 })
 
-func expandFwdUpsertOrderIDsParams(dst *[]any, dialect rt.Dialect, p paramsFwdUpsertOrderIDs) error {
+func expandFwdUpsertOrderIDsParams(dst *[]any, dialect genrt.Dialect, p paramsFwdUpsertOrderIDs) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.FwdUpsertOrderIDs", "Rows")
+		return genrt.EmptySliceError("gen_test.FwdUpsertOrderIDs", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
@@ -8671,36 +8675,36 @@ func expandFwdUpsertOrderIDsParams(dst *[]any, dialect rt.Dialect, p paramsFwdUp
 	return nil
 }
 
-func expandFwdUpsertOrderIDsPipelineParams(dst *[]any, dialect rt.Dialect, p paramsFwdUpsertOrderIDs, h *rt.Pipeline, fwd0 runtime.Arg[int64]) error {
+func expandFwdUpsertOrderIDsPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsFwdUpsertOrderIDs, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	if len(p.Rows) == 0 {
-		return rt.EmptySliceError("gen_test.FwdUpsertOrderIDs", "Rows")
+		return genrt.EmptySliceError("gen_test.FwdUpsertOrderIDs", "Rows")
 	}
 	for i := range p.Rows {
 		*dst = append(*dst, p.Rows[i].Customer)
 		*dst = append(*dst, p.Rows[i].Total)
 	}
-	*dst = append(*dst, rt.BindArg(h, "gen_test.FwdUpsertOrderIDs", "NewTotal", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "gen_test.FwdUpsertOrderIDs", "NewTotal", fwd0))
 	return nil
 }
 
-func expandFwdUpsertOrderIDsArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandFwdUpsertOrderIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandFwdUpsertOrderIDsParams(dst, dialect, params.(paramsFwdUpsertOrderIDs))
 }
 
-func computeFwdUpsertOrderIDsKey(p paramsFwdUpsertOrderIDs) (rt.VariantKey, uint64, uint64, int) {
+func computeFwdUpsertOrderIDsKey(p paramsFwdUpsertOrderIDs) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
 	d0 = uint64(len(p.Rows))
 	approxArgs += len(p.Rows) * 2
-	vk := rt.MakeVariantKey(descFwdUpsertOrderIDs.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descFwdUpsertOrderIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
@@ -8739,13 +8743,13 @@ func (q *Queries) FwdUpsertOrderIDs(ctx context.Context, rows []FwdOrderRow, new
 		targetQ = q.WithTx(autoTx)
 		defer func() { _ = targetQ.Close() }()
 	}
-	out, err := runtime.AppendTo(nil, targetQ.FwdUpsertOrderIDsSeq(ctx, rows, newTotal))
+	out, err := sqlgen.AppendTo(nil, targetQ.FwdUpsertOrderIDsSeq(ctx, rows, newTotal))
 	if autoTx != nil {
 		if err != nil {
 			_ = autoTx.Rollback()
 			return nil, err
 		}
-		if err := rt.CommitTx(ctx, autoTx); err != nil {
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
 			return nil, err
 		}
 	}
@@ -8764,13 +8768,13 @@ func (q *Queries) FwdUpsertOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 			NewTotal: newTotal,
 		}
 		_, colMask, flagMask, _ := computeFwdUpsertOrderIDsKey(p)
-		shapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
 		firstChunk := q.cache.PlanBatchChunk(descFwdUpsertOrderIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *rt.ManagedStmt
-		defer rt.BeginParts(q.txCache, true).End()
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var ms *genrt.ManagedStmt
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -8780,18 +8784,18 @@ func (q *Queries) FwdUpsertOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 			chunkP := p
 			chunkP.Rows = chunkRows
 			vk, _, _, approxArgs := computeFwdUpsertOrderIDsKey(chunkP)
-			argBuf := rt.AcquireArgsCap(approxArgs)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
 			_ = expandFwdUpsertOrderIDsParams(argBuf, sqlDialect, chunkP)
 			var tupleLensBuf [1]int
 			tupleLensBuf[0] = len(chunkP.Rows)
-			in := rt.RenderInput{
+			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
 			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFwdUpsertOrderIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFwdUpsertOrderIDs, &in, (*argBuf)...)
-			rt.ReleaseArgs(argBuf)
+			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -8799,7 +8803,7 @@ func (q *Queries) FwdUpsertOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 			var item int64
 			for sqlRows.Next() {
 				if err := scanFwdUpsertOrderIDsRow(sqlRows, &item, colMask); err != nil {
-					rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 					yield(zero, err)
 					return
 				}
@@ -8808,7 +8812,7 @@ func (q *Queries) FwdUpsertOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 				}
 			}
 			err = sqlRows.Err()
-			rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -8818,32 +8822,32 @@ func (q *Queries) FwdUpsertOrderIDsSeq(ctx context.Context, rows []FwdOrderRow, 
 	}
 }
 
-func (pl *Pipeline) FwdUpsertOrderIDs(rows []FwdOrderRow, newTotal runtime.Arg[int64]) *runtime.SliceFuture[int64] {
+func (pl *Pipeline) FwdUpsertOrderIDs(rows []FwdOrderRow, newTotal sqlgen.Arg[int64]) *sqlgen.SliceFuture[int64] {
 	if len(rows) == 0 {
-		rt.BindArg(pl.p, "gen_test.FwdUpsertOrderIDs", "NewTotal", newTotal)
-		return (*runtime.SliceFuture[int64])(rt.QueueSliceNoop[int64](pl.p, descFwdUpsertOrderIDs))
+		genrt.BindArg(pl.p, "gen_test.FwdUpsertOrderIDs", "NewTotal", newTotal)
+		return (*sqlgen.SliceFuture[int64])(genrt.QueueSliceNoop[int64](pl.p, descFwdUpsertOrderIDs))
 	}
 	p := paramsFwdUpsertOrderIDs{
 		Rows: rows,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdUpsertOrderIDsKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdUpsertOrderIDsPipelineParams(argBuf, sqlDialect, p, pl.p, newTotal)
-	if len(p.Rows) > rt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &runtime.CollectionTooLargeError{Statement: "FwdUpsertOrderIDs", Package: "gen_test", Items: len(p.Rows), Limit: rt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FwdUpsertOrderIDs", Package: "gen_test", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		TupleLens: tupleLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descFwdUpsertOrderIDs.StmtID, descFwdUpsertOrderIDs, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *int64) error { return scanFwdUpsertOrderIDsRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descFwdUpsertOrderIDs.StmtID, descFwdUpsertOrderIDs, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanFwdUpsertOrderIDsRow(rs, dst, colMask) },
 	)
 	pl.p.BindForwarded()
-	return (*runtime.SliceFuture[int64])(fut)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 // FwdUpsertOrderIDsStreamSeq runs FwdUpsertOrderIDs over the Rows rows pulled from seq, in chunks, and yields their rows in order.
@@ -8853,7 +8857,7 @@ func (q *Queries) FwdUpsertOrderIDsStreamSeq(ctx context.Context, seq iter.Seq2[
 	return func(yield func(int64, error) bool) {
 		var zero int64
 		if seq == nil {
-			yield(zero, runtime.ErrNilArgument)
+			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
 		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 1, 2))
@@ -8864,7 +8868,7 @@ func (q *Queries) FwdUpsertOrderIDsStreamSeq(ctx context.Context, seq iter.Seq2[
 			*bufPtr = chunk[:0]
 			fwdOrderRowChunkPool.Put(bufPtr)
 		}()
-		defer rt.BeginParts(q.txCache, true).End()
+		defer genrt.BeginParts(q.txCache, true).End()
 		flushChunk := func() bool {
 			if len(chunk) == 0 {
 				return true
@@ -8901,7 +8905,7 @@ func (q *Queries) FwdUpsertOrderIDsStreamSeq(ctx context.Context, seq iter.Seq2[
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
 func (q *Queries) FwdUpsertOrderIDsStream(ctx context.Context, seq iter.Seq2[FwdOrderRow, error], newTotal int64) ([]int64, error) {
-	return runtime.AppendTo(nil, q.FwdUpsertOrderIDsStreamSeq(ctx, seq, newTotal))
+	return sqlgen.AppendTo(nil, q.FwdUpsertOrderIDsStreamSeq(ctx, seq, newTotal))
 }
 
 type block_WithExtra struct {
@@ -8916,11 +8920,11 @@ func (block_WithExtra) isSelectUserProfileSubsetOption() {}
 
 type block_WithOrg struct {
 	orgTiers_ []string
-	orgSub_   runtime.Query
+	orgSub_   sqlgen.Query
 }
 
 // WithOrg switches on the optional block {?WithOrg: ...} of SearchUsersCoupled.
-func WithOrg(orgTiers []string, orgSub runtime.Query) SearchUsersCoupledOption {
+func WithOrg(orgTiers []string, orgSub sqlgen.Query) SearchUsersCoupledOption {
 	return block_WithOrg{orgTiers_: orgTiers, orgSub_: orgSub}
 }
 
@@ -8987,13 +8991,13 @@ func (block_ForOrder) isFwdSumQtyOption()         {}
 func (block_ForOrder) isFwdSumQtyPipelineOption() {}
 
 type block_ForOrderArg struct {
-	forID_ runtime.Arg[int64]
+	forID_ sqlgen.Arg[int64]
 }
 
-// ForOrderArg is ForOrder for the Pipeline method: an Arg[T] parameter takes a runtime.Arg[T], a value
-// (runtime.Val, or runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
+// ForOrderArg is ForOrder for the Pipeline method: an Arg[T] parameter takes a sqlgen.Arg[T], a value
+// (sqlgen.Val, or sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
 // unset Arg fails the pipeline.
-func ForOrderArg(forID runtime.Arg[int64]) FwdSumQtyPipelineOption {
+func ForOrderArg(forID sqlgen.Arg[int64]) FwdSumQtyPipelineOption {
 	return block_ForOrderArg{forID_: forID}
 }
 
@@ -9058,13 +9062,13 @@ func (block_FromOrder) isFwdOrdersAboveOption()         {}
 func (block_FromOrder) isFwdOrdersAbovePipelineOption() {}
 
 type block_FromOrderArg struct {
-	fromID_ runtime.Arg[int64]
+	fromID_ sqlgen.Arg[int64]
 }
 
-// FromOrderArg is FromOrder for the Pipeline method: an Arg[T] parameter takes a runtime.Arg[T], a value
-// (runtime.Val, or runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
+// FromOrderArg is FromOrder for the Pipeline method: an Arg[T] parameter takes a sqlgen.Arg[T], a value
+// (sqlgen.Val, or sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
 // unset Arg fails the pipeline.
-func FromOrderArg(fromID runtime.Arg[int64]) FwdOrdersAbovePipelineOption {
+func FromOrderArg(fromID sqlgen.Arg[int64]) FwdOrdersAbovePipelineOption {
 	return block_FromOrderArg{fromID_: fromID}
 }
 
@@ -9083,13 +9087,13 @@ func (block_AtLeast) isFwdLinesOfOrderOption()         {}
 func (block_AtLeast) isFwdLinesOfOrderPipelineOption() {}
 
 type block_AtLeastArg struct {
-	atLeastQty_ runtime.Arg[int64]
+	atLeastQty_ sqlgen.Arg[int64]
 }
 
-// AtLeastArg is AtLeast for the Pipeline method: an Arg[T] parameter takes a runtime.Arg[T], a value
-// (runtime.Val, or runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
+// AtLeastArg is AtLeast for the Pipeline method: an Arg[T] parameter takes a sqlgen.Arg[T], a value
+// (sqlgen.Val, or sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
 // unset Arg fails the pipeline.
-func AtLeastArg(atLeastQty runtime.Arg[int64]) FwdLinesOfOrderPipelineOption {
+func AtLeastArg(atLeastQty sqlgen.Arg[int64]) FwdLinesOfOrderPipelineOption {
 	return block_AtLeastArg{atLeastQty_: atLeastQty}
 }
 
@@ -9119,13 +9123,13 @@ func (block_KeepAbove) isFwdUpsertOrdersOption()         {}
 func (block_KeepAbove) isFwdUpsertOrdersPipelineOption() {}
 
 type block_KeepAboveArg struct {
-	floor_ runtime.Arg[int64]
+	floor_ sqlgen.Arg[int64]
 }
 
-// KeepAboveArg is KeepAbove for the Pipeline method: an Arg[T] parameter takes a runtime.Arg[T], a value
-// (runtime.Val, or runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
+// KeepAboveArg is KeepAbove for the Pipeline method: an Arg[T] parameter takes a sqlgen.Arg[T], a value
+// (sqlgen.Val, or sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
 // unset Arg fails the pipeline.
-func KeepAboveArg(floor runtime.Arg[int64]) FwdUpsertOrdersPipelineOption {
+func KeepAboveArg(floor sqlgen.Arg[int64]) FwdUpsertOrdersPipelineOption {
 	return block_KeepAboveArg{floor_: floor}
 }
 

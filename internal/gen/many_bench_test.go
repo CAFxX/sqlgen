@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // Allocation budget of a generated many call against hand-written database/sql (in-process SQLite: what is
@@ -32,7 +32,7 @@ func BenchmarkManyGeneratedAppendTo(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		var err error
-		if buf, err = runtime.AppendTo(buf[:0], q.ListUsersByIDsSeq(ctx, ids)); err != nil || len(buf) != 50 {
+		if buf, err = sqlgen.AppendTo(buf[:0], q.ListUsersByIDsSeq(ctx, ids)); err != nil || len(buf) != 50 {
 			b.Fatal(len(buf), err)
 		}
 	}
@@ -123,7 +123,7 @@ func TestManyCallAllocationBudget(t *testing.T) {
 	})
 	appendTo := testing.AllocsPerRun(20, func() {
 		var err error
-		if buf, err = runtime.AppendTo(buf[:0], q.ListUsersByIDsSeq(ctx, ids)); err != nil || len(buf) != 50 {
+		if buf, err = sqlgen.AppendTo(buf[:0], q.ListUsersByIDsSeq(ctx, ids)); err != nil || len(buf) != 50 {
 			t.Fatal(len(buf), err)
 		}
 	})

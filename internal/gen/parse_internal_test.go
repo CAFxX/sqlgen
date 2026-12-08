@@ -66,7 +66,7 @@ func FuzzParseSQL(f *testing.F) {
 	f.Add("SELECT u.id:int64 {?WithBio: , u.bio:string } FROM users u WHERE :Seek:sqlgen.Seek ORDER BY :Order:sqlgen.Order(id) LIMIT :Limit:int64")
 	f.Add("INSERT INTO items (id, name) VALUES :Rows:[]ItemInput(ID:int64 ASC, Name:string) RETURNING id:int64")
 	f.Add("SELECT id:int64 FROM t WHERE a = ID:int64 AND b IN (IDs...:int64) AND c IN (:IDs:int64...) AND d = :Undeclared")
-	f.Add("SELECT id:int64 FROM t WHERE x IN (:Sub:sqlgen.Query) AND y = :Sub")
+	f.Add("SELECT id:int64 FROM t WHERE x IN (:Sub:runtime.Query) AND y = :Sub")
 	f.Add("SELECT 'quoted :not_param {?NoFlag: 1}', $$dollar :not_param$$, /* comment :bad */ u.id::bigint AS id:int64 FROM users u")
 	f.Add("SELECT (SELECT sum(u.v * 2t.w) FILTER (WHERE u.a IS NOT NULL) FROM (u JOIN w ON w.a = u.a) AS j) AS s:int64 FROM t WHERE id IN (:ids:[]int64)")
 

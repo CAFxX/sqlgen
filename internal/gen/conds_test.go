@@ -58,16 +58,16 @@ func TestCondsGenerate(t *testing.T) {
 			typeCheckGenerated(t, "conds_"+dialect, src)
 			out := string(src)
 			for _, want := range []string{
-				"type GetAccountConds struct{ f *rt.RowFuture[Account] }",
-				"func GetAccountWhere(f *runtime.RowFuture[Account]) GetAccountConds",
-				"func (fut GetAccountConds) Frozen() runtime.PipelineCond {",
+				"type GetAccountConds struct{ f *genrt.RowFuture[Account] }",
+				"func GetAccountWhere(f *sqlgen.RowFuture[Account]) GetAccountConds",
+				"func (fut GetAccountConds) Frozen() sqlgen.PipelineCond {",
 				`fut.f.CondOf(descGetAccount, "status = 'frozen'")`,
-				"func (fut GetAccountConds) CanDebit(currency string, amountCents int64) runtime.PipelineCond {",
+				"func (fut GetAccountConds) CanDebit(currency string, amountCents int64) sqlgen.PipelineCond {",
 				`"status = 'active' AND currency = \x00 AND balance_cents >= \x00", currency, amountCents)`,
 				// a parameter used twice is one argument of the method and two of the call
-				"func (fut GetAccountConds) Window(amountCents int64) runtime.PipelineCond {",
+				"func (fut GetAccountConds) Window(amountCents int64) sqlgen.PipelineCond {",
 				"amountCents, amountCents)",
-				"func (fut GetAccountConds) Fresh(since time.Time, note *string) runtime.PipelineCond {",
+				"func (fut GetAccountConds) Fresh(since time.Time, note *string) sqlgen.PipelineCond {",
 				"The account is frozen.",
 			} {
 				if !strings.Contains(out, want) {
@@ -108,8 +108,8 @@ statements:
 	}
 	typeCheckGenerated(t, "conds_many", src)
 	for _, want := range []string{
-		"func ListOpenWhere(f *runtime.SliceFuture[Ord]) ListOpenConds",
-		"func CollateralWhere(f *runtime.RowFuture[int64]) CollateralConds",
+		"func ListOpenWhere(f *sqlgen.SliceFuture[Ord]) ListOpenConds",
+		"func CollateralWhere(f *sqlgen.RowFuture[int64]) CollateralConds",
 		"at least one row and the SQL below holds for every row",
 	} {
 		if !strings.Contains(string(src), want) {

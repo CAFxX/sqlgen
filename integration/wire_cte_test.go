@@ -14,17 +14,17 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/ctepg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // cteOp is one queued operation: what a mode may do with it.
 type cteOp struct {
-	rows   int64                       // rows the operation yields (affects), from the fixture
-	assert func(n int64)               // queue AssertRows(n)
-	cond   func() runtime.PipelineCond // Found()
-	arg    func() runtime.Arg[int64]   // the forwarded value, nil when the statement has no single column
-	report func() string               // the futures' values
+	rows   int64                      // rows the operation yields (affects), from the fixture
+	assert func(n int64)              // queue AssertRows(n)
+	cond   func() sqlgen.PipelineCond // Found()
+	arg    func() sqlgen.Arg[int64]   // the forwarded value, nil when the statement has no single column
+	report func() string              // the futures' values
 }
 
 type cteBase struct {
@@ -33,17 +33,17 @@ type cteBase struct {
 	queue   func(p *ctepg.Pipeline) cteOp
 }
 
-func sliceOp[T any](f *runtime.SliceFuture[T], rows int64) cteOp {
+func sliceOp[T any](f *sqlgen.SliceFuture[T], rows int64) cteOp {
 	return cteOp{rows: rows, assert: func(n int64) { f.AssertRows(n) }, cond: f.Found,
 		report: func() string { v, err := f.Get(); return fmt.Sprintf("%v|%v", v, err) }}
 }
 
-func rowOp(f *runtime.RowFuture[int64]) cteOp {
+func rowOp(f *sqlgen.RowFuture[int64]) cteOp {
 	return cteOp{rows: 1, assert: func(n int64) { f.AssertRows(n) }, cond: f.Found, arg: f.Arg,
 		report: func() string { v, err := f.Get(); return fmt.Sprintf("%v|%v", v, err) }}
 }
 
-func execOp(f *runtime.ExecFuture, rows int64) cteOp {
+func execOp(f *sqlgen.ExecFuture, rows int64) cteOp {
 	return cteOp{rows: rows, assert: func(n int64) { f.AssertRows(n) }, cond: f.Found,
 		report: func() string { n, err := f.RowsAffected(); return fmt.Sprintf("%d|%v", n, err) }}
 }
@@ -95,8 +95,8 @@ var cteModes = []cteMode{
 	}},
 	{"condition", false, func(p *ctepg.Pipeline, queue func(*ctepg.Pipeline) cteOp) (func() string, []ifRes, bool) {
 		op := queue(p)
-		r := p.If(op.cond(), func(p *ctepg.Pipeline) { p.UseID(runtime.Val(int64(900)), "then") }).
-			Else(func(p *ctepg.Pipeline) { p.UseID(runtime.Val(int64(901)), "else") })
+		r := p.If(op.cond(), func(p *ctepg.Pipeline) { p.UseID(sqlgen.Val(int64(900)), "then") }).
+			Else(func(p *ctepg.Pipeline) { p.UseID(sqlgen.Val(int64(901)), "else") })
 		return op.report, []ifRes{r}, true
 	}},
 	{"forwarded value", false, func(p *ctepg.Pipeline, queue func(*ctepg.Pipeline) cteOp) (func() string, []ifRes, bool) {
@@ -205,16 +205,16 @@ func TestRealEnginePipelineDataModifyingCTE(t *testing.T) {
 					type outcome struct {
 						Err, State, Report string
 						Taken              []bool
-						Stats              runtime.CacheStats
+						Stats              sqlgen.CacheStats
 					}
 					run := func(wire bool) (o outcome, applicable bool) {
 						resetCTE(t, db)
 						d := seqDB
-						opts := []runtime.CacheOption{}
+						opts := []sqlgen.CacheOption{}
 						if wire {
 							d = wireDB
 							if !mode.gated {
-								opts = append(opts, runtime.WithWire(runtime.WireRequired)) // a fallback is an error
+								opts = append(opts, sqlgen.WithWire(sqlgen.WireRequired)) // a fallback is an error
 							}
 						}
 						q := ctepg.New(d, opts...)
@@ -251,7 +251,7 @@ func TestRealEnginePipelineDataModifyingCTE(t *testing.T) {
 					switch {
 					case mode.gated && base.dataMod:
 						// declined, observably: one sequential pipeline, counted as a statement fallback
-						if wire.Stats.WirePipelines != 0 || wire.Stats.SequentialPipelines != 1 || wire.Stats.FallbackReasons[runtime.FallbackStatement] != 1 {
+						if wire.Stats.WirePipelines != 0 || wire.Stats.SequentialPipelines != 1 || wire.Stats.FallbackReasons[sqlgen.FallbackStatement] != 1 {
 							t.Fatalf("a gated data-modifying CTE must run sequentially and be counted: wire=%d sequential=%d reasons=%v",
 								wire.Stats.WirePipelines, wire.Stats.SequentialPipelines, wire.Stats.FallbackReasons)
 						}

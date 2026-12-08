@@ -18,16 +18,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/integration/pgq"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
-	"github.com/CAFxX/sqlgen/runtime/wire"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 // tryErr describes the outcome of a block.
 func tryErr(e error) string {
-	return fmt.Sprintf("%s/rb=%v/sk=%v", fuzzClassify(e), errors.Is(e, runtime.ErrRolledBack), errors.Is(e, runtime.ErrBranchNotTaken))
+	return fmt.Sprintf("%s/rb=%v/sk=%v", fuzzClassify(e), errors.Is(e, sqlgen.ErrRolledBack), errors.Is(e, sqlgen.ErrBranchNotTaken))
 }
 
 // inUserTx runs fn in a transaction of db's, and describes what it returned, what the transaction holds then (if
@@ -55,7 +55,7 @@ var tryWireCases = []struct {
 	{"an Abort with an error of a type == cannot compare", func(t *testing.T, db *sql.DB) string {
 		q := pgq.New(db)
 		defer q.Close()
-		var b *runtime.Try[*pgq.Pipeline]
+		var b *sqlgen.Try[*pgq.Pipeline]
 		err := q.PipelineTx(ctxT(t), nil, func(p *pgq.Pipeline) error {
 			p.AddScoreOne(1, 1)
 			b = p.Try(func(p *pgq.Pipeline) {
@@ -121,7 +121,7 @@ type tryFault struct {
 	steps    atomic.Int64 // in the last batch
 	kind     atomic.Int64 // of the statement replaced
 	recovery atomic.Bool  // the statement replaced is a ROLLBACK TO
-	undo     atomic.Value // string: of the statement replaced in the last batch (rt.TryStep.Undo)
+	undo     atomic.Value // string: of the statement replaced in the last batch (genrt.TryStep.Undo)
 }
 
 // undone is the savepoint a failure of the statement replaced in the last batch is undone by ("": none).
@@ -130,16 +130,16 @@ func (f *tryFault) undone() string {
 	return sp
 }
 
-func (f *tryFault) apply(ops []rt.PipelineOp) {
+func (f *tryFault) apply(ops []genrt.PipelineOp) {
 	at, k := f.at.Load(), int64(0)
 	f.undo.Store("")
 	for i := range ops {
 		if ops[i].Try == nil {
 			continue
 		}
-		for _, steps := range [][]rt.TryStep{ops[i].Try.Before, ops[i].Try.After} {
+		for _, steps := range [][]genrt.TryStep{ops[i].Try.Before, ops[i].Try.After} {
 			for j := range steps {
-				if steps[j].Kind == rt.TryStepSync {
+				if steps[j].Kind == genrt.TryStepSync {
 					continue
 				}
 				if k == at {
@@ -177,12 +177,12 @@ type pgxwireConn interface {
 	wire.TryPipeliner
 }
 
-func (c *faultConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) error {
+func (c *faultConn) ExecPipeline(ctx context.Context, ops []genrt.PipelineOp) error {
 	c.f.apply(ops)
 	return c.pgxwireConn.ExecPipeline(ctx, ops)
 }
 
-func (c *faultConn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []rt.PipelineOp) error {
+func (c *faultConn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []genrt.PipelineOp) error {
 	c.f.apply(ops)
 	return c.pgxwireConn.ExecTxPipeline(ctx, txOpts, ops)
 }
@@ -207,7 +207,7 @@ func faultyWire(t *testing.T, dsn string, f *tryFault) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db := sql.OpenDB(runtime.WrapConnector(faultConnector{pgxwire.Connector(cfg), f}))
+	db := sql.OpenDB(sqlgen.WrapConnector(faultConnector{pgxwire.Connector(cfg), f}))
 	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
@@ -229,16 +229,16 @@ var tryFaultPrograms = []func(p *pgq.Pipeline, at int64){
 		unresolved, resolved := p.FwdScoreOf(at+9), p.FwdScoreOf(at+2)
 		p.Try(func(p *pgq.Pipeline) {
 			p.AddScoreOne(1, at+1)
-			p.FwdSetScore(unresolved.Arg(), runtime.Val(at+1))
+			p.FwdSetScore(unresolved.Arg(), sqlgen.Val(at+1))
 		}).Else(func(p *pgq.Pipeline) { p.AddScoreOne(1, at+3) })
-		p.Try(func(p *pgq.Pipeline) { p.FwdSetScore(resolved.Arg(), runtime.Val(at+3)) })
+		p.Try(func(p *pgq.Pipeline) { p.FwdSetScore(resolved.Arg(), sqlgen.Val(at+3)) })
 		p.Try(func(p *pgq.Pipeline) {
 			p.AddScoreOne(5, at+2)
 			p.Abort(errFuzzAbort)
 		}).Else(func(p *pgq.Pipeline) { p.AddScoreOne(5, at+3) })
 	},
 	func(p *pgq.Pipeline, at int64) {
-		var inner *runtime.Try[*pgq.Pipeline]
+		var inner *sqlgen.Try[*pgq.Pipeline]
 		outer := p.Try(func(p *pgq.Pipeline) {
 			p.AddScoreOne(1, at+1)
 			inner = p.Try(func(p *pgq.Pipeline) { p.AddScoreOne(1, at+2).AssertRows(0) }).Else(func(p *pgq.Pipeline) { p.AddScoreOne(1, at+3) })
@@ -376,7 +376,7 @@ func TestRealEngineTryWireFaults(t *testing.T) {
 					for i := int64(lane); i < steps; i += testLanes {
 						f.at.Store(i)
 						got, err := run(t, faulty, f, program, u.userTx)
-						kind := rt.TryStepKind(f.kind.Load())
+						kind := genrt.TryStepKind(f.kind.Load())
 						name := fmt.Sprintf("%+v, statement %d of %d (kind %d)", u, i, steps, kind)
 						if err == nil {
 							if got != want { // skipped by the server, as a statement the sequential run never runs
@@ -394,7 +394,7 @@ func TestRealEngineTryWireFaults(t *testing.T) {
 							switch {
 							case got == "" || strings.HasSuffix(got, tryLeft):
 								t.Errorf("%s: %v, in the body of %s: the transaction is left %q", name, err, undo, got)
-							case (kind == rt.TryStepVerdict || kind == rt.TryStepSkip) && got == want:
+							case (kind == genrt.TryStepVerdict || kind == genrt.TryStepSkip) && got == want:
 								recovered++
 							}
 							continue
@@ -405,10 +405,10 @@ func TestRealEngineTryWireFaults(t *testing.T) {
 							stood = got != ""
 						}
 						switch {
-						case !u.userTx && stood != errors.Is(err, runtime.ErrCommittedResultUnreadable):
+						case !u.userTx && stood != errors.Is(err, sqlgen.ErrCommittedResultUnreadable):
 							t.Errorf("%s: %v, and the database holds %s", name, err, got)
 						case !stood:
-						case kind != rt.TryStepVerdict && kind != rt.TryStepSkip:
+						case kind != genrt.TryStepVerdict && kind != genrt.TryStepSkip:
 							t.Errorf("%s: %v, and the batch went on to %s", name, err, got)
 						case got != want:
 							t.Errorf("%s: %v, and the batch went on to %s, which no sequential run leaves (%s)", name, err, got, want)

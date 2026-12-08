@@ -13,51 +13,52 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // queue queues desc on p for id, asserted to write one row.
-func (f nestedFixture) queue(p *rt.Pipeline, desc *rt.QueryDescriptor, id int) *rt.ExecFuture {
-	args := rt.AcquireArgsCap(1)
+func (f nestedFixture) queue(p *genrt.Pipeline, desc *genrt.QueryDescriptor, id int) *genrt.ExecFuture {
+	args := genrt.AcquireArgsCap(1)
 	*args = append(*args, id)
-	return p.QueueExec(desc.StmtID, desc, rt.RenderInput{}, rt.MakeVariantKey(desc.StmtID, 0, 0, 0), p.Slot(desc.StmtID), args, nil).AssertRows(1)
+	return p.QueueExec(desc.StmtID, desc, genrt.RenderInput{}, genrt.MakeVariantKey(desc.StmtID, 0, 0, 0), p.Slot(desc.StmtID), args, nil).AssertRows(1)
 }
 
 // tryProgram queues blocks that commit and that are rolled back, nested ones included, with the outcomes asked
 // for further down (in If arms that write only by UPDATE: a gated INSERT of the fixture's would take the
 // sequential path); it leaves the rows base+1, base+3, base+5, base+6, base+8 and row 1 touched touches times.
 // check verifies what the pipeline reports once it ran.
-func (f nestedFixture) tryProgram(base int) (build func(*runtime.Pipeline), check func(t *testing.T), touches int) {
-	var undone, kept, replaced, outer, inner *rt.Try[*rt.Pipeline]
-	var dropped, instead *rt.ExecFuture
-	same := func(p *rt.Pipeline) *rt.Pipeline { return p }
-	build = func(h *runtime.Pipeline) {
-		p := (*rt.Pipeline)(h)
-		insert := func(p *rt.Pipeline, i int) *rt.ExecFuture { return f.queue(p, f.insert, base+i) }
+func (f nestedFixture) tryProgram(base int) (build func(*sqlgen.Pipeline), check func(t *testing.T), touches int) {
+	var undone, kept, replaced, outer, inner *genrt.Try[*genrt.Pipeline]
+	var dropped, instead *genrt.ExecFuture
+	same := func(p *genrt.Pipeline) *genrt.Pipeline { return p }
+	build = func(h *sqlgen.Pipeline) {
+		p := (*genrt.Pipeline)(h)
+		insert := func(p *genrt.Pipeline, i int) *genrt.ExecFuture { return f.queue(p, f.insert, base+i) }
 		insert(p, 1)
-		undone = rt.QueueTry(p, func(p *rt.Pipeline) {
+		undone = genrt.QueueTry(p, func(p *genrt.Pipeline) {
 			insert(p, 2)
 			f.queue(p, f.touch, 1)
 			p.Abort(nil)
 		}, same)
-		kept = rt.QueueTry(p, func(p *rt.Pipeline) { insert(p, 3) }, same).Else(func(p *rt.Pipeline) { insert(p, 4) })
-		replaced = rt.QueueTry(p, func(p *rt.Pipeline) {
+		kept = genrt.QueueTry(p, func(p *genrt.Pipeline) { insert(p, 3) }, same).Else(
+			func(p *genrt.Pipeline) { insert(p, 4) })
+		replaced = genrt.QueueTry(p, func(p *genrt.Pipeline) {
 			dropped = insert(p, 4)
 			f.queue(p, f.touch, -1) // writes no row
-		}, same).Else(func(p *rt.Pipeline) { instead = insert(p, 5) })
-		outer = rt.QueueTry(p, func(p *rt.Pipeline) {
+		}, same).Else(func(p *genrt.Pipeline) { instead = insert(p, 5) })
+		outer = genrt.QueueTry(p, func(p *genrt.Pipeline) {
 			insert(p, 6)
-			inner = rt.QueueTry(p, func(p *rt.Pipeline) {
+			inner = genrt.QueueTry(p, func(p *genrt.Pipeline) {
 				insert(p, 7)
 				p.Abort(nil)
 			}, same)
 			insert(p, 8)
 		}, same)
-		rt.If(p, outer.Committed(), func(p *rt.Pipeline) {
-			rt.If(p, inner.RolledBack(), func(p *rt.Pipeline) { f.queue(p, f.touch, 1) }, same)
+		genrt.If(p, outer.Committed(), func(p *genrt.Pipeline) {
+			genrt.If(p, inner.RolledBack(), func(p *genrt.Pipeline) { f.queue(p, f.touch, 1) }, same)
 		}, same)
-		rt.If(p, undone.Committed(), func(p *rt.Pipeline) { f.queue(p, f.touch, 1) }, same)
+		genrt.If(p, undone.Committed(), func(p *genrt.Pipeline) { f.queue(p, f.touch, 1) }, same)
 	}
 	check = func(t *testing.T) {
 		t.Helper()
@@ -67,11 +68,11 @@ func (f nestedFixture) tryProgram(base int) (build func(*runtime.Pipeline), chec
 			}
 		}
 		for name, err := range map[string]error{"undone": undone.Err(), "replaced": replaced.Err(), "inner": inner.Err()} {
-			if !errors.Is(err, runtime.ErrRolledBack) || !errors.Is(err, runtime.ErrAssertionFailed) {
+			if !errors.Is(err, sqlgen.ErrRolledBack) || !errors.Is(err, sqlgen.ErrAssertionFailed) {
 				t.Errorf("%s: %v, want rolled back for a failed assertion", name, err)
 			}
 		}
-		if _, err := dropped.RowsAffected(); !errors.Is(err, runtime.ErrRolledBack) {
+		if _, err := dropped.RowsAffected(); !errors.Is(err, sqlgen.ErrRolledBack) {
 			t.Errorf("a write that was undone: %v", err)
 		}
 		if n, err := instead.RowsAffected(); err != nil || n != 1 {
@@ -82,42 +83,42 @@ func (f nestedFixture) tryProgram(base int) (build func(*runtime.Pipeline), chec
 }
 
 // refusedInABlock queues a block, with an alternative, whose second statement the database refuses.
-func (f nestedFixture) refusedInABlock(base int) func(*runtime.Pipeline) {
-	same := func(p *rt.Pipeline) *rt.Pipeline { return p }
-	return func(h *runtime.Pipeline) {
-		p := (*rt.Pipeline)(h)
+func (f nestedFixture) refusedInABlock(base int) func(*sqlgen.Pipeline) {
+	same := func(p *genrt.Pipeline) *genrt.Pipeline { return p }
+	return func(h *sqlgen.Pipeline) {
+		p := (*genrt.Pipeline)(h)
 		f.queue(p, f.insert, base+1)
-		rt.QueueTry(p, func(p *rt.Pipeline) {
+		genrt.QueueTry(p, func(p *genrt.Pipeline) {
 			f.queue(p, f.insert, base+2)
 			f.queue(p, f.insert, 1) // a duplicate key
-		}, same).Else(func(p *rt.Pipeline) { f.queue(p, f.insert, base+3) })
+		}, same).Else(func(p *genrt.Pipeline) { f.queue(p, f.insert, base+3) })
 	}
 }
 
 // tryUses are the ways to run a pipeline with blocks.
 var tryUses = []struct {
 	name string
-	run  func(ctx context.Context, db *sql.DB, d *runtime.DB, build func(*runtime.Pipeline)) error
+	run  func(ctx context.Context, db *sql.DB, d *sqlgen.DB, build func(*sqlgen.Pipeline)) error
 }{
-	{"Pipeline", func(ctx context.Context, _ *sql.DB, d *runtime.DB, build func(*runtime.Pipeline)) error {
-		return d.Pipeline(ctx, func(p *runtime.Pipeline) error { build(p); return nil })
+	{"Pipeline", func(ctx context.Context, _ *sql.DB, d *sqlgen.DB, build func(*sqlgen.Pipeline)) error {
+		return d.Pipeline(ctx, func(p *sqlgen.Pipeline) error { build(p); return nil })
 	}},
-	{"InTx", func(ctx context.Context, db *sql.DB, d *runtime.DB, build func(*runtime.Pipeline)) error {
-		return inTx(ctx, db, d, false, func(tx *runtime.Tx) error { return tx.Run(ctx, build) })
+	{"InTx", func(ctx context.Context, db *sql.DB, d *sqlgen.DB, build func(*sqlgen.Pipeline)) error {
+		return inTx(ctx, db, d, false, func(tx *sqlgen.Tx) error { return tx.Run(ctx, build) })
 	}},
-	{"nested", func(ctx context.Context, db *sql.DB, d *runtime.DB, build func(*runtime.Pipeline)) error {
-		return inTx(ctx, db, d, false, func(tx *runtime.Tx) error {
-			return tx.InTx(ctx, func(in *runtime.Tx) error { return in.Run(ctx, build) })
+	{"nested", func(ctx context.Context, db *sql.DB, d *sqlgen.DB, build func(*sqlgen.Pipeline)) error {
+		return inTx(ctx, db, d, false, func(tx *sqlgen.Tx) error {
+			return tx.InTx(ctx, func(in *sqlgen.Tx) error { return in.Run(ctx, build) })
 		})
 	}},
-	{"joined", func(ctx context.Context, db *sql.DB, d *runtime.DB, build func(*runtime.Pipeline)) error {
-		return inTx(ctx, db, d, true, func(tx *runtime.Tx) error {
+	{"joined", func(ctx context.Context, db *sql.DB, d *sqlgen.DB, build func(*sqlgen.Pipeline)) error {
+		return inTx(ctx, db, d, true, func(tx *sqlgen.Tx) error {
 			err := tx.Run(ctx, build)
 			if err == nil {
 				return nil
 			}
 			// what failed a run with blocks leaves the caller's transaction refusing more, before it is rolled back
-			if after := tx.Run(ctx, func(*runtime.Pipeline) {}); !errors.Is(after, runtime.ErrTxRollbackOnly) {
+			if after := tx.Run(ctx, func(*sqlgen.Pipeline) {}); !errors.Is(after, sqlgen.ErrTxRollbackOnly) {
 				return fmt.Errorf("the joined transaction stayed usable (%v) after: %v", after, err)
 			}
 			return err
@@ -141,7 +142,7 @@ func TestRealEngineTryBlocks(t *testing.T) {
 		}
 		for i, wire := range []bool{false, true} {
 			db, turns := crossOpen(t, e, wire)
-			d := runtime.Open(db)
+			d := sqlgen.Open(db)
 			t.Cleanup(func() { _ = d.Close() })
 			ctx := ctxT(t)
 			for j, u := range tryUses {
@@ -158,7 +159,7 @@ func TestRealEngineTryBlocks(t *testing.T) {
 					t.Errorf("%s: rows %v, want %v; row 1 touched %d times, want %d", name, got, want, touched()-before, touches)
 				}
 				err := u.run(ctx, db, d, f.refusedInABlock(at+50))
-				if !duplicateKey(err) || errors.Is(err, runtime.ErrRolledBack) {
+				if !duplicateKey(err) || errors.Is(err, sqlgen.ErrRolledBack) {
 					t.Errorf("%s, a statement refused in a block: %v", name, err)
 				}
 			}
@@ -170,7 +171,7 @@ func TestRealEngineTryBlocks(t *testing.T) {
 			// blocks: it runs blocks, but falls back for the transactions the caller began, and the fixture's
 			// hand-written statements have no place for the gates its blocks need (the generated ones do: the
 			// differential fuzz and the turn counts run them).
-			if runs, tried := uint64(2*len(tryUses)), st.FallbackReasons[runtime.FallbackTry]; e.isPG() && (st.WirePipelines != runs || tried != 0) ||
+			if runs, tried := uint64(2*len(tryUses)), st.FallbackReasons[sqlgen.FallbackTry]; e.isPG() && (st.WirePipelines != runs || tried != 0) ||
 				!e.isPG() && (st.WirePipelines != 0 || tried != 0) {
 				t.Errorf("wire: %d pipelines with blocks took the wire path, %d fell back for them (%v)", st.WirePipelines, tried, st.FallbackReasons)
 			}
@@ -197,20 +198,20 @@ func TestRealEngineTryBlocks(t *testing.T) {
 func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, turns *atomic.Int64, base int) {
 	t.Helper()
 	ctx := ctxT(t)
-	same := func(p *rt.Pipeline) *rt.Pipeline { return p }
-	program := func(at int) func(*runtime.Pipeline) error {
-		return func(h *runtime.Pipeline) error {
-			p := (*rt.Pipeline)(h)
+	same := func(p *genrt.Pipeline) *genrt.Pipeline { return p }
+	program := func(at int) func(*sqlgen.Pipeline) error {
+		return func(h *sqlgen.Pipeline) error {
+			p := (*genrt.Pipeline)(h)
 			f.queue(p, f.insert, at)
-			rt.QueueTry(p, func(p *rt.Pipeline) { f.queue(p, f.insert, at+1) }, same)
-			rt.QueueTry(p, func(p *rt.Pipeline) {
+			genrt.QueueTry(p, func(p *genrt.Pipeline) { f.queue(p, f.insert, at+1) }, same)
+			genrt.QueueTry(p, func(p *genrt.Pipeline) {
 				f.queue(p, f.insert, at+2)
 				p.Abort(nil)
 			}, same)
 			return nil
 		}
 	}
-	d := runtime.Open(db)
+	d := sqlgen.Open(db)
 	t.Cleanup(func() { _ = d.Close() })
 	if err := d.PipelineTx(ctx, program(base)); err != nil { // warm: the statement is the same every time
 		t.Fatal(err)
@@ -230,7 +231,7 @@ func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, 
 	if cost != want {
 		t.Errorf("a pipeline with two blocks: %d network round trips, want %d", cost, want)
 	}
-	required := runtime.Open(db, runtime.WithWire(runtime.WireRequired))
+	required := sqlgen.Open(db, sqlgen.WithWire(sqlgen.WireRequired))
 	t.Cleanup(func() { _ = required.Close() })
 	cost = measure(t, db, turns, func() { err = required.Pipeline(ctx, program(base+20)) })
 	rows := []int{base, base + 1, base + 10, base + 11}
@@ -240,7 +241,7 @@ func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, 
 			t.Errorf("WireRequired: %v after %d round trips", err, cost)
 		}
 		rows = append(rows, base+20, base+21)
-	case !errors.Is(err, runtime.ErrWireNotApplicable) || cost != 0:
+	case !errors.Is(err, sqlgen.ErrWireNotApplicable) || cost != 0:
 		t.Errorf("WireRequired: %v after %d round trips", err, cost)
 	}
 	if got := f.ids(t, admin, base, base+29); !slices.Equal(got, rows) {

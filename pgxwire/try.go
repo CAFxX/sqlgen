@@ -1,10 +1,10 @@
 package pgxwire
 
-// Batches with Try blocks (rt.WireTry): the runtime renders the blocks into statements around the operations, and
+// Batches with Try blocks (genrt.WireTry): the runtime renders the blocks into statements around the operations, and
 // cuts the batch into segments; this driver sends each segment followed by a Sync, all in one write, and reads
 // the answers in order. After an error the server skips the rest of its segment (pgconn's pipeline mode does
 // the same on the reading side), so an error ends a segment, not the batch: the batch failed when an error other
-// than one the blocks raise on purpose (rt.TryStep.Caught) happened, and the first one is its failure.
+// than one the blocks raise on purpose (genrt.TryStep.Caught) happened, and the first one is its failure.
 
 import (
 	"cmp"
@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // RunsTryBlocks implements wire.TryPipeliner: the Try blocks of a pipeline run in its one batch.
@@ -70,7 +70,7 @@ func cloneValues(values [][]byte) [][]byte {
 }
 
 // hasTry reports whether the runtime lowered Try blocks into ops.
-func hasTry(ops []rt.PipelineOp) bool {
+func hasTry(ops []genrt.PipelineOp) bool {
 	for i := range ops {
 		if ops[i].Try != nil {
 			return true
@@ -101,19 +101,19 @@ func (s *savepoints) guard(name string) (release string) {
 }
 
 // step adds a statement of the Try blocks.
-func (b *batchBuilder) step(s *rt.TryStep, refs *[]stmtRef, sp *savepoints) {
+func (b *batchBuilder) step(s *genrt.TryStep, refs *[]stmtRef, sp *savepoints) {
 	switch s.Kind {
-	case rt.TryStepSync:
+	case genrt.TryStepSync:
 		b.stmts = append(b.stmts, queuedStmt{sync: true})
 		*refs = append(*refs, stmtRef{role: roleSync})
 		return
-	case rt.TryStepOpen:
+	case genrt.TryStepOpen:
 		sp.open, sp.blocks = append(sp.open, s.Savepoint), true
-	case rt.TryStepClose:
+	case genrt.TryStepClose:
 		sp.open = sp.open[:len(sp.open)-1]
 	}
 	ref := stmtRef{role: rolePlain}
-	if s.Kind == rt.TryStepVerdict || s.Kind == rt.TryStepSkip {
+	if s.Kind == genrt.TryStepVerdict || s.Kind == genrt.TryStepSkip {
 		ref = stmtRef{role: roleRaise, step: s}
 	}
 	if s.Undo != "" {

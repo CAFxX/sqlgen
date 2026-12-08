@@ -12,6 +12,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,8 +21,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/plan"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // QueryKind specifies the execution and return cardinality of a SQL statement.
@@ -36,21 +37,21 @@ const (
 
 // engineStyle maps the five dialect names accepted by the dialect: key of sqlgen.yaml (and no others) to
 // the placeholder style the engine uses.
-var engineStyle = map[string]rt.Dialect{
-	"postgres":    rt.DialectDollar,
-	"cockroachdb": rt.DialectDollar,
-	"mysql":       rt.DialectQuestion,
-	"mariadb":     rt.DialectQuestion,
-	"sqlite":      rt.DialectQuestion,
+var engineStyle = map[string]genrt.Dialect{
+	"postgres":    genrt.DialectDollar,
+	"cockroachdb": genrt.DialectDollar,
+	"mysql":       genrt.DialectQuestion,
+	"mariadb":     genrt.DialectQuestion,
+	"sqlite":      genrt.DialectQuestion,
 }
 
-// engineConst names the rt.Engine of each dialect name (the sqlEngine constant of the generated code).
+// engineConst names the genrt.Engine of each dialect name (the sqlEngine constant of the generated code).
 var engineConst = map[string]string{
-	"postgres":    "rt.EnginePostgres",
-	"cockroachdb": "rt.EngineCockroachDB",
-	"mysql":       "rt.EngineMySQL",
-	"mariadb":     "rt.EngineMariaDB",
-	"sqlite":      "rt.EngineSQLite",
+	"postgres":    "genrt.EnginePostgres",
+	"cockroachdb": "genrt.EngineCockroachDB",
+	"mysql":       "genrt.EngineMySQL",
+	"mariadb":     "genrt.EngineMariaDB",
+	"sqlite":      "genrt.EngineSQLite",
 }
 
 const dialectList = "postgres, cockroachdb, mysql, mariadb, sqlite"
@@ -343,9 +344,9 @@ func countScalarPlaceholders(slots []slotRef) int {
 	n := 0
 	for _, sl := range slots {
 		switch sl.Kind {
-		case rt.SlotScalar:
+		case genrt.SlotScalar:
 			n++
-		case rt.SlotOptBlock:
+		case genrt.SlotOptBlock:
 			if sl.Inner != nil {
 				n += countScalarPlaceholders(sl.Inner.Slots)
 			}
@@ -581,7 +582,7 @@ func toGoParamName(s string) string {
 
 // reservedParamNames are identifiers a generated function declares or uses in its own scope: a SQL
 // parameter with one of these names becomes a Go parameter that would redeclare or shadow it (for
-// example `:in:string` vs the generated `in := rt.RenderInput{}`). TestReservedNamesCoverGeneratedLocals
+// example `:in:string` vs the generated `in := genrt.RenderInput{}`). TestReservedNamesCoverGeneratedLocals
 // derives the locals from real generated code, so this list cannot silently go stale.
 var reservedParamNames = func() map[string]bool {
 	m := map[string]bool{}
@@ -592,7 +593,7 @@ var reservedParamNames = func() map[string]bool {
 		sliceLensBuf sortedIdx sqlRow sqlRows sub subsBuf tFn targetQ tc totalRows tupleLensBuf txCache txQ v vk
 		yield zero
 		ctx q pl fn seq fut pa slot opts args optErr bfwd
-		sql runtime context iter slices sync atomic time json big netip url driver errors strconv
+		sql sqlgen genrt context iter slices sync atomic time json big netip url driver errors strconv
 		append cap clear close complete copy delete imag len make max min new panic print println real recover
 		any bool byte comparable complex128 complex64 error float32 float64 int int16 int32 int64 int8 rune string
 		uint uint16 uint32 uint64 uint8 uintptr true false iota nil`) {
@@ -669,7 +670,7 @@ type paramDef struct {
 	// that owns it (it is used nowhere else, so the block's option carries it), or -1 for a required one.
 	blockSet uint64
 	Block    int
-	// IsArg: declared :name:Arg[T] (GoType is T). The statement's Pipeline method takes a runtime.Arg[T]
+	// IsArg: declared :name:Arg[T] (GoType is T). The statement's Pipeline method takes a sqlgen.Arg[T]
 	// for it, a plain value or one forwarded from an earlier pipeline operation; every other method T.
 	IsArg bool
 }
@@ -691,7 +692,7 @@ type blockDef struct {
 }
 
 type slotRef struct {
-	Kind     rt.SlotKind
+	Kind     genrt.SlotKind
 	ParamIdx int
 	FlagBit  uint8
 	Tuple    *tupleStructDef
@@ -719,10 +720,10 @@ type compiledStmt struct {
 	Doc          string // normalizeDoc of the statement's doc: key; empty when there is none
 	Pkg          string // the name of the generated package (the package: key), for the descriptor's diagnostics
 	Kind         QueryKind
-	StmtVerb     rt.StmtVerb
+	StmtVerb     genrt.StmtVerb
 	HasReturning bool
 	TopOrderBy   bool
-	// SortKeys / SortKeyMods: see rt.QueryDescriptor.SortKeys (stmtParser.sortKeys).
+	// SortKeys / SortKeyMods: see genrt.QueryDescriptor.SortKeys (stmtParser.sortKeys).
 	SortKeys     []string
 	SortKeyMods  []string
 	RowTypeName  string
@@ -736,7 +737,7 @@ type compiledStmt struct {
 	CanStream  bool
 	// Decomposable reports whether a CanBatch statement may be chunked: its result is the concatenation
 	// of the per-chunk results (see decomposable). A non-decomposable one never chunks: a collection that
-	// does not fit one statement is runtime.ErrCollectionTooLarge, and it has no Stream form.
+	// does not fit one statement is sqlgen.ErrCollectionTooLarge, and it has no Stream form.
 	Decomposable bool
 	// RefusedCall: NotDecomposableWhy is a call of the select list, which the generated method says.
 	RefusedCall bool
@@ -789,12 +790,12 @@ type compiledStmt struct {
 // the SQL-only parser tests) disables every dialect-dependent diagnostic.
 type stmtDialect struct {
 	known  bool
-	style  rt.Dialect
+	style  genrt.Dialect
 	family string // the dialect name
 }
 
 // parseDialect validates the dialect: key, which is required, and returns the engine's placeholder style.
-func parseDialect(name string) (rt.Dialect, error) {
+func parseDialect(name string) (genrt.Dialect, error) {
 	if name == "" {
 		return 0, fmt.Errorf("sqlgen: dialect is required; set dialect: to one of %s", dialectList)
 	}
@@ -1196,7 +1197,7 @@ type stmtParser struct {
 	distinctOn  bool
 	topCompound bool
 
-	// The HAVING guard of the main SELECT (SlotSelectGuard*, see rt.SlotSelectGuardHaving):
+	// The HAVING guard of the main SELECT (SlotSelectGuard*, see genrt.SlotSelectGuardHaving):
 	// selGuardDone once placed, selGuardClose while a HAVING of the statement's own is open, selGuardBad
 	// when it cannot be placed reliably (a HAVING or a later clause inside an optional block): the slots
 	// are removed again, as for a compound statement.
@@ -1221,7 +1222,7 @@ type stmtParser struct {
 
 // removeSlotKind removes every slot of kind from blk (top level), joining the segments around it. Only
 // for slots that consume no argument.
-func removeSlotKind(blk *parsedBlock, kind rt.SlotKind) {
+func removeSlotKind(blk *parsedBlock, kind genrt.SlotKind) {
 	for i := 0; i < len(blk.Slots); i++ {
 		if blk.Slots[i].Kind != kind {
 			continue
@@ -1345,7 +1346,7 @@ func (p *stmtParser) addArgParam(ident, inner, rest string) (int, error) {
 		return -1, fmt.Errorf("statement %s: parameter %q: invalid type in Arg[%s]", p.spec.Name, ident, inner)
 	}
 	switch {
-	case t == "Arg" || strings.HasPrefix(t, "sqlgen.") || strings.HasPrefix(t, "runtime."):
+	case t == "Arg" || strings.HasPrefix(t, "sqlgen."):
 		return -1, fmt.Errorf("statement %s: parameter %q: Arg[%s] is not a forwardable type; Arg[T] takes a scalar Go type such as int64, string or time.Time", p.spec.Name, ident, t)
 	}
 	switch t {
@@ -1439,23 +1440,23 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 	i := 0
 
 	emitSlot := func(s slotRef) {
-		if p.inProjection && !p.inOptBlock && s.Kind != rt.SlotOptBlock && !p.projHasOptBlock {
+		if p.inProjection && !p.inOptBlock && s.Kind != genrt.SlotOptBlock && !p.projHasOptBlock {
 			p.projHasParamSlot = true
 		}
 		blk.Segments = append(blk.Segments, string(seg))
 		seg = seg[:0]
 		blk.Slots = append(blk.Slots, s)
 		switch s.Kind {
-		case rt.SlotSlice:
+		case genrt.SlotSlice:
 			blk.NumSlices++
 			p.cs.TotalSlices++
-		case rt.SlotTupleSlice:
+		case genrt.SlotTupleSlice:
 			blk.NumTuples++
 			p.cs.TotalTuples++
-		case rt.SlotQuery:
+		case genrt.SlotQuery:
 			blk.NumSubs++
 			p.cs.TotalSubs++
-		case rt.SlotOptBlock:
+		case genrt.SlotOptBlock:
 			if s.Inner != nil {
 				blk.NumSlices += s.Inner.NumSlices
 				blk.NumTuples += s.Inner.NumTuples
@@ -1473,14 +1474,14 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		p.inProjection = false
 		if p.projTop && isTopLevel && !p.inOptBlock && !p.colPredSlot {
 			p.colPredSlot = true
-			emitSlot(slotRef{Kind: rt.SlotColPreds, ParamIdx: -1})
+			emitSlot(slotRef{Kind: genrt.SlotColPreds, ParamIdx: -1})
 		}
 	}
 
 	// flushSelectGuard places the HAVING guard of the main SELECT where its clauses after HAVING start (or
 	// where the statement ends): it closes the statement's own HAVING, or adds one.
 	flushSelectGuard := func() {
-		if p.cs.StmtVerb != rt.VerbSelect || !p.seenMainSel || p.selGuardDone {
+		if p.cs.StmtVerb != genrt.VerbSelect || !p.seenMainSel || p.selGuardDone {
 			return
 		}
 		if !isTopLevel || p.inOptBlock {
@@ -1490,9 +1491,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		p.selGuardDone = true
 		if p.selGuardClose {
 			p.selGuardClose = false
-			emitSlot(slotRef{Kind: rt.SlotSelectGuardClose, ParamIdx: -1})
+			emitSlot(slotRef{Kind: genrt.SlotSelectGuardClose, ParamIdx: -1})
 		} else {
-			emitSlot(slotRef{Kind: rt.SlotSelectGuardHaving, ParamIdx: -1})
+			emitSlot(slotRef{Kind: genrt.SlotSelectGuardHaving, ParamIdx: -1})
 		}
 	}
 
@@ -1500,13 +1501,13 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		if !isTopLevel || p.inOptBlock {
 			return
 		}
-		if p.cs.StmtVerb == rt.VerbUpdate || p.cs.StmtVerb == rt.VerbDelete {
+		if p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete {
 			if p.needBranchGuardClose {
 				p.needBranchGuardClose = false
-				emitSlot(slotRef{Kind: rt.SlotBranchGuardClose, ParamIdx: -1})
+				emitSlot(slotRef{Kind: genrt.SlotBranchGuardClose, ParamIdx: -1})
 			} else if !p.hasTopWhere {
 				p.hasTopWhere = true
-				emitSlot(slotRef{Kind: rt.SlotBranchGuardWhere, ParamIdx: -1})
+				emitSlot(slotRef{Kind: genrt.SlotBranchGuardWhere, ParamIdx: -1})
 			}
 		}
 	}
@@ -1531,7 +1532,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 
 		// A hand-written placeholder would collide with the numbering/arguments sqlgen generates.
 		if p.sd.known {
-			if ch == '$' && p.sd.style == rt.DialectDollar && i+1 < len(span) && span[i+1] >= '0' && span[i+1] <= '9' {
+			if ch == '$' && p.sd.style == genrt.DialectDollar && i+1 < len(span) && span[i+1] >= '0' && span[i+1] <= '9' {
 				j := i + 1
 				for j < len(span) && span[j] >= '0' && span[j] <= '9' {
 					j++
@@ -1540,7 +1541,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			}
 			// MySQL, MariaDB and SQLite have no ? operator, so outside literals, comments and quoted identifiers a
 			// ? can only be a hand-written placeholder. (PostgreSQL's jsonb ? operators are left alone.)
-			if ch == '?' && p.sd.style == rt.DialectQuestion {
+			if ch == '?' && p.sd.style == genrt.DialectQuestion {
 				return fmt.Errorf("statement %s: literal placeholder %q in SQL; sqlgen generates the placeholders itself, bind a value with :name:type instead", p.spec.Name, "?")
 			}
 			// SQLite also reads @name, #name, $name and :NNN as parameters.
@@ -1587,7 +1588,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			p.parenDepth--
 			if isTopLevel && p.inSingleInsertValues && p.parenDepth == 0 {
 				p.inSingleInsertValues = false
-				emitSlot(slotRef{Kind: rt.SlotInsertValuesClose, ParamIdx: -1})
+				emitSlot(slotRef{Kind: genrt.SlotInsertValuesClose, ParamIdx: -1})
 				i++
 				continue
 			}
@@ -1664,7 +1665,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			p.currentBlock = ""
 
 			emitSlot(slotRef{
-				Kind:     rt.SlotOptBlock,
+				Kind:     genrt.SlotOptBlock,
 				ParamIdx: -1,
 				FlagBit:  blockBit,
 				Inner:    innerBlk,
@@ -1711,18 +1712,18 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						if ep.Kind != paramScalar && ep.Kind != paramSlice {
 							return fmt.Errorf("statement %s: parameter %q cannot be referenced again as :%s; only scalar and slice parameters can", p.spec.Name, ident, ident)
 						}
-						sk := rt.SlotScalar
+						sk := genrt.SlotScalar
 						if ep.Kind == paramSlice {
-							sk = rt.SlotSlice
+							sk = genrt.SlotSlice
 						}
 						hasSort, desc, nextAfterSort := scanOptionalSortModifier(span, afterIdent)
-						if hasSort && sk == rt.SlotSlice {
+						if hasSort && sk == genrt.SlotSlice {
 							if _, err := p.addOrGetParam(ident, ep.Kind, ep.GoType, ep.ElemGoType, nil, hasSort, desc, ep.IsArg); err != nil {
 								return err
 							}
 							afterIdent = nextAfterSort
 						}
-						if sk == rt.SlotSlice && !sliceContextOK(seg, span, afterIdent) {
+						if sk == genrt.SlotSlice && !sliceContextOK(seg, span, afterIdent) {
 							return sliceContextErr(p.spec.Name, ident, ep.GoType)
 						}
 						p.noteUse(existingIdx)
@@ -1748,16 +1749,16 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				// Plain SQL word (identifier or keyword)
 				if p.parenDepth == 0 && p.bracketDepth == 0 {
 					low := strings.ToLower(ident)
-					if p.cs.StmtVerb == rt.VerbOther {
+					if p.cs.StmtVerb == genrt.VerbOther {
 						switch low {
 						case "select":
-							p.cs.StmtVerb = rt.VerbSelect
+							p.cs.StmtVerb = genrt.VerbSelect
 						case "insert":
-							p.cs.StmtVerb = rt.VerbInsert
+							p.cs.StmtVerb = genrt.VerbInsert
 						case "update":
-							p.cs.StmtVerb = rt.VerbUpdate
+							p.cs.StmtVerb = genrt.VerbUpdate
 						case "delete":
-							p.cs.StmtVerb = rt.VerbDelete
+							p.cs.StmtVerb = genrt.VerbDelete
 						}
 					}
 
@@ -1767,14 +1768,14 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							p.topCompound = true
 						}
 					}
-					if low == "order" && p.cs.StmtVerb == rt.VerbSelect {
+					if low == "order" && p.cs.StmtVerb == genrt.VerbSelect {
 						p.cs.TopOrderBy = true
 					}
 					if p.seenMainSel && !p.selGuardDone && selectGuardWords[low] && !(tokenStart > 0 && span[tokenStart-1] == '.') {
 						endProjection() // a SELECT without FROM
 						switch low {
 						case "having":
-							if !isTopLevel || p.inOptBlock || p.cs.StmtVerb != rt.VerbSelect {
+							if !isTopLevel || p.inOptBlock || p.cs.StmtVerb != genrt.VerbSelect {
 								p.selGuardBad = true
 								break
 							}
@@ -1785,7 +1786,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 								i++
 							}
 							p.selGuardClose = true
-							emitSlot(slotRef{Kind: rt.SlotSelectGuardOpen, ParamIdx: -1})
+							emitSlot(slotRef{Kind: genrt.SlotSelectGuardOpen, ParamIdx: -1})
 							p.prevWordLow = low
 							continue
 						case "offset", "fetch":
@@ -1794,7 +1795,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							flushSelectGuard()
 						}
 					}
-					if low == "select" && p.cs.StmtVerb == rt.VerbSelect && !p.seenMainSel {
+					if low == "select" && p.cs.StmtVerb == genrt.VerbSelect && !p.seenMainSel {
 						p.inProjection = true
 						p.projTop = isTopLevel && !p.inOptBlock
 						p.seenMainSel = true
@@ -1865,7 +1866,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							p.projItemStartByte = p.projStartByteIdx
 						}
 						continue
-					} else if isTopLevel && !p.inOptBlock && low == "where" && (p.cs.StmtVerb == rt.VerbUpdate || p.cs.StmtVerb == rt.VerbDelete) && !p.hasTopWhere {
+					} else if isTopLevel && !p.inOptBlock && low == "where" && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) && !p.hasTopWhere {
 						p.inProjection = false
 						p.hasTopWhere = true
 						p.needBranchGuardClose = true
@@ -1875,9 +1876,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							seg = append(seg, span[i])
 							i++
 						}
-						emitSlot(slotRef{Kind: rt.SlotBranchGuardOpen, ParamIdx: -1})
+						emitSlot(slotRef{Kind: genrt.SlotBranchGuardOpen, ParamIdx: -1})
 						continue
-					} else if isTopLevel && !p.inOptBlock && low == "values" && p.cs.StmtVerb == rt.VerbInsert {
+					} else if isTopLevel && !p.inOptBlock && low == "values" && p.cs.StmtVerb == genrt.VerbInsert {
 						p.inProjection = false
 						j := identEnd
 						for j < len(span) && isSpaceByte(span[j]) {
@@ -1890,7 +1891,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 									k++
 								}
 								if k >= len(span) || span[k] != ',' {
-									emitSlot(slotRef{Kind: rt.SlotInsertValuesOpen, ParamIdx: -1})
+									emitSlot(slotRef{Kind: genrt.SlotInsertValuesOpen, ParamIdx: -1})
 									p.parenDepth = 1
 									p.inSingleInsertValues = true
 									i = j + 1
@@ -1924,9 +1925,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 											return err
 										}
 										p.cs.ValuesParamIdx = pIdx
-										emitSlot(slotRef{Kind: rt.SlotInsertTupleValuesOpen, ParamIdx: -1})
-										emitSlot(slotRef{Kind: rt.SlotTupleSlice, ParamIdx: pIdx, Tuple: td})
-										emitSlot(slotRef{Kind: rt.SlotInsertTupleValuesClose, ParamIdx: -1})
+										emitSlot(slotRef{Kind: genrt.SlotInsertTupleValuesOpen, ParamIdx: -1})
+										emitSlot(slotRef{Kind: genrt.SlotTupleSlice, ParamIdx: pIdx, Tuple: td})
+										emitSlot(slotRef{Kind: genrt.SlotInsertTupleValuesClose, ParamIdx: -1})
 										i = closeParen + 1
 										continue
 									}
@@ -1999,7 +2000,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 					return err
 				}
 				emitSlot(slotRef{
-					Kind:     rt.SlotTupleSlice,
+					Kind:     genrt.SlotTupleSlice,
 					ParamIdx: pIdx,
 					Tuple:    td,
 				})
@@ -2019,8 +2020,8 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 					return fmt.Errorf("statement %s: sqlgen.Order(...) requires at least one column", p.spec.Name)
 				}
 				parts := strings.Split(colListStr, ",")
-				if len(parts) > rt.MaxOrderCols {
-					return fmt.Errorf("statement %s: sqlgen.Order(...) supports at most %d columns (got %d)", p.spec.Name, rt.MaxOrderCols, len(parts))
+				if len(parts) > genrt.MaxOrderCols {
+					return fmt.Errorf("statement %s: sqlgen.Order(...) supports at most %d columns (got %d)", p.spec.Name, genrt.MaxOrderCols, len(parts))
 				}
 				var cols []string
 				for _, pt := range parts {
@@ -2037,14 +2038,14 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 					return err
 				}
 				emitSlot(slotRef{
-					Kind:     rt.SlotOrder,
+					Kind:     genrt.SlotOrder,
 					ParamIdx: pIdx,
 				})
 				i = closeParen + 1
 				continue
 			}
 
-			// Forwardable scalar ":name:Arg[T]": the Pipeline method takes a runtime.Arg[T].
+			// Forwardable scalar ":name:Arg[T]": the Pipeline method takes a sqlgen.Arg[T].
 			if nextPos < len(span) && span[nextPos] == '[' && (goType == "Arg" || strings.HasSuffix(goType, "Arg")) {
 				if goType != "Arg" {
 					return fmt.Errorf("statement %s: parameter %q: Arg[T] forwards one scalar value; write :%s:Arg[T] (not %s[...]), and use a plain slice for a collection", p.spec.Name, ident, ident, goType)
@@ -2058,7 +2059,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 					return err
 				}
 				emitSlot(slotRef{
-					Kind:     rt.SlotScalar,
+					Kind:     genrt.SlotScalar,
 					ParamIdx: pIdx,
 				})
 				i = closeBr + 1
@@ -2082,7 +2083,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 					return err
 				}
 				emitSlot(slotRef{
-					Kind:     rt.SlotSeek,
+					Kind:     genrt.SlotSeek,
 					ParamIdx: pIdx,
 				})
 				i = nextPos
@@ -2091,12 +2092,12 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 
 			// Composed query ":name:sqlgen.Query".
 			if goType == "sqlgen.Query" {
-				pIdx, err := p.addOrGetParam(ident, paramSubquery, "runtime.Query", "", nil, false, false, false)
+				pIdx, err := p.addOrGetParam(ident, paramSubquery, "sqlgen.Query", "", nil, false, false, false)
 				if err != nil {
 					return err
 				}
 				emitSlot(slotRef{
-					Kind:     rt.SlotQuery,
+					Kind:     genrt.SlotQuery,
 					ParamIdx: pIdx,
 				})
 				i = nextPos
@@ -2109,11 +2110,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				return fmt.Errorf("statement %s param %q: %w", p.spec.Name, ident, err)
 			}
 			pk := paramScalar
-			sk := rt.SlotScalar
+			sk := genrt.SlotScalar
 			hasSort, desc := false, false
 			if isSlice {
 				pk = paramSlice
-				sk = rt.SlotSlice
+				sk = genrt.SlotSlice
 				if hs, d, afterSort := scanOptionalSortModifier(span, nextPos); hs {
 					hasSort = true
 					desc = d
@@ -2270,15 +2271,15 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	if parser.selDistinct || parser.compound {
 		// A condition column would change which rows a DISTINCT keeps, and only the first SELECT of a
 		// compound statement would get it.
-		removeSlotKind(&cs.Root, rt.SlotColPreds)
+		removeSlotKind(&cs.Root, genrt.SlotColPreds)
 	}
 	if parser.compound || parser.selGuardBad || parser.selGuardClose {
 		// The HAVING guard would only filter the first SELECT of a compound statement, and cannot be
 		// placed around an optional block; the MySQL flavor wraps such a statement instead (or, when it
 		// is ordered, runs it on the sequential path).
-		removeSlotKind(&cs.Root, rt.SlotSelectGuardOpen)
-		removeSlotKind(&cs.Root, rt.SlotSelectGuardClose)
-		removeSlotKind(&cs.Root, rt.SlotSelectGuardHaving)
+		removeSlotKind(&cs.Root, genrt.SlotSelectGuardOpen)
+		removeSlotKind(&cs.Root, genrt.SlotSelectGuardClose)
+		removeSlotKind(&cs.Root, genrt.SlotSelectGuardHaving)
 	}
 
 	if kind == KindExec && len(cs.Cols) > 0 {
@@ -2359,7 +2360,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 
 		newSlots := make([]slotRef, 0, len(cs.Root.Slots)+1)
 		newSlots = append(newSlots, cs.Root.Slots[:segIdx]...)
-		newSlots = append(newSlots, slotRef{Kind: rt.SlotSelectCols, ParamIdx: -1})
+		newSlots = append(newSlots, slotRef{Kind: genrt.SlotSelectCols, ParamIdx: -1})
 		newSlots = append(newSlots, cs.Root.Slots[segIdx:]...)
 
 		cs.Root.Segments = newSegs
@@ -2391,7 +2392,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	if cs.HasOrder {
 		cs.OrderSQL = parser.orderSQL()
 	}
-	if sd.known && sd.style == rt.DialectDollar {
+	if sd.known && sd.style == genrt.DialectDollar {
 		cs.With = analyzeWith(cs.lx, cs.Root.Segments)
 	}
 
@@ -2449,7 +2450,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 		!cs.HasOrder &&
 		!cs.HasSeek {
 		for _, sl := range cs.Root.Slots {
-			if sl.Kind == rt.SlotTupleSlice {
+			if sl.Kind == genrt.SlotTupleSlice {
 				cs.CanBatch = true
 				cs.CanStream = true
 				cs.BatchParamIdx = sl.ParamIdx
@@ -2459,7 +2460,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 				cs.MaxRowsPerStmt = max(1, (32766-cs.ScalarParamCnt)/max(1, cs.BatchArity))
 				break
 			}
-			if sl.Kind == rt.SlotSlice {
+			if sl.Kind == genrt.SlotSlice {
 				cs.CanBatch = true
 				cs.CanStream = true
 				cs.BatchParamIdx = sl.ParamIdx
@@ -2539,12 +2540,12 @@ func qualifiedPackages(t string) []string {
 	return out
 }
 
-func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string) ([]string, error) {
+func resolveImports(cfg *Config, stmts []*compiledStmt, rootPkg, genrtPkg string) ([]string, error) {
 	impSet := map[string]bool{
 		"context":      true,
 		"database/sql": true,
-		runtimePkg:     true,
-		rtPkg:          true,
+		rootPkg:        true,
+		genrtPkg:       true,
 	}
 	hasStatic := false
 	hasSort := false
@@ -2621,13 +2622,17 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 	}
 	// A qualified type whose package is not imported would only fail later, in the generated file.
 	known := map[string]bool{"sql": true}
-	for path := range impSet {
-		for _, n := range importPackageNames(path) {
+	for imp := range impSet {
+		for _, n := range importPackageNames(imp) {
 			known[n] = true
 		}
 	}
 	for _, u := range used {
 		for _, pkg := range qualifiedPackages(u.goType) {
+			// The generated file names sqlgen's own packages so: a configuration cannot import another of that name.
+			if pkg == path.Base(rootPkg) || pkg == path.Base(genrtPkg) {
+				return nil, inStatement(u.index, at(fmt.Errorf("statement %s: type %q: the package name %q is taken by sqlgen's own import in the generated file; give the package of your type another name", u.owner, u.goType, pkg), u.at...))
+			}
 			if !known[pkg] {
 				return nil, inStatement(u.index, at(fmt.Errorf("statement %s: type %q uses package %q which is not imported; add its import path to extra_imports", u.owner, u.goType, pkg), u.at...))
 			}
@@ -2646,7 +2651,7 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, runtimePkg, rtPkg string
 // statement's meaning on the PostgreSQL flavor: DEFAULT (an INSERT ... SELECT has no DEFAULT), and, for the
 // rows of a multi-row INSERT (rows), a string literal or NULL, which the plain statement types by the
 // target column and the gated rows (a CTE's VALUES) type as text. Such an INSERT, when gated, runs on the
-// sequential path (rt.QueryDescriptor.UngatableValues).
+// sequential path (genrt.QueryDescriptor.UngatableValues).
 func valuesNeedPlainInsert(lx sqlLexer, segs []string, rows bool) bool {
 	const field = "\x00" // where a placeholder goes, between two segments
 	joined := strings.Join(segs, field)
@@ -2682,8 +2687,8 @@ func valuesNeedPlainInsert(lx sqlLexer, segs []string, rows bool) bool {
 	return false
 }
 
-func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *rt.QueryDescriptor {
-	d := &rt.QueryDescriptor{
+func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *genrt.QueryDescriptor {
+	d := &genrt.QueryDescriptor{
 		Name:           cs.Name,
 		StmtID:         cs.ID,
 		StmtVerb:       cs.StmtVerb,
@@ -2695,7 +2700,7 @@ func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *rt.QueryDescrip
 		Segments:       blk.Segments,
 	}
 	for _, sl := range blk.Slots {
-		d.Slots = append(d.Slots, rt.Slot{Kind: sl.Kind})
+		d.Slots = append(d.Slots, genrt.Slot{Kind: sl.Kind})
 	}
 	return d
 }
@@ -2767,8 +2772,8 @@ func generate(cfg Config) ([]byte, error) {
 		return nil, at(errors.New("sqlgen: configuration must contain at least one statement"), "statements")
 	}
 
-	const runtimeImport = "github.com/CAFxX/sqlgen/runtime"
-	const rtImport = "github.com/CAFxX/sqlgen/runtime/rt"
+	const rootImport = "github.com/CAFxX/sqlgen"
+	const genrtImport = "github.com/CAFxX/sqlgen/genrt"
 
 	seenStmts := make(map[string]bool, len(cfg.Statements))
 	compiled := make([]*compiledStmt, 0, len(cfg.Statements))
@@ -2799,10 +2804,10 @@ func generate(cfg Config) ([]byte, error) {
 			return nil, inStatement(i, at(err, key))
 		}
 		cs.Pkg = cfg.PackageName
-		cs.Dollar = dialect == rt.DialectDollar
+		cs.Dollar = dialect == genrt.DialectDollar
 		if cs.IsStatic {
 			rtDesc := buildRuntimeDescriptor(cs, &cs.Root)
-			cs.StaticSQL = rt.BuildComposedSQL(rtDesc, &rt.RenderInput{}, dialect)
+			cs.StaticSQL = genrt.BuildComposedSQL(rtDesc, &genrt.RenderInput{}, dialect)
 		}
 		compiled = append(compiled, cs)
 
@@ -2861,7 +2866,7 @@ func generate(cfg Config) ([]byte, error) {
 		}
 	}
 
-	imports, err := resolveImports(&cfg, compiled, runtimeImport, rtImport)
+	imports, err := resolveImports(&cfg, compiled, rootImport, genrtImport)
 	if err != nil {
 		return nil, err
 	}
@@ -2876,12 +2881,12 @@ func generate(cfg Config) ([]byte, error) {
 	}
 	b.WriteString(")\n\n")
 
-	dialectConst := "rt.DialectDollar"
-	if dialect == rt.DialectQuestion {
-		dialectConst = "rt.DialectQuestion"
+	dialectConst := "genrt.DialectDollar"
+	if dialect == genrt.DialectQuestion {
+		dialectConst = "genrt.DialectQuestion"
 	}
 	b.WriteString("// The runtime contract this file was generated for: it does not compile against another.\n")
-	b.WriteString("const _ = rt.GeneratedCodeV4\n\n")
+	b.WriteString("const _ = genrt.GeneratedCodeV4\n\n")
 	fmt.Fprintf(&b, "const sqlDialect = %s\n", dialectConst)
 	fmt.Fprintf(&b, "const sqlEngine = %s\n\n", engineConst[cfg.Dialect])
 
@@ -2897,29 +2902,29 @@ func generate(cfg Config) ([]byte, error) {
 	b.WriteString("// Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.\n")
 	b.WriteString("type Queries struct {\n")
 	b.WriteString("\tdb          *sql.DB\n")
-	b.WriteString("\tcache       *rt.StmtCache\n")
-	b.WriteString("\ttxCache     *rt.TxStmtCache\n")
+	b.WriteString("\tcache       *genrt.StmtCache\n")
+	b.WriteString("\ttxCache     *genrt.TxStmtCache\n")
 	b.WriteString("\tusePrepared bool\n")
 	if numStatic > 0 {
-		fmt.Fprintf(&b, "\tfastSlots   *[%d]atomic.Pointer[rt.ManagedStmt]\n", numStatic)
+		fmt.Fprintf(&b, "\tfastSlots   *[%d]atomic.Pointer[genrt.ManagedStmt]\n", numStatic)
 	}
 	b.WriteString("}\n\n")
 
 	b.WriteString("// New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by\n")
 	b.WriteString("// WithTx and WithPrepared share it.\n")
-	b.WriteString("func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {\n")
+	b.WriteString("func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {\n")
 	b.WriteString("\treturn &Queries{\n")
 	b.WriteString("\t\tdb:          db,\n")
-	b.WriteString("\t\tcache:       rt.NewStmtCache(opts...),\n")
+	b.WriteString("\t\tcache:       genrt.NewStmtCache(opts...),\n")
 	b.WriteString("\t\tusePrepared: true,\n")
 	if numStatic > 0 {
-		fmt.Fprintf(&b, "\t\tfastSlots:   new([%d]atomic.Pointer[rt.ManagedStmt]),\n", numStatic)
+		fmt.Fprintf(&b, "\t\tfastSlots:   new([%d]atomic.Pointer[genrt.ManagedStmt]),\n", numStatic)
 	}
 	b.WriteString("\t}\n")
 	b.WriteString("}\n\n")
 
 	b.WriteString("// CacheStats returns aggregated telemetry across all 16 statement cache shards.\n")
-	b.WriteString("func (q *Queries) CacheStats() runtime.CacheStats { return q.cache.Stats() }\n\n")
+	b.WriteString("func (q *Queries) CacheStats() sqlgen.CacheStats { return q.cache.Stats() }\n\n")
 
 	b.WriteString("// Close closes the underlying StmtCache.\n")
 	b.WriteString("func (q *Queries) Close() error {\n")
@@ -2948,16 +2953,16 @@ func generate(cfg Config) ([]byte, error) {
 	b.WriteString("// WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.\n")
 	b.WriteString("func (q *Queries) WithTx(tx *sql.Tx) *Queries {\n")
 	b.WriteString("\tcp := *q\n")
-	b.WriteString("\tcp.txCache = rt.NewTxStmtCache(tx)\n")
+	b.WriteString("\tcp.txCache = genrt.NewTxStmtCache(tx)\n")
 	b.WriteString("\treturn &cp\n")
 	b.WriteString("}\n\n")
 
 	b.WriteString("// InTx executes fn inside a database transaction with optional retry policy. Called on a view that is\n")
 	b.WriteString("// already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction\n")
 	b.WriteString("// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.\n")
-	b.WriteString("func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {\n")
-	b.WriteString("\tif fn == nil {\n\t\treturn runtime.ErrNilArgument\n\t}\n")
-	b.WriteString("\treturn rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {\n")
+	b.WriteString("func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...sqlgen.TxOption) error {\n")
+	b.WriteString("\tif fn == nil {\n\t\treturn sqlgen.ErrNilArgument\n\t}\n")
+	b.WriteString("\treturn genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {\n")
 	b.WriteString("\t\ttxQ := *q\n")
 	b.WriteString("\t\ttxQ.txCache = tc\n")
 	b.WriteString("\t\treturn fn(&txQ)\n")
@@ -2967,19 +2972,19 @@ func generate(cfg Config) ([]byte, error) {
 	// Emit Pipeline wrapper type
 	b.WriteString("// Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.\n")
 	b.WriteString("type Pipeline struct {\n")
-	b.WriteString("\tp *rt.Pipeline\n")
+	b.WriteString("\tp *genrt.Pipeline\n")
 	b.WriteString("\tq *Queries // nil for a view made by WrapPipeline\n")
 	b.WriteString("}\n\n")
 
 	b.WriteString("// Pipeline creates a new Pipeline bound to ctx.\n")
 	b.WriteString("func (q *Queries) Pipeline(ctx context.Context) *Pipeline {\n")
-	b.WriteString("\treturn &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}\n")
+	b.WriteString("\treturn &Pipeline{p: genrt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}\n")
 	b.WriteString("}\n\n")
 
 	b.WriteString("// PipelineTx executes a transactional pipeline batch with optional retry policy.\n")
-	b.WriteString("func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...runtime.TxOption) error {\n")
-	b.WriteString("\tif fn == nil {\n\t\treturn runtime.ErrNilArgument\n\t}\n")
-	b.WriteString("\treturn rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {\n")
+	b.WriteString("func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...sqlgen.TxOption) error {\n")
+	b.WriteString("\tif fn == nil {\n\t\treturn sqlgen.ErrNilArgument\n\t}\n")
+	b.WriteString("\treturn genrt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *genrt.Pipeline) error {\n")
 	b.WriteString("\t\treturn fn(&Pipeline{p: p, q: q})\n")
 	b.WriteString("\t})\n")
 	b.WriteString("}\n\n")
@@ -2987,16 +2992,16 @@ func generate(cfg Config) ([]byte, error) {
 	b.WriteString("// WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package\n")
 	b.WriteString("// (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction\n")
 	b.WriteString("// and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An\n")
-	b.WriteString("// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.\n")
-	b.WriteString("func WrapPipeline(p *runtime.Pipeline) *Pipeline {\n")
-	b.WriteString("\tif !rt.ValidPipeline((*rt.Pipeline)(p)) {\n")
-	b.WriteString("\t\tpanic(\"sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline\")\n")
+	b.WriteString("// operation fails the pipeline with sqlgen.ErrInvalidArgument when p runs on another engine.\n")
+	b.WriteString("func WrapPipeline(p *sqlgen.Pipeline) *Pipeline {\n")
+	b.WriteString("\tif !genrt.ValidPipeline((*genrt.Pipeline)(p)) {\n")
+	b.WriteString("\t\tpanic(\"sqlgen: WrapPipeline of a nil or zero *sqlgen.Pipeline: pass the Runtime() of a pipeline\")\n")
 	b.WriteString("\t}\n")
-	b.WriteString("\treturn &Pipeline{p: (*rt.Pipeline)(p)}\n")
+	b.WriteString("\treturn &Pipeline{p: (*genrt.Pipeline)(p)}\n")
 	b.WriteString("}\n\n")
 
 	b.WriteString("// Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.\n")
-	b.WriteString("func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }\n\n")
+	b.WriteString("func (pl *Pipeline) Runtime() *sqlgen.Pipeline { return (*sqlgen.Pipeline)(pl.p) }\n\n")
 
 	b.WriteString("// Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);\n")
 	b.WriteString("// the transaction rolls back, or, inside a Try block, that block does.\n")
@@ -3006,7 +3011,7 @@ func generate(cfg Config) ([]byte, error) {
 	b.WriteString("// WrapPipeline cannot flush: the pipeline's owner does.\n")
 	b.WriteString("func (pl *Pipeline) Flush() error {\n")
 	b.WriteString("\tif pl.q == nil {\n")
-	b.WriteString("\t\treturn rt.RefuseViewFlush(pl.p)\n")
+	b.WriteString("\t\treturn genrt.RefuseViewFlush(pl.p)\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn pl.p.Flush()\n")
 	b.WriteString("}\n\n")
@@ -3014,17 +3019,17 @@ func generate(cfg Config) ([]byte, error) {
 	b.WriteString("// If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs\n")
 	b.WriteString("// them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.\n")
 	b.WriteString("// Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.\n")
-	b.WriteString("func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {\n")
-	b.WriteString("\treturn (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))\n")
+	b.WriteString("func (pl *Pipeline) If(cond sqlgen.PipelineCond, fn func(*Pipeline)) *sqlgen.IfChain[*Pipeline] {\n")
+	b.WriteString("\treturn (*sqlgen.IfChain[*Pipeline])(genrt.If(pl.p, genrt.PipelineCond(cond), fn, pl.arm))\n")
 	b.WriteString("}\n\n")
 	b.WriteString("// Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their\n")
 	b.WriteString("// writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument\n")
 	b.WriteString("// rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error\n")
 	b.WriteString("// fails the pipeline. Err says what became of the block once the pipeline ran.\n")
-	b.WriteString("func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {\n")
-	b.WriteString("\treturn (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))\n")
+	b.WriteString("func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {\n")
+	b.WriteString("\treturn (*sqlgen.Try[*Pipeline])(genrt.QueueTry(pl.p, fn, pl.arm))\n")
 	b.WriteString("}\n\n")
-	b.WriteString("func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }\n\n")
+	b.WriteString("func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }\n\n")
 
 	// Emit tuple struct definitions, chunk pools, and presort comparators
 	for _, tName := range tupleStructOrder {
@@ -3138,8 +3143,8 @@ func generate(cfg Config) ([]byte, error) {
 // blockDescriptor builds the runtime descriptor of a statement block (the root block with isRoot), the value
 // that emitBlockLiteral writes into the generated file. Building the value first gives the generated code
 // and the verification plan (plan.go) one source: a plan renders exactly the SQL the generated code renders.
-func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryDescriptor {
-	d := &rt.QueryDescriptor{Segments: blk.Segments, NumSlices: blk.NumSlices, NumTuples: blk.NumTuples, NumSubs: blk.NumSubs}
+func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *genrt.QueryDescriptor {
+	d := &genrt.QueryDescriptor{Segments: blk.Segments, NumSlices: blk.NumSlices, NumTuples: blk.NumTuples, NumSubs: blk.NumSubs}
 	if isRoot {
 		d.Name = cs.Name
 		d.Package = cs.Pkg
@@ -3177,22 +3182,22 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 		}
 	}
 	for i, sl := range blk.Slots {
-		rs := rt.Slot{Kind: sl.Kind}
+		rs := genrt.Slot{Kind: sl.Kind}
 		switch sl.Kind {
-		case rt.SlotInsertValuesOpen:
+		case genrt.SlotInsertValuesOpen:
 			// the one-row value list: the segments up to the matching close
 			for j := i + 1; j < len(blk.Slots); j++ {
-				if blk.Slots[j].Kind == rt.SlotInsertValuesClose {
+				if blk.Slots[j].Kind == genrt.SlotInsertValuesClose {
 					d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, blk.Segments[i+1:j+1], false)
 					break
 				}
 			}
-		case rt.SlotTupleSlice:
-			rs.Tuple = &rt.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
-			if i > 0 && blk.Slots[i-1].Kind == rt.SlotInsertTupleValuesOpen {
+		case genrt.SlotTupleSlice:
+			rs.Tuple = &genrt.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
+			if i > 0 && blk.Slots[i-1].Kind == genrt.SlotInsertTupleValuesOpen {
 				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, sl.Tuple.Segments, cs.Dollar)
 			}
-		case rt.SlotOptBlock:
+		case genrt.SlotOptBlock:
 			rs.FlagBit = sl.FlagBit
 			rs.Inner = blockDescriptor(cs, sl.Inner, false)
 		}
@@ -3202,39 +3207,39 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *rt.QueryD
 }
 
 // slotKindNames spells each slot kind as the generated code writes it.
-var slotKindNames = map[rt.SlotKind]string{
-	rt.SlotScalar:                 "rt.SlotScalar",
-	rt.SlotSlice:                  "rt.SlotSlice",
-	rt.SlotTupleSlice:             "rt.SlotTupleSlice",
-	rt.SlotQuery:                  "rt.SlotQuery",
-	rt.SlotSelectCols:             "rt.SlotSelectCols",
-	rt.SlotOptBlock:               "rt.SlotOptBlock",
-	rt.SlotSeek:                   "rt.SlotSeek",
-	rt.SlotOrder:                  "rt.SlotOrder",
-	rt.SlotBranchGuardOpen:        "rt.SlotBranchGuardOpen",
-	rt.SlotBranchGuardClose:       "rt.SlotBranchGuardClose",
-	rt.SlotBranchGuardWhere:       "rt.SlotBranchGuardWhere",
-	rt.SlotInsertValuesOpen:       "rt.SlotInsertValuesOpen",
-	rt.SlotInsertValuesClose:      "rt.SlotInsertValuesClose",
-	rt.SlotInsertTupleValuesOpen:  "rt.SlotInsertTupleValuesOpen",
-	rt.SlotInsertTupleValuesClose: "rt.SlotInsertTupleValuesClose",
-	rt.SlotColPreds:               "rt.SlotColPreds",
-	rt.SlotSelectGuardOpen:        "rt.SlotSelectGuardOpen",
-	rt.SlotSelectGuardClose:       "rt.SlotSelectGuardClose",
-	rt.SlotSelectGuardHaving:      "rt.SlotSelectGuardHaving",
+var slotKindNames = map[genrt.SlotKind]string{
+	genrt.SlotScalar:                 "genrt.SlotScalar",
+	genrt.SlotSlice:                  "genrt.SlotSlice",
+	genrt.SlotTupleSlice:             "genrt.SlotTupleSlice",
+	genrt.SlotQuery:                  "genrt.SlotQuery",
+	genrt.SlotSelectCols:             "genrt.SlotSelectCols",
+	genrt.SlotOptBlock:               "genrt.SlotOptBlock",
+	genrt.SlotSeek:                   "genrt.SlotSeek",
+	genrt.SlotOrder:                  "genrt.SlotOrder",
+	genrt.SlotBranchGuardOpen:        "genrt.SlotBranchGuardOpen",
+	genrt.SlotBranchGuardClose:       "genrt.SlotBranchGuardClose",
+	genrt.SlotBranchGuardWhere:       "genrt.SlotBranchGuardWhere",
+	genrt.SlotInsertValuesOpen:       "genrt.SlotInsertValuesOpen",
+	genrt.SlotInsertValuesClose:      "genrt.SlotInsertValuesClose",
+	genrt.SlotInsertTupleValuesOpen:  "genrt.SlotInsertTupleValuesOpen",
+	genrt.SlotInsertTupleValuesClose: "genrt.SlotInsertTupleValuesClose",
+	genrt.SlotColPreds:               "genrt.SlotColPreds",
+	genrt.SlotSelectGuardOpen:        "genrt.SlotSelectGuardOpen",
+	genrt.SlotSelectGuardClose:       "genrt.SlotSelectGuardClose",
+	genrt.SlotSelectGuardHaving:      "genrt.SlotSelectGuardHaving",
 }
 
 // stmtVerbNames spells the statement verbs the generated code writes (VerbOther is the zero value, omitted).
-var stmtVerbNames = map[rt.StmtVerb]string{
-	rt.VerbSelect: "rt.VerbSelect",
-	rt.VerbInsert: "rt.VerbInsert",
-	rt.VerbUpdate: "rt.VerbUpdate",
-	rt.VerbDelete: "rt.VerbDelete",
+var stmtVerbNames = map[genrt.StmtVerb]string{
+	genrt.VerbSelect: "genrt.VerbSelect",
+	genrt.VerbInsert: "genrt.VerbInsert",
+	genrt.VerbUpdate: "genrt.VerbUpdate",
+	genrt.VerbDelete: "genrt.VerbDelete",
 }
 
 // emitBlockLiteral writes d (built by blockDescriptor) as a Go composite literal.
-func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
-	b.WriteString("&rt.QueryDescriptor{\n")
+func emitBlockLiteral(b *bytes.Buffer, d *genrt.QueryDescriptor, isRoot bool) {
+	b.WriteString("&genrt.QueryDescriptor{\n")
 	if isRoot {
 		fmt.Fprintf(b, "\tName: %s,\n", strconv.Quote(d.Name))
 		if d.Package != "" {
@@ -3273,12 +3278,12 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 	}
 	b.WriteString("},\n")
 	if len(d.Slots) > 0 {
-		b.WriteString("\tSlots: []rt.Slot{\n")
+		b.WriteString("\tSlots: []genrt.Slot{\n")
 		for _, sl := range d.Slots {
 			b.WriteString("\t\t{Kind: " + slotKindNames[sl.Kind])
 			switch sl.Kind {
-			case rt.SlotTupleSlice:
-				b.WriteString(", Tuple: &rt.TupleDescriptor{Segments: []string{")
+			case genrt.SlotTupleSlice:
+				b.WriteString(", Tuple: &genrt.TupleDescriptor{Segments: []string{")
 				for j, ts := range sl.Tuple.Segments {
 					if j > 0 {
 						b.WriteString(", ")
@@ -3286,7 +3291,7 @@ func emitBlockLiteral(b *bytes.Buffer, d *rt.QueryDescriptor, isRoot bool) {
 					b.WriteString(strconv.Quote(ts))
 				}
 				fmt.Fprintf(b, "}, NumFields: %d}", sl.Tuple.NumFields)
-			case rt.SlotOptBlock:
+			case genrt.SlotOptBlock:
 				fmt.Fprintf(b, ", FlagBit: %d, Inner: ", sl.FlagBit)
 				emitBlockLiteral(b, sl.Inner, false)
 			}
@@ -3350,17 +3355,17 @@ func emitRowDoc(b *bytes.Buffer, name string, cols []colDef, projected bool) {
 func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, paramAccess func(p paramDef) string) {
 	for _, sl := range blk.Slots {
 		switch sl.Kind {
-		case rt.SlotScalar:
+		case genrt.SlotScalar:
 			p := cs.Params[sl.ParamIdx]
 			fmt.Fprintf(b, "\t*dst = append(*dst, %s)\n", paramAccess(p))
-		case rt.SlotOrder:
+		case genrt.SlotOrder:
 			for _, op := range cs.Params {
 				if op.Kind == paramOrder {
-					fmt.Fprintf(b, "\tif err := rt.CheckOrder(%q, %q, desc%s.OrderCols, %s.o); err != nil {\n\t\treturn err\n\t}\n", cs.qualName(), op.FieldName, cs.Name, paramAccess(op))
+					fmt.Fprintf(b, "\tif err := genrt.CheckOrder(%q, %q, desc%s.OrderCols, %s.o); err != nil {\n\t\treturn err\n\t}\n", cs.qualName(), op.FieldName, cs.Name, paramAccess(op))
 					break
 				}
 			}
-		case rt.SlotSlice:
+		case genrt.SlotSlice:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
 			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn %s\n\t}\n", acc, emptySliceErr(cs, p))
@@ -3373,16 +3378,16 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 				fmt.Fprintf(b, "\tif is%s%sSorted(%s) {\n", typeIdent, dirTag, acc)
 				fmt.Fprintf(b, "\t\tfor _, v := range %s {\n\t\t\t*dst = append(*dst, v)\n\t\t}\n", acc)
 				b.WriteString("\t} else {\n")
-				fmt.Fprintf(b, "\t\tidxBuf := rt.AcquireIndices(len(%s))\n", acc)
+				fmt.Fprintf(b, "\t\tidxBuf := genrt.AcquireIndices(len(%s))\n", acc)
 				b.WriteString("\t\tidx := *idxBuf\n")
 				fmt.Fprintf(b, "\t\tslices.SortFunc(idx, func(i, j int) int { return compare%s%s(%s[i], %s[j]) })\n", typeIdent, dirTag, acc, acc)
 				fmt.Fprintf(b, "\t\tfor _, k := range idx {\n\t\t\t*dst = append(*dst, %s[k])\n\t\t}\n", acc)
-				b.WriteString("\t\trt.ReleaseIndices(idxBuf)\n")
+				b.WriteString("\t\tgenrt.ReleaseIndices(idxBuf)\n")
 				b.WriteString("\t}\n")
 			} else {
 				fmt.Fprintf(b, "\tfor _, v := range %s {\n\t\t*dst = append(*dst, v)\n\t}\n", acc)
 			}
-		case rt.SlotTupleSlice:
+		case genrt.SlotTupleSlice:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
 			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn %s\n\t}\n", acc, emptySliceErr(cs, p))
@@ -3393,14 +3398,14 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 					fmt.Fprintf(b, "\t\t\t*dst = append(*dst, %s[i].%s)\n", acc, f.FieldName)
 				}
 				b.WriteString("\t\t}\n\t} else {\n")
-				fmt.Fprintf(b, "\t\tidxBuf := rt.AcquireIndices(len(%s))\n", acc)
+				fmt.Fprintf(b, "\t\tidxBuf := genrt.AcquireIndices(len(%s))\n", acc)
 				b.WriteString("\t\tidx := *idxBuf\n")
 				fmt.Fprintf(b, "\t\tslices.SortFunc(idx, func(i, j int) int { return compare%s(%s[i], %s[j]) })\n", sl.Tuple.Name, acc, acc)
 				b.WriteString("\t\tfor _, k := range idx {\n")
 				for _, f := range sl.Tuple.Fields {
 					fmt.Fprintf(b, "\t\t\t*dst = append(*dst, %s[k].%s)\n", acc, f.FieldName)
 				}
-				b.WriteString("\t\t}\n\t\trt.ReleaseIndices(idxBuf)\n\t}\n")
+				b.WriteString("\t\t}\n\t\tgenrt.ReleaseIndices(idxBuf)\n\t}\n")
 			} else {
 				fmt.Fprintf(b, "\tfor i := range %s {\n", acc)
 				for _, f := range sl.Tuple.Fields {
@@ -3408,14 +3413,14 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 				}
 				b.WriteString("\t}\n")
 			}
-		case rt.SlotQuery:
+		case genrt.SlotQuery:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
-			fmt.Fprintf(b, "\tif err := rt.AppendQueryArgs(&%s, dst, sqlEngine, %q, %q); err != nil {\n\t\treturn err\n\t}\n", acc, cs.qualName(), p.FieldName)
-		case rt.SlotSeek:
+			fmt.Fprintf(b, "\tif err := genrt.AppendQueryArgs(&%s, dst, sqlEngine, %q, %q); err != nil {\n\t\treturn err\n\t}\n", acc, cs.qualName(), p.FieldName)
+		case genrt.SlotSeek:
 			p := cs.Params[sl.ParamIdx]
 			acc := paramAccess(p)
-			orderExpr, orderField := "rt.Order(0)", ""
+			orderExpr, orderField := "genrt.Order(0)", ""
 			for _, op := range cs.Params {
 				if op.Kind == paramOrder {
 					orderExpr, orderField = paramAccess(op)+".o", op.FieldName
@@ -3423,9 +3428,9 @@ func emitSlotArgExpansion(b *bytes.Buffer, cs *compiledStmt, blk *parsedBlock, p
 				}
 			}
 			fmt.Fprintf(b, "\tif %s.s.IsActive() {\n", acc)
-			fmt.Fprintf(b, "\t\tif err := rt.AppendSeekArgs(dst, dialect, %q, %q, %q, desc%s.OrderCols, %s, %s.s); err != nil {\n\t\t\treturn err\n\t\t}\n", cs.qualName(), p.FieldName, orderField, cs.Name, orderExpr, acc)
+			fmt.Fprintf(b, "\t\tif err := genrt.AppendSeekArgs(dst, dialect, %q, %q, %q, desc%s.OrderCols, %s, %s.s); err != nil {\n\t\t\treturn err\n\t\t}\n", cs.qualName(), p.FieldName, orderField, cs.Name, orderExpr, acc)
 			b.WriteString("\t}\n")
-		case rt.SlotOptBlock:
+		case genrt.SlotOptBlock:
 			fmt.Fprintf(b, "\tif %s {\n", blockCond("p", sl.FlagBit))
 			emitSlotArgExpansion(b, cs, sl.Inner, paramAccess)
 			b.WriteString("\t}\n")
@@ -3457,7 +3462,7 @@ func (cs *compiledStmt) generatedNames() []string {
 			names = append(names, cs.pipeOptionType())
 		}
 	}
-	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == rt.VerbSelect) {
+	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == genrt.VerbSelect) {
 		names = append(names, n+"Query")
 	}
 	if cs.SelectCols {
@@ -3500,7 +3505,7 @@ func emitMaskCheck(b *bytes.Buffer, cs *compiledStmt) {
 	if !cs.SelectCols {
 		return
 	}
-	fmt.Fprintf(b, "\tif err := rt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n\t\treturn err\n\t}\n", cs.qualName(), cs.Name)
+	fmt.Fprintf(b, "\tif err := genrt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n\t\treturn err\n\t}\n", cs.qualName(), cs.Name)
 }
 
 // qualName is the statement as the argument errors of its generated code name it: "pkg.Name".
@@ -3508,7 +3513,7 @@ func (cs *compiledStmt) qualName() string { return cs.Pkg + "." + cs.Name }
 
 // emptySliceErr is the expression of the error of the empty collection p of the statement.
 func emptySliceErr(cs *compiledStmt, p paramDef) string {
-	return fmt.Sprintf("rt.EmptySliceError(%q, %q)", cs.qualName(), p.FieldName)
+	return fmt.Sprintf("genrt.EmptySliceError(%q, %q)", cs.qualName(), p.FieldName)
 }
 
 // emitChunkedMaskCheck is emitMaskCheck for a chunked form, whose chunks expand their arguments without
@@ -3517,7 +3522,7 @@ func emitChunkedMaskCheck(b *bytes.Buffer, cs *compiledStmt, indent, onErr strin
 	if !cs.SelectCols {
 		return
 	}
-	fmt.Fprintf(b, "%sif err := rt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n%s\t%s\n%s}\n", indent, cs.qualName(), cs.Name, indent, onErr, indent)
+	fmt.Fprintf(b, "%sif err := genrt.CheckCols(%q, uint64(p.SelectCols), uint64(%sColsAll)); err != nil {\n%s\t%s\n%s}\n", indent, cs.qualName(), cs.Name, indent, onErr, indent)
 }
 
 // emitSortHelpers emits the per-statement sort vocabulary. Every type is distinct per statement, so the tokens
@@ -3529,8 +3534,8 @@ func emitSortHelpers(b *bytes.Buffer, tag string, orderCols []orderColRef) {
 	fmt.Fprintf(b, "type %sOrderCol uint8\n\n", tag)
 	fmt.Fprintf(b, "// %sOrderTerm is a sort column with a direction, accepted by %sOrderOf.\n", tag, tag)
 	fmt.Fprintf(b, "type %sOrderTerm uint8\n\n", tag)
-	fmt.Fprintf(b, "func (c %sOrderCol) Asc() %sOrderTerm  { return %sOrderTerm(rt.Asc(uint8(c))) }\n", tag, tag, tag)
-	fmt.Fprintf(b, "func (c %sOrderCol) Desc() %sOrderTerm { return %sOrderTerm(rt.Desc(uint8(c))) }\n\n", tag, tag, tag)
+	fmt.Fprintf(b, "func (c %sOrderCol) Asc() %sOrderTerm  { return %sOrderTerm(genrt.Asc(uint8(c))) }\n", tag, tag, tag)
+	fmt.Fprintf(b, "func (c %sOrderCol) Desc() %sOrderTerm { return %sOrderTerm(genrt.Desc(uint8(c))) }\n\n", tag, tag, tag)
 
 	b.WriteString("const (\n")
 	for idx, oc := range orderCols {
@@ -3540,12 +3545,12 @@ func emitSortHelpers(b *bytes.Buffer, tag string, orderCols []orderColRef) {
 
 	fmt.Fprintf(b, "// %sOrder is the sort of %s, built by %sOrderOf. The zero %sOrder is the order the statement lists:\n", tag, tag, tag, tag)
 	fmt.Fprintf(b, "// every sort column, in that order, ascending. A cursor (%sSeek) is only valid with the order it was built under.\n", tag)
-	fmt.Fprintf(b, "type %sOrder struct{ o rt.Order }\n\n", tag)
+	fmt.Fprintf(b, "type %sOrder struct{ o genrt.Order }\n\n", tag)
 	fmt.Fprintf(b, "// %sOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every\n", tag)
 	b.WriteString("// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero\n")
-	b.WriteString("// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.\n")
+	b.WriteString("// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.\n")
 	fmt.Fprintf(b, "func %sOrderOf(terms ...%sOrderTerm) %sOrder {\n", tag, tag, tag)
-	fmt.Fprintf(b, "\treturn %sOrder{rt.PackOrder(%d, terms...)}\n", tag, len(orderCols))
+	fmt.Fprintf(b, "\treturn %sOrder{genrt.PackOrder(%d, terms...)}\n", tag, len(orderCols))
 	b.WriteString("}\n\n")
 }
 
@@ -3561,8 +3566,8 @@ func emitSeekConstructors(b *bytes.Buffer, cs *compiledStmt) {
 	}
 	fmt.Fprintf(b, "// %sSeek is the keyset cursor of %s: the position after one row in the sort order it was built with\n", tag, tag)
 	fmt.Fprintf(b, "// (%sSeekAfter, %sSeekAt). It is only valid with that order: any other order makes the statement\n", tag, tag)
-	b.WriteString("// fail with runtime.ErrInvalidArgument. The zero value is the first page.\n")
-	fmt.Fprintf(b, "type %sSeek struct{ s rt.Seek }\n\n", tag)
+	b.WriteString("// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.\n")
+	fmt.Fprintf(b, "type %sSeek struct{ s genrt.Seek }\n\n", tag)
 
 	fmt.Fprintf(b, "// %sSeekKey holds the values of the sort columns (%s) of the row a page follows, for\n", tag, strings.Join(cols, ", "))
 	fmt.Fprintf(b, "// example the values of a decoded page token. Pass it to %sSeekAt.\n", tag)
@@ -3580,7 +3585,7 @@ func emitSeekConstructors(b *bytes.Buffer, cs *compiledStmt) {
 	}
 	// The vals literal is spelled in the function itself and NewSeek is inlined, so a cursor that does not
 	// escape the caller costs no allocation for its slice.
-	fmt.Fprintf(b, "\treturn %sSeek{rt.NewSeek(order.o, []any{%s})}\n}\n\n", tag, strings.Join(vals, ", "))
+	fmt.Fprintf(b, "\treturn %sSeek{genrt.NewSeek(order.o, []any{%s})}\n}\n\n", tag, strings.Join(vals, ", "))
 	if cs.RowTypeName == "" {
 		return
 	}
@@ -3595,7 +3600,7 @@ func emitSeekConstructors(b *bytes.Buffer, cs *compiledStmt) {
 			rowVals[i] = "row." + oc.FieldName
 		}
 	}
-	fmt.Fprintf(b, "\treturn %sSeek{rt.NewSeek(order.o, []any{%s})}\n}\n\n", tag, strings.Join(rowVals, ", "))
+	fmt.Fprintf(b, "\treturn %sSeek{genrt.NewSeek(order.o, []any{%s})}\n}\n\n", tag, strings.Join(rowVals, ", "))
 }
 
 // emitColMaskConstants emits the projection mask type of a statement, <Stmt>Cols (distinct per statement, so
@@ -3603,7 +3608,7 @@ func emitSeekConstructors(b *bytes.Buffer, cs *compiledStmt) {
 // and its constants <Stmt>Col<X> and <Stmt>ColsAll.
 func emitColMaskConstants(b *bytes.Buffer, prefix string, uncondCols []colDef) {
 	fmt.Fprintf(b, "// %sCols selects output columns of %s: OR the %sCol<X> constants together. The zero value\n", prefix, prefix, prefix)
-	b.WriteString("// selects every column; a bit that is not one of the constants makes the call fail with\n// runtime.ErrInvalidArgument.\n")
+	b.WriteString("// selects every column; a bit that is not one of the constants makes the call fail with\n// sqlgen.ErrInvalidArgument.\n")
 	fmt.Fprintf(b, "type %sCols uint64\n\n", prefix)
 	b.WriteString("const (\n")
 	for i, uc := range uncondCols {
@@ -3638,11 +3643,11 @@ func emitStatementCode(
 	emitParamsStructs(b, cs)
 	emitOptionTypes(b, cs)
 
-	fmt.Fprintf(b, "var desc%s = rt.RegisterDescriptor(sqlEngine, ", cs.Name)
+	fmt.Fprintf(b, "var desc%s = genrt.RegisterDescriptor(sqlEngine, ", cs.Name)
 	emitBlockLiteral(b, blockDescriptor(cs, &cs.Root, true), true)
 	b.WriteString(")\n\n")
 
-	fmt.Fprintf(b, "func expand%sParams(dst *[]any, dialect rt.Dialect, p %s) error {\n", cs.Name, paramsStructName)
+	fmt.Fprintf(b, "func expand%sParams(dst *[]any, dialect genrt.Dialect, p %s) error {\n", cs.Name, paramsStructName)
 	b.WriteString("\t_ = dialect\n\t_ = p\n")
 	emitMaskCheck(b, cs)
 	emitSlotArgExpansion(b, cs, &cs.Root, func(p paramDef) string {
@@ -3651,8 +3656,8 @@ func emitStatementCode(
 	b.WriteString("\treturn nil\n")
 	b.WriteString("}\n\n")
 
-	// Arg[T] parameters: the Pipeline method takes runtime.Arg[T] for them (a value, NULL or one forwarded
-	// from an earlier operation) and expands them with rt.BindArg, which refuses an unset one; every other
+	// Arg[T] parameters: the Pipeline method takes sqlgen.Arg[T] for them (a value, NULL or one forwarded
+	// from an earlier operation) and expands them with genrt.BindArg, which refuses an unset one; every other
 	// method keeps T.
 	var argParams []int
 	for i, prm := range cs.Params {
@@ -3663,11 +3668,11 @@ func emitStatementCode(
 	if cs.HasArgs {
 		if cs.StructArgs && cs.hasRequiredArgs() {
 			name := cs.Name + "PipelineParams"
-			fmt.Fprintf(b, "// %s is %sParams for the Pipeline method: an Arg[T] parameter takes a value (runtime.Val, or\n// runtime.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an\n// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (runtime.ErrInvalidArgument).\n", name, cs.Name)
+			fmt.Fprintf(b, "// %s is %sParams for the Pipeline method: an Arg[T] parameter takes a value (sqlgen.Val, or\n// sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an\n// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (sqlgen.ErrInvalidArgument).\n", name, cs.Name)
 			fmt.Fprintf(b, "type %s struct {\n", name)
 			for _, prm := range cs.requiredParams() {
 				if prm.IsArg {
-					fmt.Fprintf(b, "\t%s runtime.Arg[%s]\n", prm.FieldName, prm.GoType)
+					fmt.Fprintf(b, "\t%s sqlgen.Arg[%s]\n", prm.FieldName, prm.GoType)
 				} else {
 					fmt.Fprintf(b, "\t%s %s\n", prm.FieldName, prm.GoType)
 				}
@@ -3677,9 +3682,9 @@ func emitStatementCode(
 			}
 			b.WriteString("}\n\n")
 		}
-		fmt.Fprintf(b, "func expand%sPipelineParams(dst *[]any, dialect rt.Dialect, p %s, h *rt.Pipeline", cs.Name, paramsStructName)
+		fmt.Fprintf(b, "func expand%sPipelineParams(dst *[]any, dialect genrt.Dialect, p %s, h *genrt.Pipeline", cs.Name, paramsStructName)
 		for k, pi := range argParams {
-			fmt.Fprintf(b, ", fwd%d runtime.Arg[%s]", k, cs.Params[pi].GoType)
+			fmt.Fprintf(b, ", fwd%d sqlgen.Arg[%s]", k, cs.Params[pi].GoType)
 		}
 		b.WriteString(") error {\n")
 		b.WriteString("\t_ = dialect\n\t_ = p\n")
@@ -3697,7 +3702,7 @@ func emitStatementCode(
 	}
 
 	if cs.Kind != KindExec {
-		fmt.Fprintf(b, "func expand%sArgs(dst *[]any, dialect rt.Dialect, params any) error {\n", cs.Name)
+		fmt.Fprintf(b, "func expand%sArgs(dst *[]any, dialect genrt.Dialect, params any) error {\n", cs.Name)
 		if len(cs.Params) > 0 || len(cs.Blocks) > 0 {
 			fmt.Fprintf(b, "\treturn expand%sParams(dst, dialect, params.(%s))\n", cs.Name, paramsStructName)
 		} else {
@@ -3707,7 +3712,7 @@ func emitStatementCode(
 	}
 
 	sigStr, callStr := cs.signature(false)
-	pipeSigStr, _ := cs.signature(true) // Arg[T] parameters take runtime.Arg[T]
+	pipeSigStr, _ := cs.signature(true) // Arg[T] parameters take sqlgen.Arg[T]
 	sigWithLeadingComma := ""
 	callWithLeadingComma := ""
 	if sigStr != "" {
@@ -3716,7 +3721,7 @@ func emitStatementCode(
 	}
 
 	// Zero-allocation compute<Name>Key helper
-	fmt.Fprintf(b, "func compute%sKey(p %s) (rt.VariantKey, uint64, uint64, int) {\n", cs.Name, paramsStructName)
+	fmt.Fprintf(b, "func compute%sKey(p %s) (genrt.VariantKey, uint64, uint64, int) {\n", cs.Name, paramsStructName)
 	b.WriteString("\t_ = p\n")
 	b.WriteString("\tvar colMask uint64\n")
 	if cs.SelectCols {
@@ -3734,7 +3739,7 @@ func emitStatementCode(
 	} else {
 		b.WriteString("\tvar flagMask uint64\n")
 	}
-	b.WriteString("\tvar orderSpec rt.Order\n")
+	b.WriteString("\tvar orderSpec genrt.Order\n")
 	b.WriteString("\tvar hasSeek bool\n")
 	for _, p := range cs.Params {
 		if p.Kind == paramOrder {
@@ -3744,7 +3749,7 @@ func emitStatementCode(
 			fmt.Fprintf(b, "\thasSeek = p.%s.s.IsActive()\n", p.FieldName)
 		}
 	}
-	b.WriteString("\torderKey := rt.EncodeOrderKey(orderSpec, hasSeek)\n")
+	b.WriteString("\torderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)\n")
 	fmt.Fprintf(b, "\tapproxArgs := %d\n", len(cs.Params)+4)
 
 	totalDims := cs.TotalSlices + cs.TotalTuples + cs.TotalSubs
@@ -3755,7 +3760,7 @@ func emitStatementCode(
 	emitFastDims = func(blk *parsedBlock, activeCond string) {
 		for _, sl := range blk.Slots {
 			switch sl.Kind {
-			case rt.SlotSlice:
+			case genrt.SlotSlice:
 				p := cs.Params[sl.ParamIdx]
 				dVar := fmt.Sprintf("d%d", dimIdx)
 				dimIdx++
@@ -3766,7 +3771,7 @@ func emitStatementCode(
 				} else {
 					fmt.Fprintf(b, "\tif %s {\n\t\t%s = uint64(len(p.%s))\n\t\tapproxArgs += len(p.%s)\n\t}\n", activeCond, dVar, p.FieldName, p.FieldName)
 				}
-			case rt.SlotTupleSlice:
+			case genrt.SlotTupleSlice:
 				p := cs.Params[sl.ParamIdx]
 				dVar := fmt.Sprintf("d%d", dimIdx)
 				dimIdx++
@@ -3778,24 +3783,24 @@ func emitStatementCode(
 				} else {
 					fmt.Fprintf(b, "\tif %s {\n\t\t%s = uint64(len(p.%s))\n\t\tapproxArgs += len(p.%s) * %d\n\t}\n", activeCond, dVar, p.FieldName, p.FieldName, nf)
 				}
-			case rt.SlotQuery:
+			case genrt.SlotQuery:
 				p := cs.Params[sl.ParamIdx]
 				dVar := fmt.Sprintf("d%d", dimIdx)
 				dimIdx++
 				fmt.Fprintf(b, "\tvar %s uint64\n", dVar)
 				if activeCond == "" {
-					fmt.Fprintf(b, "\t%s = rt.QueryShapeTag(p.%s)\n", dVar, p.FieldName)
+					fmt.Fprintf(b, "\t%s = genrt.QueryShapeTag(p.%s)\n", dVar, p.FieldName)
 				} else {
-					fmt.Fprintf(b, "\tif %s {\n\t\t%s = rt.QueryShapeTag(p.%s)\n\t}\n", activeCond, dVar, p.FieldName)
+					fmt.Fprintf(b, "\tif %s {\n\t\t%s = genrt.QueryShapeTag(p.%s)\n\t}\n", activeCond, dVar, p.FieldName)
 				}
-			case rt.SlotOptBlock:
+			case genrt.SlotOptBlock:
 				emitFastDims(sl.Inner, blockCond("p", sl.FlagBit))
 			}
 		}
 	}
 	emitFastDims(&cs.Root, "")
 
-	fmt.Fprintf(b, "\tvk := rt.MakeVariantKey(desc%s.StmtID, colMask, flagMask, orderKey", cs.Name)
+	fmt.Fprintf(b, "\tvk := genrt.MakeVariantKey(desc%s.StmtID, colMask, flagMask, orderKey", cs.Name)
 	for di := 0; di < totalDims; di++ {
 		fmt.Fprintf(b, ", d%d", di)
 	}
@@ -3821,7 +3826,7 @@ func emitStatementCode(
 			fmt.Fprintf(b, "%svar tupleLensBuf [%d]int\n", indent, cs.TotalTuples)
 		}
 		if cs.TotalSubs > 0 {
-			fmt.Fprintf(b, "%svar subsBuf [%d]runtime.Query\n", indent, cs.TotalSubs)
+			fmt.Fprintf(b, "%svar subsBuf [%d]sqlgen.Query\n", indent, cs.TotalSubs)
 		}
 		sc := 0
 		tc := 0
@@ -3830,7 +3835,7 @@ func emitStatementCode(
 		fillCoords = func(blk *parsedBlock, cond string) {
 			for _, sl := range blk.Slots {
 				switch sl.Kind {
-				case rt.SlotSlice:
+				case genrt.SlotSlice:
 					p := cs.Params[sl.ParamIdx]
 					idx := sc
 					sc++
@@ -3839,7 +3844,7 @@ func emitStatementCode(
 					} else {
 						fmt.Fprintf(b, "%sif %s {\n%s\tsliceLensBuf[%d] = len(%s.%s)\n%s}\n", indent, cond, indent, idx, pVar, p.FieldName, indent)
 					}
-				case rt.SlotTupleSlice:
+				case genrt.SlotTupleSlice:
 					p := cs.Params[sl.ParamIdx]
 					idx := tc
 					tc++
@@ -3848,7 +3853,7 @@ func emitStatementCode(
 					} else {
 						fmt.Fprintf(b, "%sif %s {\n%s\ttupleLensBuf[%d] = len(%s.%s)\n%s}\n", indent, cond, indent, idx, pVar, p.FieldName, indent)
 					}
-				case rt.SlotQuery:
+				case genrt.SlotQuery:
 					p := cs.Params[sl.ParamIdx]
 					idx := subc
 					subc++
@@ -3857,14 +3862,14 @@ func emitStatementCode(
 					} else {
 						fmt.Fprintf(b, "%sif %s {\n%s\tsubsBuf[%d] = %s.%s\n%s}\n", indent, cond, indent, idx, pVar, p.FieldName, indent)
 					}
-				case rt.SlotOptBlock:
+				case genrt.SlotOptBlock:
 					fillCoords(sl.Inner, blockCond(pVar, sl.FlagBit))
 				}
 			}
 		}
 		fillCoords(&cs.Root, "")
 
-		fmt.Fprintf(b, "%sin := rt.RenderInput{\n", indent)
+		fmt.Fprintf(b, "%sin := genrt.RenderInput{\n", indent)
 		fmt.Fprintf(b, "%s\tColMask:  colMask,\n", indent)
 		fmt.Fprintf(b, "%s\tFlagMask: flagMask,\n", indent)
 		if orderField != "" {
@@ -3888,14 +3893,14 @@ func emitStatementCode(
 	// 1. Currying Constructor (<Name>Query): only for a SELECT (incl. WITH ... SELECT) statement or a kind:
 	// subquery, the only shapes a composition slot (IN (...), a CTE body, a derived table) can embed; a
 	// data-modifying statement (INSERT/UPDATE/DELETE ... RETURNING) is rejected there by the engines.
-	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == rt.VerbSelect) {
-		b.WriteString(cs.docComment(cs.Name + "Query constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed)."))
-		fmt.Fprintf(b, "func %sQuery(%s) runtime.Query {\n", cs.Name, sigStr)
-		emitOptionsInit(b, cs, "\t", false, "return rt.NewInvalidQuery(optErr)")
+	if cs.Kind == KindSubquery || (cs.Kind != KindExec && cs.StmtVerb == genrt.VerbSelect) {
+		b.WriteString(cs.docComment(cs.Name + "Query constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed)."))
+		fmt.Fprintf(b, "func %sQuery(%s) sqlgen.Query {\n", cs.Name, sigStr)
+		emitOptionsInit(b, cs, "\t", false, "return genrt.NewInvalidQuery(optErr)")
 		emitArgsInit(b, cs, "\t", paramsStructName)
 		fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
 		emitStackRenderInput("\t", "p")
-		fmt.Fprintf(b, "\treturn rt.NewQuery(desc%s, in, p, expand%sArgs)\n", cs.Name, cs.Name)
+		fmt.Fprintf(b, "\treturn genrt.NewQuery(desc%s, in, p, expand%sArgs)\n", cs.Name, cs.Name)
 		b.WriteString("}\n\n")
 
 	}
@@ -3914,11 +3919,11 @@ func emitStatementCode(
 		pipelineFastSlotExpr = "slot"
 		if cs.SelectCols {
 			// The slot caches one statement; a projected call renders other SQL and must not use it.
-			fastSlotExpr = fmt.Sprintf("rt.FastSlot(colMask, %s)", fastSlotExpr)
-			pipelineFastSlotExpr = "rt.FastSlot(colMask, slot)"
+			fastSlotExpr = fmt.Sprintf("genrt.FastSlot(colMask, %s)", fastSlotExpr)
+			pipelineFastSlotExpr = "genrt.FastSlot(colMask, slot)"
 		}
 		emitPipeSlot = func() {
-			fmt.Fprintf(b, "\tvar slot *atomic.Pointer[rt.ManagedStmt]\n\tif pl.q != nil {\n\t\tslot = &pl.q.fastSlots[%d]\n\t}\n", slotIdx)
+			fmt.Fprintf(b, "\tvar slot *atomic.Pointer[genrt.ManagedStmt]\n\tif pl.q != nil {\n\t\tslot = &pl.q.fastSlots[%d]\n\t}\n", slotIdx)
 		}
 	}
 
@@ -3957,7 +3962,7 @@ func emitStatementCode(
 		fmt.Fprintf(b, "\texpandErr := %s\n", call)
 	}
 	pipeQueue := func() string { return "\tfut := " }
-	// pipeReturn emits the end of a Pipeline method: the queued future (a package rt value) is handed to
+	// pipeReturn emits the end of a Pipeline method: the queued future (a package genrt value) is handed to
 	// the caller as its runtime type.
 	pipeReturn := func(futType string) {
 		if cs.HasArgs {
@@ -3973,15 +3978,15 @@ func emitStatementCode(
 		emitOptionsInit(b, cs, "\t", false, "return nil, optErr")
 		if acc := cs.valuesAccess(); acc != "" {
 			// An empty multi-row VALUES collection inserts nothing: a successful no-op, no SQL, no transaction.
-			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn rt.BatchExecResult{}, nil\n\t}\n", acc)
+			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn genrt.BatchExecResult{}, nil\n\t}\n", acc)
 		}
 		if cs.CanBatch {
 			emitExecChunkedBody(b, cs, paramsStructName, emitStackRenderInput)
 		} else {
 			emitLocalParamsInit("\t")
 			fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
-			b.WriteString("\targBuf := rt.AcquireArgsCap(approxArgs)\n")
-			b.WriteString("\tdefer rt.ReleaseArgs(argBuf)\n")
+			b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
+			b.WriteString("\tdefer genrt.ReleaseArgs(argBuf)\n")
 			if !canFailExpand {
 				fmt.Fprintf(b, "\t_ = expand%sParams(argBuf, sqlDialect, p)\n", cs.Name)
 			} else {
@@ -3990,24 +3995,24 @@ func emitStatementCode(
 				b.WriteString("\t}\n")
 			}
 			emitStackRenderInput("\t", "p")
-			fmt.Fprintf(b, "\treturn q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
+			fmt.Fprintf(b, "\treturn q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		}
 		b.WriteString("}\n\n")
 
 		// Pipeline queuing method for KindExec
 		b.WriteString(cs.docComment(""))
-		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.ExecFuture {\n", cs.Name, pipeSigStr)
+		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *sqlgen.ExecFuture {\n", cs.Name, pipeSigStr)
 		emitOptionsInit(b, cs, "\t", true, "")
-		emitPipelineNoop(b, cs, "(*runtime.ExecFuture)(pl.p.QueueExecNoop())")
+		emitPipelineNoop(b, cs, "(*sqlgen.ExecFuture)(pl.p.QueueExecNoop())")
 		pipeLocalInit()
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
-		b.WriteString("\targBuf := rt.AcquireArgsCap(approxArgs)\n")
+		b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 		pipeExpand()
 		emitPipelineTooLargeGuard(b, cs)
 		emitStackRenderInput("\t", "p")
 		emitPipeSlot()
 		fmt.Fprintf(b, "%spl.p.QueueExec(desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr)\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
-		pipeReturn("runtime.ExecFuture")
+		pipeReturn("sqlgen.ExecFuture")
 		b.WriteString("}\n\n")
 
 		if cs.CanStream {
@@ -4078,8 +4083,8 @@ func emitStatementCode(
 		emitLocalParamsInit("\t")
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
 		b.WriteString("\t_ = colMask\n")
-		b.WriteString("\targBuf := rt.AcquireArgsCap(approxArgs)\n")
-		b.WriteString("\tdefer rt.ReleaseArgs(argBuf)\n")
+		b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
+		b.WriteString("\tdefer genrt.ReleaseArgs(argBuf)\n")
 		if !canFailExpand {
 			fmt.Fprintf(b, "\t_ = expand%sParams(argBuf, sqlDialect, p)\n", cs.Name)
 		} else {
@@ -4088,8 +4093,8 @@ func emitStatementCode(
 			b.WriteString("\t}\n")
 		}
 		emitStackRenderInput("\t", "p")
-		b.WriteString("\tdefer rt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission\n")
-		fmt.Fprintf(b, "\tsqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
+		b.WriteString("\tdefer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission\n")
+		fmt.Fprintf(b, "\tsqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
@@ -4104,18 +4109,18 @@ func emitStatementCode(
 
 		// Pipeline queuing method for KindOne
 		b.WriteString(cs.docComment(""))
-		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.RowFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
+		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *sqlgen.RowFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 		emitOptionsInit(b, cs, "\t", true, "")
 		pipeLocalInit()
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
-		b.WriteString("\targBuf := rt.AcquireArgsCap(approxArgs)\n")
+		b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 		pipeExpand()
 		emitStackRenderInput("\t", "p")
 		emitPipeSlot()
-		fmt.Fprintf(b, "%srt.QueueRow(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
+		fmt.Fprintf(b, "%sgenrt.QueueRow(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
 		emitScanFunc(b, cs, blocksArg)
 		b.WriteString("\t)\n")
-		pipeReturn("runtime.RowFuture[" + cs.RowTypeName + "]")
+		pipeReturn("sqlgen.RowFuture[" + cs.RowTypeName + "]")
 		b.WriteString("}\n\n")
 		return
 	}
@@ -4134,7 +4139,7 @@ func emitStatementCode(
 			}
 			fmt.Fprintf(b, "\tif len(%s) == 0 {\n\t\treturn nil, nil\n\t}\n", acc)
 		}
-		fmt.Fprintf(b, "\treturn runtime.AppendTo(nil, q.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
+		fmt.Fprintf(b, "\treturn sqlgen.AppendTo(nil, q.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
 	}
 	b.WriteString("}\n\n")
 
@@ -4152,8 +4157,8 @@ func emitStatementCode(
 		emitLocalParamsInit("\t\t")
 		fmt.Fprintf(b, "\t\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
 		b.WriteString("\t\t_ = colMask\n")
-		b.WriteString("\t\targBuf := rt.AcquireArgsCap(approxArgs)\n")
-		b.WriteString("\t\tdefer rt.ReleaseArgs(argBuf)\n")
+		b.WriteString("\t\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
+		b.WriteString("\t\tdefer genrt.ReleaseArgs(argBuf)\n")
 		if !canFailExpand {
 			fmt.Fprintf(b, "\t\t_ = expand%sParams(argBuf, sqlDialect, p)\n", cs.Name)
 		} else {
@@ -4164,18 +4169,18 @@ func emitStatementCode(
 		}
 		emitStackRenderInput("\t\t", "p")
 		emitRowsGuard(b)
-		fmt.Fprintf(b, "\t\tsqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
+		fmt.Fprintf(b, "\t\tsqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\t\tif err != nil {\n")
 		b.WriteString("\t\t\tyield(zero, err)\n")
 		b.WriteString("\t\t\treturn\n")
 		b.WriteString("\t\t}\n")
 		// The deferred release covers a panic in the caller's loop body (or in a Scanner); the explicit one frees
 		// the connection before an error is handed to the caller (ReleaseRows is idempotent).
-		b.WriteString("\t\tdefer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+		b.WriteString("\t\tdefer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 		fmt.Fprintf(b, "\t\tvar item %s\n", cs.RowTypeName)
 		b.WriteString("\t\tfor sqlRows.Next() {\n")
 		fmt.Fprintf(b, "\t\t\tif err := scan%sRow(sqlRows, &item, colMask%s); err != nil {\n", cs.Name, blocksArg)
-		b.WriteString("\t\t\t\trt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+		b.WriteString("\t\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 		b.WriteString("\t\t\t\tyield(zero, err)\n")
 		b.WriteString("\t\t\t\treturn\n")
 		b.WriteString("\t\t\t}\n")
@@ -4184,7 +4189,7 @@ func emitStatementCode(
 		b.WriteString("\t\t\t}\n")
 		b.WriteString("\t\t}\n")
 		b.WriteString("\t\terr = sqlRows.Err()\n")
-		b.WriteString("\t\trt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+		b.WriteString("\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 		b.WriteString("\t\tif err != nil {\n")
 		b.WriteString("\t\t\tyield(zero, err)\n")
 		b.WriteString("\t\t}\n")
@@ -4194,20 +4199,20 @@ func emitStatementCode(
 
 	// Pipeline queuing method for KindMany
 	b.WriteString(cs.docComment(""))
-	fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *runtime.SliceFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
+	fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *sqlgen.SliceFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 	emitOptionsInit(b, cs, "\t", true, "")
-	emitPipelineNoop(b, cs, fmt.Sprintf("(*runtime.SliceFuture[%s])(rt.QueueSliceNoop[%s](pl.p, desc%s))", cs.RowTypeName, cs.RowTypeName, cs.Name))
+	emitPipelineNoop(b, cs, fmt.Sprintf("(*sqlgen.SliceFuture[%s])(genrt.QueueSliceNoop[%s](pl.p, desc%s))", cs.RowTypeName, cs.RowTypeName, cs.Name))
 	pipeLocalInit()
 	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p)\n", cs.Name)
-	b.WriteString("\targBuf := rt.AcquireArgsCap(approxArgs)\n")
+	b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 	pipeExpand()
 	emitPipelineTooLargeGuard(b, cs)
 	emitStackRenderInput("\t", "p")
 	emitPipeSlot()
-	fmt.Fprintf(b, "%srt.QueueSlice(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
+	fmt.Fprintf(b, "%sgenrt.QueueSlice(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
 	emitScanFunc(b, cs, blocksArg)
 	b.WriteString("\t)\n")
-	pipeReturn("runtime.SliceFuture[" + cs.RowTypeName + "]")
+	pipeReturn("sqlgen.SliceFuture[" + cs.RowTypeName + "]")
 	b.WriteString("}\n\n")
 
 	if cs.CanStream {
@@ -4221,8 +4226,8 @@ func emitBatchGlobalPresortSetup(b *bytes.Buffer, cs *compiledStmt, indent, coll
 	if cs.BatchIsTuple && batchParam.Tuple != nil && batchParam.Tuple.HasSort {
 		fmt.Fprintf(b, "%svar sortedIdx *[]int\n", indent)
 		fmt.Fprintf(b, "%sif !is%sSorted(%s) {\n", indent, batchParam.Tuple.Name, collAccess)
-		fmt.Fprintf(b, "%s\tsortedIdx = rt.AcquireIndices(totalRows)\n", indent)
-		fmt.Fprintf(b, "%s\tdefer rt.ReleaseIndices(sortedIdx)\n", indent)
+		fmt.Fprintf(b, "%s\tsortedIdx = genrt.AcquireIndices(totalRows)\n", indent)
+		fmt.Fprintf(b, "%s\tdefer genrt.ReleaseIndices(sortedIdx)\n", indent)
 		fmt.Fprintf(b, "%s\tslices.SortFunc(*sortedIdx, func(i, j int) int { return compare%s(%s[i], %s[j]) })\n", indent, batchParam.Tuple.Name, collAccess, collAccess)
 		fmt.Fprintf(b, "%s}\n", indent)
 	} else if !cs.BatchIsTuple && batchParam.HasSort {
@@ -4233,8 +4238,8 @@ func emitBatchGlobalPresortSetup(b *bytes.Buffer, cs *compiledStmt, indent, coll
 		typeIdent := sanitizeTypeIdent(batchParam.ElemGoType)
 		fmt.Fprintf(b, "%svar sortedIdx *[]int\n", indent)
 		fmt.Fprintf(b, "%sif !is%s%sSorted(%s) {\n", indent, typeIdent, dirTag, collAccess)
-		fmt.Fprintf(b, "%s\tsortedIdx = rt.AcquireIndices(totalRows)\n", indent)
-		fmt.Fprintf(b, "%s\tdefer rt.ReleaseIndices(sortedIdx)\n", indent)
+		fmt.Fprintf(b, "%s\tsortedIdx = genrt.AcquireIndices(totalRows)\n", indent)
+		fmt.Fprintf(b, "%s\tdefer genrt.ReleaseIndices(sortedIdx)\n", indent)
 		fmt.Fprintf(b, "%s\tslices.SortFunc(*sortedIdx, func(i, j int) int { return compare%s%s(%s[i], %s[j]) })\n", indent, typeIdent, dirTag, collAccess, collAccess)
 		fmt.Fprintf(b, "%s}\n", indent)
 	}
@@ -4256,23 +4261,23 @@ func emitBatchChunkExpansion(b *bytes.Buffer, cs *compiledStmt, indent, collAcce
 	fmt.Fprintf(b, "%s} else {\n", indent)
 	for _, sl := range cs.Root.Slots {
 		switch sl.Kind {
-		case rt.SlotScalar:
+		case genrt.SlotScalar:
 			p := cs.Params[sl.ParamIdx]
 			fmt.Fprintf(b, "%s\t*argBuf = append(*argBuf, chunkP.%s)\n", indent, p.FieldName)
-		case rt.SlotSlice:
+		case genrt.SlotSlice:
 			fmt.Fprintf(b, "%s\tidx := (*sortedIdx)[offset : offset+chunkSize]\n", indent)
 			fmt.Fprintf(b, "%s\tfor _, k := range idx {\n%s\t\t*argBuf = append(*argBuf, %s[k])\n%s\t}\n", indent, indent, collAccess, indent)
-		case rt.SlotTupleSlice:
+		case genrt.SlotTupleSlice:
 			fmt.Fprintf(b, "%s\tidx := (*sortedIdx)[offset : offset+chunkSize]\n", indent)
 			fmt.Fprintf(b, "%s\tfor _, k := range idx {\n", indent)
 			for _, f := range sl.Tuple.Fields {
 				fmt.Fprintf(b, "%s\t\t*argBuf = append(*argBuf, %s[k].%s)\n", indent, collAccess, f.FieldName)
 			}
 			fmt.Fprintf(b, "%s\t}\n", indent)
-		case rt.SlotOptBlock:
+		case genrt.SlotOptBlock:
 			fmt.Fprintf(b, "%s\tif %s {\n", indent, blockCond("chunkP", sl.FlagBit))
 			for _, innerSl := range sl.Inner.Slots {
-				if innerSl.Kind == rt.SlotScalar {
+				if innerSl.Kind == genrt.SlotScalar {
 					ip := cs.Params[innerSl.ParamIdx]
 					fmt.Fprintf(b, "%s\t\t*argBuf = append(*argBuf, chunkP.%s)\n", indent, ip.FieldName)
 				}
@@ -4623,9 +4628,9 @@ func emitPipelineTooLargeGuard(b *bytes.Buffer, cs *compiledStmt) {
 	}
 	// No new locals: they could shadow a parameter of the same name.
 	coll := "len(p." + cs.Params[cs.BatchParamIdx].FieldName + ")"
-	limit := fmt.Sprintf("rt.MaxRowsPerStatement(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
+	limit := fmt.Sprintf("genrt.MaxRowsPerStatement(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\tif %s > %s && expandErr == nil {\n", coll, limit)
-	fmt.Fprintf(b, "\t\texpandErr = &runtime.CollectionTooLargeError{Statement: %q, Package: %q, Items: %s, Limit: %s, Pipeline: true}\n\t}\n", cs.Name, cs.Pkg, coll, limit)
+	fmt.Fprintf(b, "\t\texpandErr = &sqlgen.CollectionTooLargeError{Statement: %q, Package: %q, Items: %s, Limit: %s, Pipeline: true}\n\t}\n", cs.Name, cs.Pkg, coll, limit)
 }
 
 // emitTooLargeGuard emits, for a non-decomposable statement (which never chunks), the check that its
@@ -4641,7 +4646,7 @@ func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	}
 	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)
-	err := fmt.Sprintf("&runtime.CollectionTooLargeError{Statement: %q, Package: %q, Items: totalRows, Limit: %s}", cs.Name, cs.Pkg, limit)
+	err := fmt.Sprintf("&sqlgen.CollectionTooLargeError{Statement: %q, Package: %q, Items: totalRows, Limit: %s}", cs.Name, cs.Pkg, limit)
 	if strings.HasPrefix(ret, "yield") {
 		fmt.Fprintf(b, "%s\t%s%s)\n%s\treturn\n", indent, ret, err, indent)
 	} else {
@@ -4671,7 +4676,7 @@ func emitExecChunkedBody(
 	emitChunkedMaskCheck(b, cs, "\t", "return nil, err")
 	emitBatchGlobalPresortSetup(b, cs, "\t", collAccess)
 	fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
-	b.WriteString("\tshapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)\n")
+	b.WriteString("\tshapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)\n")
 	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
 	b.WriteString("\ttxCache := q.txCache\n")
@@ -4680,11 +4685,11 @@ func emitExecChunkedBody(
 	b.WriteString("\t\tvar err error\n")
 	b.WriteString("\t\tautoTx, err = q.db.BeginTx(ctx, nil)\n")
 	b.WriteString("\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
-	b.WriteString("\t\ttxCache = rt.NewTxStmtCache(autoTx)\n")
+	b.WriteString("\t\ttxCache = genrt.NewTxStmtCache(autoTx)\n")
 	b.WriteString("\t\tdefer func() { _ = txCache.Close() }()\n")
 	b.WriteString("\t}\n")
-	b.WriteString("\tdefer rt.BeginParts(q.txCache, firstChunk < totalRows).End()\n")
-	b.WriteString("\tvar batchRes rt.BatchExecResult\n")
+	b.WriteString("\tdefer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()\n")
+	b.WriteString("\tvar batchRes genrt.BatchExecResult\n")
 	b.WriteString("\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\tchunkSize := firstChunk\n")
 	b.WriteString("\t\tif offset > 0 {\n")
@@ -4694,20 +4699,20 @@ func emitExecChunkedBody(
 	b.WriteString("\t\tchunkP := p\n")
 	fmt.Fprintf(b, "\t\tchunkP.%s = chunkRows\n", batchParam.FieldName)
 	fmt.Fprintf(b, "\t\tvk, _, _, approxArgs := compute%sKey(chunkP)\n", cs.Name)
-	b.WriteString("\t\targBuf := rt.AcquireArgsCap(approxArgs)\n")
+	b.WriteString("\t\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 	emitBatchChunkExpansion(b, cs, "\t\t", collAccess, "")
 	emitStackRenderInput("\t\t", "chunkP")
 	fmt.Fprintf(b, "\t\tres, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, desc%s.StmtID, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
-	b.WriteString("\t\trt.ReleaseArgs(argBuf)\n")
+	b.WriteString("\t\tgenrt.ReleaseArgs(argBuf)\n")
 	b.WriteString("\t\tif err != nil {\n")
 	b.WriteString("\t\t\tif autoTx != nil {\n\t\t\t\t_ = autoTx.Rollback()\n\t\t\t}\n")
 	b.WriteString("\t\t\treturn nil, err\n")
 	b.WriteString("\t\t}\n")
-	b.WriteString("\t\trt.AddResult(&batchRes, res)\n")
+	b.WriteString("\t\tgenrt.AddResult(&batchRes, res)\n")
 	b.WriteString("\t\toffset += chunkSize\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\tif autoTx != nil {\n")
-	b.WriteString("\t\tif err := rt.CommitTx(ctx, autoTx); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
+	b.WriteString("\t\tif err := genrt.CommitTx(ctx, autoTx); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn batchRes, nil\n")
 }
@@ -4732,7 +4737,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	emitStreamDoc(b, cs, cs.Name+"Stream", "and sums the results")
 	b.WriteString(cs.docParagraph())
 	fmt.Fprintf(b, "func (q *Queries) %sStream(ctx context.Context%s) (sql.Result, error) {\n", cs.Name, sigStream)
-	b.WriteString("\tif seq == nil {\n\t\treturn nil, runtime.ErrNilArgument\n\t}\n")
+	b.WriteString("\tif seq == nil {\n\t\treturn nil, sqlgen.ErrNilArgument\n\t}\n")
 	if cs.hasBlocks() {
 		// Bad options fail the call before seq is consumed, and every chunk gets the options checked here,
 		// whatever happens to the caller's slice meanwhile.
@@ -4750,8 +4755,8 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\tchunk := (*bufPtr)[:0]\n")
 	b.WriteString("\tdefer func() {\n\t\tclear(chunk[:cap(chunk)])\n\t\t*bufPtr = chunk[:0]\n")
 	fmt.Fprintf(b, "\t\t%s.Put(bufPtr)\n\t}()\n", poolName)
-	b.WriteString("\tvar batchRes rt.BatchExecResult\n")
-	b.WriteString("\tdefer rt.BeginParts(q.txCache, true).End()\n")
+	b.WriteString("\tvar batchRes genrt.BatchExecResult\n")
+	b.WriteString("\tdefer genrt.BeginParts(q.txCache, true).End()\n")
 	b.WriteString("\tflushChunk := func() error {\n")
 	b.WriteString("\t\tif len(chunk) == 0 {\n\t\t\treturn nil\n\t\t}\n")
 	if cs.StructArgs {
@@ -4760,7 +4765,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	}
 	fmt.Fprintf(b, "\t\tres, err := q.%s(ctx%s)\n", cs.Name, callBatchArgs)
 	b.WriteString("\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
-	b.WriteString("\t\trt.AddResult(&batchRes, res)\n")
+	b.WriteString("\t\tgenrt.AddResult(&batchRes, res)\n")
 	b.WriteString("\t\tchunk = chunk[:0]\n\t\treturn nil\n\t}\n")
 	b.WriteString("\tfor item, err := range seq {\n")
 	b.WriteString("\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
@@ -4807,10 +4812,10 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	b.WriteString("\t\ttargetQ = q.WithTx(autoTx)\n")
 	b.WriteString("\t\tdefer func() { _ = targetQ.Close() }()\n")
 	b.WriteString("\t}\n")
-	fmt.Fprintf(b, "\tout, err := runtime.AppendTo(nil, targetQ.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
+	fmt.Fprintf(b, "\tout, err := sqlgen.AppendTo(nil, targetQ.%sSeq(ctx%s))\n", cs.Name, callWithLeadingComma)
 	b.WriteString("\tif autoTx != nil {\n")
 	b.WriteString("\t\tif err != nil {\n\t\t\t_ = autoTx.Rollback()\n\t\t\treturn nil, err\n\t\t}\n")
-	b.WriteString("\t\tif err := rt.CommitTx(ctx, autoTx); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
+	b.WriteString("\t\tif err := genrt.CommitTx(ctx, autoTx); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
 	b.WriteString("\t}\n")
 	b.WriteString("\treturn out, err\n")
 }
@@ -4820,7 +4825,7 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 // moment lies between the two, and before the release of the rows, so that it ends after the release has
 // observed what ended them.
 func emitRowsGuard(b *bytes.Buffer) {
-	b.WriteString("\t\tdefer rt.BeginParts(q.txCache, true).End()\n")
+	b.WriteString("\t\tdefer genrt.BeginParts(q.txCache, true).End()\n")
 }
 
 // emitManyChunkedSeq emits <Name>Seq of a many statement whose single collection parameter is chunked:
@@ -4850,13 +4855,13 @@ func emitManyChunkedSeq(
 	emitChunkedMaskCheck(b, cs, "\t\t", "yield(zero, err)\n\t\t\treturn")
 	emitBatchGlobalPresortSetup(b, cs, "\t\t", collAccess)
 	fmt.Fprintf(b, "\t\t_, colMask, flagMask, _ := compute%sKey(p)\n", cs.Name)
-	b.WriteString("\t\tshapeTag := rt.ComputeBatchShapeTag(colMask, flagMask)\n")
+	b.WriteString("\t\tshapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)\n")
 	fmt.Fprintf(b, "\t\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\t\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
 	b.WriteString("\t\tvar sqlRows *sql.Rows\n")
-	b.WriteString("\t\tvar ms *rt.ManagedStmt\n")
+	b.WriteString("\t\tvar ms *genrt.ManagedStmt\n")
 	emitRowsGuard(b) // and of the chunks still to run
-	b.WriteString("\t\tdefer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+	b.WriteString("\t\tdefer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 	b.WriteString("\t\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\t\tchunkSize := firstChunk\n")
 	b.WriteString("\t\t\tif offset > 0 {\n")
@@ -4866,12 +4871,12 @@ func emitManyChunkedSeq(
 	b.WriteString("\t\t\tchunkP := p\n")
 	fmt.Fprintf(b, "\t\t\tchunkP.%s = chunkRows\n", batchParam.FieldName)
 	fmt.Fprintf(b, "\t\t\tvk, _, _, approxArgs := compute%sKey(chunkP)\n", cs.Name)
-	b.WriteString("\t\t\targBuf := rt.AcquireArgsCap(approxArgs)\n")
+	b.WriteString("\t\t\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 	emitBatchChunkExpansion(b, cs, "\t\t\t", collAccess, "")
 	emitStackRenderInput("\t\t\t", "chunkP")
 	b.WriteString("\t\t\tvar err error\n")
 	fmt.Fprintf(b, "\t\t\tsqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
-	b.WriteString("\t\t\trt.ReleaseArgs(argBuf)\n")
+	b.WriteString("\t\t\tgenrt.ReleaseArgs(argBuf)\n")
 	b.WriteString("\t\t\tif err != nil {\n")
 	b.WriteString("\t\t\t\tyield(zero, err)\n")
 	b.WriteString("\t\t\t\treturn\n")
@@ -4879,7 +4884,7 @@ func emitManyChunkedSeq(
 	fmt.Fprintf(b, "\t\t\tvar item %s\n", cs.RowTypeName)
 	b.WriteString("\t\t\tfor sqlRows.Next() {\n")
 	fmt.Fprintf(b, "\t\t\t\tif err := scan%sRow(sqlRows, &item, colMask%s); err != nil {\n", cs.Name, chunkBlocks)
-	b.WriteString("\t\t\t\t\trt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+	b.WriteString("\t\t\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 	b.WriteString("\t\t\t\t\tyield(zero, err)\n")
 	b.WriteString("\t\t\t\t\treturn\n")
 	b.WriteString("\t\t\t\t}\n")
@@ -4888,7 +4893,7 @@ func emitManyChunkedSeq(
 	b.WriteString("\t\t\t\t}\n")
 	b.WriteString("\t\t\t}\n")
 	b.WriteString("\t\t\terr = sqlRows.Err()\n")
-	b.WriteString("\t\t\trt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+	b.WriteString("\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
 	b.WriteString("\t\t\tif err != nil {\n")
 	b.WriteString("\t\t\t\tyield(zero, err)\n")
 	b.WriteString("\t\t\t\treturn\n")
@@ -4906,12 +4911,12 @@ func emitStreamDoc(b *bytes.Buffer, cs *compiledStmt, method, what string) {
 	f := cs.Params[cs.BatchParamIdx]
 	fmt.Fprintf(b, "// %s runs %s over the %s rows pulled from seq, in chunks, %s.\n", method, cs.Name, f.RawName, what)
 	if cs.StructArgs {
-		fmt.Fprintf(b, "// seq provides the rows: %s.%s must be empty (runtime.ErrInvalidArgument otherwise).\n", cs.structVar(), f.FieldName)
+		fmt.Fprintf(b, "// seq provides the rows: %s.%s must be empty (sqlgen.ErrInvalidArgument otherwise).\n", cs.structVar(), f.FieldName)
 	} else {
 		b.WriteString("// seq provides the rows of the collection parameter.\n")
 	}
 	if !cs.batchIsValues() {
-		b.WriteString("// An empty seq is runtime.ErrEmptySliceParam, like an empty IN list.\n")
+		b.WriteString("// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.\n")
 	} else {
 		b.WriteString("// An empty seq inserts nothing (a successful no-op).\n")
 	}
@@ -4920,7 +4925,7 @@ func emitStreamDoc(b *bytes.Buffer, cs *compiledStmt, method, what string) {
 // streamFieldSetErr is the error a struct-style Stream method returns when the collection field of its
 // params struct is set: the rows come from seq, and silently ignoring the field would hide a mistake.
 func streamFieldSetErr(cs *compiledStmt) string {
-	return fmt.Sprintf("rt.ArgumentError(%q, %q, %q)", cs.qualName(), cs.Params[cs.BatchParamIdx].FieldName, "must be empty: Stream takes the rows from seq")
+	return fmt.Sprintf("genrt.ArgumentError(%q, %q, %q)", cs.qualName(), cs.Params[cs.BatchParamIdx].FieldName, "must be empty: Stream takes the rows from seq")
 }
 
 func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) {
@@ -4933,7 +4938,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	fmt.Fprintf(b, "func (q *Queries) %sStreamSeq(ctx context.Context%s) iter.Seq2[%s, error] {\n", cs.Name, sigStream, cs.RowTypeName)
 	b.WriteString("\treturn func(yield func(" + cs.RowTypeName + ", error) bool) {\n")
 	fmt.Fprintf(b, "\t\tvar zero %s\n", cs.RowTypeName)
-	b.WriteString("\t\tif seq == nil {\n\t\t\tyield(zero, runtime.ErrNilArgument)\n\t\t\treturn\n\t\t}\n")
+	b.WriteString("\t\tif seq == nil {\n\t\t\tyield(zero, sqlgen.ErrNilArgument)\n\t\t\treturn\n\t\t}\n")
 	if cs.hasBlocks() {
 		// Bad options fail before seq is read, even one that provides no rows, and every chunk gets the
 		// options checked here, whatever happens to the caller's slice meanwhile.
@@ -4951,7 +4956,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\t\tchunk := (*bufPtr)[:0]\n")
 	b.WriteString("\t\tdefer func() {\n\t\t\tclear(chunk[:cap(chunk)])\n\t\t\t*bufPtr = chunk[:0]\n")
 	fmt.Fprintf(b, "\t\t\t%s.Put(bufPtr)\n\t\t}()\n", poolName)
-	b.WriteString("\t\tdefer rt.BeginParts(q.txCache, true).End()\n")
+	b.WriteString("\t\tdefer genrt.BeginParts(q.txCache, true).End()\n")
 	b.WriteString("\t\tflushChunk := func() bool {\n")
 	b.WriteString("\t\t\tif len(chunk) == 0 {\n\t\t\t\treturn true\n\t\t\t}\n")
 	if cs.StructArgs {
@@ -4986,7 +4991,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	if cs.StructArgs {
 		forwardArgs = streamCall(cs, cs.structVar()+", seq")
 	}
-	fmt.Fprintf(b, "\treturn runtime.AppendTo(nil, q.%sStreamSeq(ctx%s))\n", cs.Name, forwardArgs)
+	fmt.Fprintf(b, "\treturn sqlgen.AppendTo(nil, q.%sStreamSeq(ctx%s))\n", cs.Name, forwardArgs)
 	b.WriteString("}\n\n")
 }
 
@@ -5016,7 +5021,7 @@ func emitPipelineNoop(b *bytes.Buffer, cs *compiledStmt, noop string) {
 	fmt.Fprintf(b, "\t\treturn %s\n\t}\n", noop)
 }
 
-// argSource is the expression of the runtime.Arg a Pipeline method was given for the Arg[T] parameter p.
+// argSource is the expression of the sqlgen.Arg a Pipeline method was given for the Arg[T] parameter p.
 func (cs *compiledStmt) argSource(p paramDef) string {
 	switch {
 	case p.Block >= 0:
@@ -5027,10 +5032,10 @@ func (cs *compiledStmt) argSource(p paramDef) string {
 	return p.ParamName
 }
 
-// bindArgExpr is the call that binds src, the runtime.Arg of the Arg[T] parameter p, for an operation about to
-// be queued on pipeline (an *rt.Pipeline).
+// bindArgExpr is the call that binds src, the sqlgen.Arg of the Arg[T] parameter p, for an operation about to
+// be queued on pipeline (an *genrt.Pipeline).
 func bindArgExpr(cs *compiledStmt, pipeline string, p paramDef, src string) string {
-	return fmt.Sprintf("rt.BindArg(%s, %q, %q, %s)", pipeline, cs.qualName(), p.FieldName, src)
+	return fmt.Sprintf("genrt.BindArg(%s, %q, %q, %s)", pipeline, cs.qualName(), p.FieldName, src)
 }
 
 // emitSeqOptionsInit applies the options inside an iterator's function, ending it with their error. The
@@ -5043,7 +5048,7 @@ func emitSeqOptionsInit(b *bytes.Buffer, cs *compiledStmt, indent string) {
 // emitScanFunc writes the row scanner closure of a Pipeline method; blocks is the block mask argument of the
 // scanner, empty when no block adds a column.
 func emitScanFunc(b *bytes.Buffer, cs *compiledStmt, blocks string) {
-	fmt.Fprintf(b, "\t\tfunc(rs rt.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask%s) },\n", cs.RowTypeName, cs.Name, blocks)
+	fmt.Fprintf(b, "\t\tfunc(rs genrt.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask%s) },\n", cs.RowTypeName, cs.Name, blocks)
 }
 
 // blockBit is the bit of the optional block name.

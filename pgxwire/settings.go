@@ -4,7 +4,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // A pipeline reads every result in the text format, where the plain pgx driver reads numbers, times and
@@ -66,7 +66,7 @@ func mentionsSetting(sql string) bool {
 // startsWithWords reports whether sql starts with words (single spaces in words stand for any white space).
 func startsWithWords(sql, words string) bool {
 	for word := range strings.SplitSeq(words, " ") {
-		sql = rt.LeadingCommand(sql)
+		sql = genrt.LeadingCommand(sql)
 		if len(sql) <= len(word) || !strings.EqualFold(sql[:len(word)], word) || !strings.ContainsRune(" \t\r\n\f\v/-", rune(sql[len(word)])) {
 			return false
 		}

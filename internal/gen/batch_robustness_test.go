@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/gen"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // A panic raised by user code inside a row loop (range-over-func body, Each callback) unwinds through the
@@ -28,7 +28,7 @@ func TestRowIteratorsReleaseResourcesWhenUserCodePanics(t *testing.T) {
 		}},
 		{"StreamSeq", func(q *Queries) {
 			rows := []BatchUserInput{{ID: 10, Name: "a", Points: 1}, {ID: 11, Name: "b", Points: 2}}
-			for range q.InsertUsersBatchReturningStreamSeq(ctx, runtime.FromSlice(rows)) {
+			for range q.InsertUsersBatchReturningStreamSeq(ctx, sqlgen.FromSlice(rows)) {
 				panic("boom")
 			}
 		}},
@@ -68,7 +68,7 @@ func TestRowIteratorsReleaseResourcesWhenUserCodePanics(t *testing.T) {
 func TestBatchChunkBudgetCountsRepeatedParameterOccurrences(t *testing.T) {
 	t.Parallel()
 	db, _ := setupE2EDB(t)
-	q := New(db, runtime.WithMaxBatchParams(32766))
+	q := New(db, sqlgen.WithMaxBatchParams(32766))
 	t.Cleanup(func() { _ = q.Close() })
 	ctx := context.Background()
 	if _, err := q.CreateUser(ctx, 7, 1, "a@x", "member", 10, "b"); err != nil {
@@ -101,7 +101,7 @@ func TestStreamReleasesRowsHeldByPooledChunkBuffer(t *testing.T) {
 	observed := 0
 	for i := 0; i < 50; i++ {
 		rows := []QuadInput{{ID: int64(i*10 + 1), GroupKey: "retained-key", Priority: 1, CreatedTs: 1}, {ID: int64(i*10 + 2), GroupKey: "retained-key", Priority: 1, CreatedTs: 1}}
-		if _, err := q.InsertQuadBatchStream(ctx, runtime.FromSlice(rows)); err != nil {
+		if _, err := q.InsertQuadBatchStream(ctx, sqlgen.FromSlice(rows)); err != nil {
 			t.Fatal(err)
 		}
 		bufPtr := quadInputChunkPool.Get().(*[]QuadInput)

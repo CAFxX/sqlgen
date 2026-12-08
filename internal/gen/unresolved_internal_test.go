@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // Brackets are an identifier quote only where the dialect has it (SQLite's [name]); everywhere else they are the
@@ -59,7 +59,7 @@ func TestBracketsAreIdentifierQuotesOnlyOnSQLite(t *testing.T) {
 				}
 				var slots int
 				for _, sl := range cs.Root.Slots {
-					if sl.Kind == rt.SlotScalar {
+					if sl.Kind == genrt.SlotScalar {
 						slots++
 					}
 				}
@@ -90,7 +90,7 @@ func TestBracketsAreIdentifierQuotesOnlyOnSQLite(t *testing.T) {
 		}
 		var slots int
 		for _, sl := range cs.Root.Slots {
-			if sl.Kind == rt.SlotScalar {
+			if sl.Kind == genrt.SlotScalar {
 				slots++
 			}
 		}
@@ -152,8 +152,8 @@ func TestLeftoverParam(t *testing.T) {
 	root := &parsedBlock{
 		Segments: []string{"SELECT 1 ", " FROM t WHERE x = ", " {opt}"},
 		Slots: []slotRef{
-			{Kind: rt.SlotScalar},
-			{Kind: rt.SlotOptBlock, Inner: &parsedBlock{Segments: []string{"AND y = :oops"}}},
+			{Kind: genrt.SlotScalar},
+			{Kind: genrt.SlotOptBlock, Inner: &parsedBlock{Segments: []string{"AND y = :oops"}}},
 		},
 	}
 	err := checkNoUnresolvedParams("Stmt", root, "postgres")
@@ -162,7 +162,7 @@ func TestLeftoverParam(t *testing.T) {
 	}
 	tuple := &parsedBlock{
 		Segments: []string{"INSERT INTO t VALUES ", ""},
-		Slots:    []slotRef{{Kind: rt.SlotTupleSlice, Tuple: &tupleStructDef{Segments: []string{"(", ", :oops)"}}}},
+		Slots:    []slotRef{{Kind: genrt.SlotTupleSlice, Tuple: &tupleStructDef{Segments: []string{"(", ", :oops)"}}}},
 	}
 	if err := checkNoUnresolvedParams("Stmt", tuple, "postgres"); err == nil || !strings.Contains(err.Error(), ":oops") {
 		t.Errorf("a placeholder in a tuple template: err = %v", err)

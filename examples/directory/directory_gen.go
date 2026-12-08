@@ -5,37 +5,37 @@ package directory
 import (
 	"context"
 	"database/sql"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"iter"
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV4
 
-const sqlDialect = rt.DialectQuestion
-const sqlEngine = rt.EngineSQLite
+const sqlDialect = genrt.DialectQuestion
+const sqlEngine = genrt.EngineSQLite
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *rt.StmtCache
-	txCache     *rt.TxStmtCache
+	cache       *genrt.StmtCache
+	txCache     *genrt.TxStmtCache
 	usePrepared bool
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
 // WithTx and WithPrepared share it.
-func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
+func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       rt.NewStmtCache(opts...),
+		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
 	}
 }
 
 // CacheStats returns aggregated telemetry across all 16 statement cache shards.
-func (q *Queries) CacheStats() runtime.CacheStats { return q.cache.Stats() }
+func (q *Queries) CacheStats() sqlgen.CacheStats { return q.cache.Stats() }
 
 // Close closes the underlying StmtCache.
 func (q *Queries) Close() error {
@@ -66,18 +66,18 @@ func (q *Queries) Tx() *sql.Tx {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = rt.NewTxStmtCache(tx)
+	cp.txCache = genrt.NewTxStmtCache(tx)
 	return &cp
 }
 
 // InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
 // already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
 // and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
-func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
+func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -86,21 +86,21 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *rt.Pipeline
+	p *genrt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: genrt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
-func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...runtime.TxOption) error {
+func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
+	return genrt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *genrt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -108,16 +108,16 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package
 // (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
-// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
-func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
-		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
+// operation fails the pipeline with sqlgen.ErrInvalidArgument when p runs on another engine.
+func WrapPipeline(p *sqlgen.Pipeline) *Pipeline {
+	if !genrt.ValidPipeline((*genrt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *sqlgen.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: (*rt.Pipeline)(p)}
+	return &Pipeline{p: (*genrt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
+func (pl *Pipeline) Runtime() *sqlgen.Pipeline { return (*sqlgen.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
 // the transaction rolls back, or, inside a Try block, that block does.
@@ -127,7 +127,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.RefuseViewFlush(pl.p)
+		return genrt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -135,19 +135,19 @@ func (pl *Pipeline) Flush() error {
 // If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
-func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
+func (pl *Pipeline) If(cond sqlgen.PipelineCond, fn func(*Pipeline)) *sqlgen.IfChain[*Pipeline] {
+	return (*sqlgen.IfChain[*Pipeline])(genrt.If(pl.p, genrt.PipelineCond(cond), fn, pl.arm))
 }
 
 // Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their
 // writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument
 // rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error
 // fails the pipeline. Err says what became of the block once the pipeline ran.
-func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {
-	return (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))
+func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
+	return (*sqlgen.Try[*Pipeline])(genrt.QueueTry(pl.p, fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 // Member is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
@@ -162,7 +162,7 @@ type Member struct {
 
 // SearchMembersCols selects output columns of SearchMembers: OR the SearchMembersCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type SearchMembersCols uint64
 
 const (
@@ -182,10 +182,10 @@ type SearchMembersOrderCol uint8
 type SearchMembersOrderTerm uint8
 
 func (c SearchMembersOrderCol) Asc() SearchMembersOrderTerm {
-	return SearchMembersOrderTerm(rt.Asc(uint8(c)))
+	return SearchMembersOrderTerm(genrt.Asc(uint8(c)))
 }
 func (c SearchMembersOrderCol) Desc() SearchMembersOrderTerm {
-	return SearchMembersOrderTerm(rt.Desc(uint8(c)))
+	return SearchMembersOrderTerm(genrt.Desc(uint8(c)))
 }
 
 const (
@@ -196,19 +196,19 @@ const (
 
 // SearchMembersOrder is the sort of SearchMembers, built by SearchMembersOrderOf. The zero SearchMembersOrder is the order the statement lists:
 // every sort column, in that order, ascending. A cursor (SearchMembersSeek) is only valid with the order it was built under.
-type SearchMembersOrder struct{ o rt.Order }
+type SearchMembersOrder struct{ o genrt.Order }
 
 // SearchMembersOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
 // tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
+// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.
 func SearchMembersOrderOf(terms ...SearchMembersOrderTerm) SearchMembersOrder {
-	return SearchMembersOrder{rt.PackOrder(3, terms...)}
+	return SearchMembersOrder{genrt.PackOrder(3, terms...)}
 }
 
 // SearchMembersSeek is the keyset cursor of SearchMembers: the position after one row in the sort order it was built with
 // (SearchMembersSeekAfter, SearchMembersSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type SearchMembersSeek struct{ s rt.Seek }
+// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.
+type SearchMembersSeek struct{ s genrt.Seek }
 
 // SearchMembersSeekKey holds the values of the sort columns (name, joined_at, id) of the row a page follows, for
 // example the values of a decoded page token. Pass it to SearchMembersSeekAt.
@@ -220,13 +220,13 @@ type SearchMembersSeekKey struct {
 
 // SearchMembersSeekAt returns the cursor positioned after the row with the sort column values key, in order.
 func SearchMembersSeekAt(order SearchMembersOrder, key SearchMembersSeekKey) SearchMembersSeek {
-	return SearchMembersSeek{rt.NewSeek(order.o, []any{key.Name, key.JoinedAt, key.ID})}
+	return SearchMembersSeek{genrt.NewSeek(order.o, []any{key.Name, key.JoinedAt, key.ID})}
 }
 
 // SearchMembersSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
 // when the rows are sorted by order. Use it with that same order as the statement's sort.
 func SearchMembersSeekAfter(row Member, order SearchMembersOrder) SearchMembersSeek {
-	return SearchMembersSeek{rt.NewSeek(order.o, []any{row.Name, row.JoinedAt, row.ID})}
+	return SearchMembersSeek{genrt.NewSeek(order.o, []any{row.Name, row.JoinedAt, row.ID})}
 }
 
 type paramsSearchMembers struct {
@@ -243,7 +243,7 @@ type paramsSearchMembers struct {
 
 // SearchMembersOption is an option of SearchMembers: it switches on one optional block of its SQL, with the block's values.
 // Its values are made by WithRole, WithStatuses, WithJoinedSince, and SearchMembersCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
-// off. Passing a block twice, or a nil option, fails the call with runtime.ErrInvalidArgument.
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
 type SearchMembersOption interface {
 	isSearchMembersOption()
 }
@@ -256,78 +256,78 @@ func newParamsSearchMembers(p paramsSearchMembers, opts []SearchMembersOption) (
 		switch o_ := opt_.(type) {
 		case block_WithRole:
 			if p.blocks&(1<<0) != 0 {
-				return p, rt.ArgumentError("directory.SearchMembers", "WithRole", "option passed twice")
+				return p, genrt.ArgumentError("directory.SearchMembers", "WithRole", "option passed twice")
 			}
 			p.blocks |= 1 << 0
 			p.Role = o_.role_
 		case block_WithStatuses:
 			if p.blocks&(1<<1) != 0 {
-				return p, rt.ArgumentError("directory.SearchMembers", "WithStatuses", "option passed twice")
+				return p, genrt.ArgumentError("directory.SearchMembers", "WithStatuses", "option passed twice")
 			}
 			p.blocks |= 1 << 1
 			p.Statuses = o_.statuses_
 		case block_WithJoinedSince:
 			if p.blocks&(1<<2) != 0 {
-				return p, rt.ArgumentError("directory.SearchMembers", "WithJoinedSince", "option passed twice")
+				return p, genrt.ArgumentError("directory.SearchMembers", "WithJoinedSince", "option passed twice")
 			}
 			p.blocks |= 1 << 2
 			p.JoinedSince = o_.joinedSince_
 		case SearchMembersCols:
-			if err := rt.CheckCols("directory.SearchMembers", uint64(o_), uint64(SearchMembersColsAll)); err != nil {
+			if err := genrt.CheckCols("directory.SearchMembers", uint64(o_), uint64(SearchMembersColsAll)); err != nil {
 				return p, err
 			}
 			p.SelectCols |= o_
 		default:
-			return p, rt.ArgumentError("directory.SearchMembers", "opts", "nil option, or a value no option constructor of this package made")
+			return p, genrt.ArgumentError("directory.SearchMembers", "opts", "nil option, or a value no option constructor of this package made")
 		}
 	}
 	return p, nil
 }
 
-var descSearchMembers = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descSearchMembers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:       "SearchMembers",
 	Package:    "directory",
-	StmtVerb:   rt.VerbSelect,
+	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"name", "joined_at", "id"},
 	Segments:   []string{"SELECT ", "\n", "FROM members\nWHERE org_id = ", "\n  ", "\n  ", "\n  ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotScalar},
-		{Kind: rt.SlotOptBlock, FlagBit: 0, Inner: &rt.QueryDescriptor{
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND role = ", ""},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotOptBlock, FlagBit: 1, Inner: &rt.QueryDescriptor{
+		{Kind: genrt.SlotOptBlock, FlagBit: 1, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND status IN (", ")"},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotSlice},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotSlice},
 			},
 			NumSlices: 1,
 		}},
-		{Kind: rt.SlotOptBlock, FlagBit: 2, Inner: &rt.QueryDescriptor{
+		{Kind: genrt.SlotOptBlock, FlagBit: 2, Inner: &genrt.QueryDescriptor{
 			Segments: []string{" AND joined_at >= ", ""},
-			Slots: []rt.Slot{
-				{Kind: rt.SlotScalar},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
 			},
 		}},
-		{Kind: rt.SlotSeek},
-		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
-		{Kind: rt.SlotScalar},
+		{Kind: genrt.SlotSeek},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotOrder},
+		{Kind: genrt.SlotScalar},
 	},
 	SelectColExprs: []string{"id", "name", "email", "role", "status", "joined_at"},
 	OrderCols:      []string{"name", "joined_at", "id"},
 	NumSlices:      1,
 })
 
-func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p paramsSearchMembers) error {
+func expandSearchMembersParams(dst *[]any, dialect genrt.Dialect, p paramsSearchMembers) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("directory.SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
+	if err := genrt.CheckCols("directory.SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.OrgID)
@@ -336,7 +336,7 @@ func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p paramsSearchMem
 	}
 	if p.blocks&(1<<1) != 0 {
 		if len(p.Statuses) == 0 {
-			return rt.EmptySliceError("directory.SearchMembers", "Statuses")
+			return genrt.EmptySliceError("directory.SearchMembers", "Statuses")
 		}
 		for _, v := range p.Statuses {
 			*dst = append(*dst, v)
@@ -346,22 +346,22 @@ func expandSearchMembersParams(dst *[]any, dialect rt.Dialect, p paramsSearchMem
 		*dst = append(*dst, p.JoinedSince)
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "directory.SearchMembers", "After", "Sort", descSearchMembers.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := genrt.AppendSeekArgs(dst, dialect, "directory.SearchMembers", "After", "Sort", descSearchMembers.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("directory.SearchMembers", "Sort", descSearchMembers.OrderCols, p.Sort.o); err != nil {
+	if err := genrt.CheckOrder("directory.SearchMembers", "Sort", descSearchMembers.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandSearchMembersArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandSearchMembersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandSearchMembersParams(dst, dialect, params.(paramsSearchMembers))
 }
 
-func computeSearchMembersKey(p paramsSearchMembers) (rt.VariantKey, uint64, uint64, int) {
+func computeSearchMembersKey(p paramsSearchMembers) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & SearchMembersColsAll)
@@ -372,23 +372,23 @@ func computeSearchMembersKey(p paramsSearchMembers) (rt.VariantKey, uint64, uint
 		colMask = 0
 	}
 	flagMask := p.blocks
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
 	hasSeek = p.After.s.IsActive()
 	orderSpec = p.Sort.o
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 11
 	var d0 uint64
 	if p.blocks&(1<<1) != 0 {
 		d0 = uint64(len(p.Statuses))
 		approxArgs += len(p.Statuses)
 	}
-	vk := rt.MakeVariantKey(descSearchMembers.StmtID, colMask, flagMask, orderKey, d0)
+	vk := genrt.MakeVariantKey(descSearchMembers.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// SearchMembersQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func SearchMembersQuery(orgID int64, after SearchMembersSeek, sort SearchMembersOrder, limit int64, opts ...SearchMembersOption) runtime.Query {
+// SearchMembersQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func SearchMembersQuery(orgID int64, after SearchMembersSeek, sort SearchMembersOrder, limit int64, opts ...SearchMembersOption) sqlgen.Query {
 	p, optErr := newParamsSearchMembers(paramsSearchMembers{
 		OrgID: orgID,
 		After: after,
@@ -396,21 +396,21 @@ func SearchMembersQuery(orgID int64, after SearchMembersSeek, sort SearchMembers
 		Limit: limit,
 	}, opts)
 	if optErr != nil {
-		return rt.NewInvalidQuery(optErr)
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeSearchMembersKey(p)
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
 		sliceLensBuf[0] = len(p.Statuses)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 		SliceLens: sliceLensBuf[:],
 	}
-	return rt.NewQuery(descSearchMembers, in, p, expandSearchMembersArgs)
+	return genrt.NewQuery(descSearchMembers, in, p, expandSearchMembersArgs)
 }
 
 func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *Member, colMask uint64) error {
@@ -455,7 +455,7 @@ func scanSearchMembersRow(scanner interface{ Scan(...any) error }, dst *Member, 
 }
 
 func (q *Queries) SearchMembers(ctx context.Context, orgID int64, after SearchMembersSeek, sort SearchMembersOrder, limit int64, opts ...SearchMembersOption) ([]Member, error) {
-	return runtime.AppendTo(nil, q.SearchMembersSeq(ctx, orgID, after, sort, limit, opts...))
+	return sqlgen.AppendTo(nil, q.SearchMembersSeq(ctx, orgID, after, sort, limit, opts...))
 }
 
 func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, after SearchMembersSeek, sort SearchMembersOrder, limit int64, opts ...SearchMembersOption) iter.Seq2[Member, error] {
@@ -473,8 +473,8 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, after Searc
 		}
 		vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandSearchMembersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
@@ -483,24 +483,24 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, after Searc
 		if p.blocks&(1<<1) != 0 {
 			sliceLensBuf[0] = len(p.Statuses)
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 			SliceLens: sliceLensBuf[:],
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSearchMembers.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchMembers, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSearchMembers.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSearchMembers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item Member
 		for sqlRows.Next() {
 			if err := scanSearchMembersRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -509,14 +509,14 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, after Searc
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) SearchMembers(orgID int64, after SearchMembersSeek, sort SearchMembersOrder, limit int64, opts ...SearchMembersOption) *runtime.SliceFuture[Member] {
+func (pl *Pipeline) SearchMembers(orgID int64, after SearchMembersSeek, sort SearchMembersOrder, limit int64, opts ...SearchMembersOption) *sqlgen.SliceFuture[Member] {
 	p, optErr := newParamsSearchMembers(paramsSearchMembers{
 		OrgID: orgID,
 		After: after,
@@ -524,7 +524,7 @@ func (pl *Pipeline) SearchMembers(orgID int64, after SearchMembersSeek, sort Sea
 		Limit: limit,
 	}, opts)
 	vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p)
@@ -533,17 +533,17 @@ func (pl *Pipeline) SearchMembers(orgID int64, after SearchMembersSeek, sort Sea
 	if p.blocks&(1<<1) != 0 {
 		sliceLensBuf[0] = len(p.Statuses)
 	}
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 		SliceLens: sliceLensBuf[:],
 	}
-	fut := rt.QueueSlice(pl.p, descSearchMembers.StmtID, descSearchMembers, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *Member) error { return scanSearchMembersRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descSearchMembers.StmtID, descSearchMembers, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Member) error { return scanSearchMembersRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[Member])(fut)
+	return (*sqlgen.SliceFuture[Member])(fut)
 }
 
 type block_WithRole struct {

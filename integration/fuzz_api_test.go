@@ -9,7 +9,7 @@ import (
 	"database/sql"
 	"iter"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // fzRow mirrors one fz_rows row. K holds k1..k8.
@@ -191,7 +191,7 @@ type fzRetAPI interface {
 	BumpRet(ctx context.Context, delta int64, ids []int64, grp *int64) ([]fzOut, error)
 }
 
-func newFzAPI(e engine, db *sql.DB, opts ...runtime.CacheOption) (fzAPI, fzRetAPI) {
+func newFzAPI(e engine, db *sql.DB, opts ...sqlgen.CacheOption) (fzAPI, fzRetAPI) {
 	switch {
 	case e.isPG():
 		a := newFzpgAPI(db, opts...)

@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/a"
-	"github.com/CAFxX/sqlgen/runtime"
 	"modernc.org/sqlite"
 )
 
@@ -105,11 +105,11 @@ func TestCancelledSQLiteWriteDoomsTheTransaction(t *testing.T) {
 				_ = tx.Rollback()
 			} else {
 				err = q.InTx(ctx, nil, body, quickRetry)
-				if !errors.Is(err, runtime.ErrTxRollbackOnly) || !errors.Is(err, context.Canceled) {
+				if !errors.Is(err, sqlgen.ErrTxRollbackOnly) || !errors.Is(err, context.Canceled) {
 					t.Errorf("scope: %v", err)
 				}
 			}
-			if !errors.Is(first, context.Canceled) || !errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, context.Canceled) || attempts != 1 {
+			if !errors.Is(first, context.Canceled) || !errors.Is(later, sqlgen.ErrTxAborted) || !errors.Is(later, context.Canceled) || attempts != 1 {
 				t.Errorf("cancelled = %v, later = %v after %d attempts, scope = %v", first, later, attempts, err)
 			}
 			if n1, n3 := nameOf(t, db, 1), nameOf(t, db, 3); n1 != "x" || n3 != "z" {

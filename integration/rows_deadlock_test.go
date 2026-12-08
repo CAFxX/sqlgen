@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // InnoDB takes the locks of a locking read (under SERIALIZABLE, every read) while it sends the rows, so a
@@ -126,7 +126,7 @@ func TestRealEngineDeadlockWhileRowsAreRead(t *testing.T) {
 			if kept {
 				t.Fatalf("the deadlock victim's write is there (InTx: %v): the scenario did not happen", err)
 			}
-			if !errors.Is(err, runtime.ErrTxRollbackOnly) {
+			if !errors.Is(err, sqlgen.ErrTxRollbackOnly) {
 				t.Fatalf("InTx = %v after the server rolled the transaction back: it reports writes that are lost", err)
 			}
 		}

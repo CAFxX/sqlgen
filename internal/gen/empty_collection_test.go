@@ -10,11 +10,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // An empty collection is a successful no-op where emptiness means "nothing to do" (the multi-row VALUES list
-// of an INSERT) and runtime.ErrEmptySliceParam where it would change the meaning of the SQL (IN lists, a VALUES
+// of an INSERT) and sqlgen.ErrEmptySliceParam where it would change the meaning of the SQL (IN lists, a VALUES
 // list that feeds something other than an INSERT). Either way nothing is sent: these tests count every
 // statement, prepare and transaction that reaches the driver.
 
@@ -144,7 +144,7 @@ func TestEmptyValuesCollectionIsANoOp(t *testing.T) {
 	sent("many")
 
 	// A nil iterator is still an error, empty or not.
-	if _, err := q.InsertQuadBatchStream(ctx, nil); !errors.Is(err, runtime.ErrNilArgument) {
+	if _, err := q.InsertQuadBatchStream(ctx, nil); !errors.Is(err, sqlgen.ErrNilArgument) {
 		t.Fatalf("Stream(nil iterator) err = %v, want ErrNilArgument", err)
 	}
 
@@ -174,7 +174,7 @@ func TestEmptyInListsStayErrors(t *testing.T) {
 	q, _, ops := setupCountingDB(t)
 	check := func(what string, err error) {
 		t.Helper()
-		if !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Fatalf("%s: err = %v, want ErrEmptySliceParam", what, err)
 		}
 	}
@@ -252,7 +252,7 @@ func TestEmptyValuesCollectionInPipelines(t *testing.T) {
 
 	// PipelineTx with only no-ops: no transaction.
 	ops.Store(0)
-	var f *runtime.ExecFuture
+	var f *sqlgen.ExecFuture
 	if err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 		f = p.InsertQuadBatch(nil)
 		return nil
@@ -269,7 +269,7 @@ func TestEmptyValuesCollectionInPipelines(t *testing.T) {
 	// A no-op in an untaken branch is skipped, like any operation.
 	pl = q.Pipeline(ctx)
 	probe := pl.CreateUser(1, 1, "a@x", "m", 1, "b")
-	var skipped *runtime.ExecFuture
+	var skipped *sqlgen.ExecFuture
 	res := pl.If(probe.RowsEq(5), func(p *Pipeline) { skipped = p.InsertQuadBatch(nil) })
 	if err := pl.Flush(); err != nil {
 		t.Fatal(err)
@@ -277,7 +277,7 @@ func TestEmptyValuesCollectionInPipelines(t *testing.T) {
 	if res.Taken(0) {
 		t.Fatal("branch must not be taken")
 	}
-	if _, err := skipped.RowsAffected(); !errors.Is(err, runtime.ErrBranchNotTaken) {
+	if _, err := skipped.RowsAffected(); !errors.Is(err, sqlgen.ErrBranchNotTaken) {
 		t.Fatalf("no-op in an untaken branch: err = %v", err)
 	}
 }
@@ -294,16 +294,16 @@ func TestNoRowsIsANilSliceEverywhere(t *testing.T) {
 	if rows, err := q.SelectUserProfileSubset(ctx, SelectUserProfileSubsetParams{OrgID: 404}); err != nil || rows != nil {
 		t.Fatalf("plain many with no match = %#v, %v; want nil, nil", rows, err)
 	}
-	if rows, err := runtime.AppendTo(nil, q.ListUsersByIDsSeq(ctx, []int64{404})); err != nil || rows != nil {
+	if rows, err := sqlgen.AppendTo(nil, q.ListUsersByIDsSeq(ctx, []int64{404})); err != nil || rows != nil {
 		t.Fatalf("AppendTo(nil) with no match = %#v, %v; want nil, nil", rows, err)
 	}
 	keep := []User{{ID: 1}}
-	if out, err := runtime.AppendTo(keep, q.ListUsersByIDsSeq(ctx, []int64{404})); err != nil || len(out) != 1 || out[0].ID != 1 {
+	if out, err := sqlgen.AppendTo(keep, q.ListUsersByIDsSeq(ctx, []int64{404})); err != nil || len(out) != 1 || out[0].ID != 1 {
 		t.Fatalf("AppendTo with no match = %v, %v; want the caller's rows untouched", out, err)
 	}
 	// ... and never drops the caller's rows on a failure.
-	out, err := runtime.AppendTo(keep, q.ListUsersByIDsSeq(ctx, nil))
-	if !errors.Is(err, runtime.ErrEmptySliceParam) || len(out) != 1 || out[0].ID != 1 {
+	out, err := sqlgen.AppendTo(keep, q.ListUsersByIDsSeq(ctx, nil))
+	if !errors.Is(err, sqlgen.ErrEmptySliceParam) || len(out) != 1 || out[0].ID != 1 {
 		t.Fatalf("AppendTo on error = %v, %v; want dst unchanged and the error", out, err)
 	}
 	pl := q.Pipeline(ctx)
@@ -322,20 +322,20 @@ func TestEmptyInListStreamIsAnError(t *testing.T) {
 	t.Parallel()
 	q, _, ops := setupCountingDB(t)
 	ctx := context.Background()
-	if _, err := q.DeleteQuadsByKeys(ctx, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := q.DeleteQuadsByKeys(ctx, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("DeleteQuadsByKeys(nil): err = %v", err)
 	}
-	if _, err := q.DeleteQuadsByKeysStream(ctx, func(func(QuadDelKey, error) bool) {}); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := q.DeleteQuadsByKeysStream(ctx, func(func(QuadDelKey, error) bool) {}); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("DeleteQuadsByKeysStream(empty): err = %v, want ErrEmptySliceParam", err)
 	}
-	if rows, err := q.QuadIDsByKeysStream(ctx, QuadIDsByKeysParams{}, func(func(QuadKey, error) bool) {}); rows != nil || !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if rows, err := q.QuadIDsByKeysStream(ctx, QuadIDsByKeysParams{}, func(func(QuadKey, error) bool) {}); rows != nil || !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("QuadIDsByKeysStream(empty) = %v, %v; want ErrEmptySliceParam", rows, err)
 	}
 	if n := ops.Load(); n != 0 {
 		t.Fatalf("%d driver operations, want none", n)
 	}
 	// A non-empty stream works.
-	if rows, err := q.QuadIDsByKeysStream(ctx, QuadIDsByKeysParams{}, runtime.FromSlice([]QuadKey{{GroupKey: "g", ID: 1}})); err != nil || len(rows) != 0 {
+	if rows, err := q.QuadIDsByKeysStream(ctx, QuadIDsByKeysParams{}, sqlgen.FromSlice([]QuadKey{{GroupKey: "g", ID: 1}})); err != nil || len(rows) != 0 {
 		t.Fatalf("QuadIDsByKeysStream = %v, %v", rows, err)
 	}
 }
@@ -347,8 +347,8 @@ func TestStructStreamRejectsCollectionField(t *testing.T) {
 	q, _, ops := setupCountingDB(t)
 	ctx := context.Background()
 	p := QuadIDsByKeysParams{Keys: []QuadKey{{GroupKey: "g", ID: 1}}}
-	_, err := q.QuadIDsByKeysStream(ctx, p, runtime.FromSlice([]QuadKey{{GroupKey: "g", ID: 2}}))
-	if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), "gen_test.QuadIDsByKeys: Keys: must be empty") {
+	_, err := q.QuadIDsByKeysStream(ctx, p, sqlgen.FromSlice([]QuadKey{{GroupKey: "g", ID: 2}}))
+	if !errors.Is(err, sqlgen.ErrInvalidArgument) || !strings.Contains(err.Error(), "gen_test.QuadIDsByKeys: Keys: must be empty") {
 		t.Fatalf("err = %v, want ErrInvalidArgument naming QuadIDsByKeys and Keys", err)
 	}
 	if n := ops.Load(); n != 0 {

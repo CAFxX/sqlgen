@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // Value forwarding on the sequential path (SQLite): the semantics the wire paths are compared against
@@ -26,23 +26,23 @@ func TestForwardSequential(t *testing.T) {
 	}
 
 	t.Run("one row binds the value, every method shape", func(t *testing.T) {
-		var order *runtime.RowFuture[int64]
-		var n *runtime.RowFuture[int64]
-		var skus *runtime.SliceFuture[string]
+		var order *sqlgen.RowFuture[int64]
+		var n *sqlgen.RowFuture[int64]
+		var skus *sqlgen.SliceFuture[string]
 		err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 			order = p.FwdInsertOrder("alice", 10)
 			id := order.Arg()
-			if _, plain := rt.BindArg(p.p, "S", "F", id).(int64); plain {
+			if _, plain := genrt.BindArg(p.p, "S", "F", id).(int64); plain {
 				t.Fatal("a forwarded Arg binds as a plain value")
 			}
-			if _, plain := rt.BindArg(p.p, "S", "F", runtime.Val(int64(1))).(int64); !plain {
+			if _, plain := genrt.BindArg(p.p, "S", "F", sqlgen.Val(int64(1))).(int64); !plain {
 				t.Fatal("Val does not bind as a plain value")
 			}
 			p.FwdInsertLine(id, "a", 2).AssertRows(1)
 			p.FwdInsertLine(order.Arg(), "b", 1).AssertRows(1)
-			p.FwdInsertLineStruct(FwdInsertLineStructPipelineParams{OrderID: id, SKU: runtime.Val("c"), Qty: 3}).AssertRows(1)
+			p.FwdInsertLineStruct(FwdInsertLineStructPipelineParams{OrderID: id, SKU: sqlgen.Val("c"), Qty: 3}).AssertRows(1)
 			n = p.FwdCountLines(FwdCountLinesPipelineParams{OrderID: id})
-			skus = p.FwdLineSkus(id, runtime.Val(int64(2)))
+			skus = p.FwdLineSkus(id, sqlgen.Val(int64(2)))
 			return nil
 		})
 		if err != nil {
@@ -65,7 +65,7 @@ func TestForwardSequential(t *testing.T) {
 
 	t.Run("plain values", func(t *testing.T) {
 		if err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
-			p.FwdInsertLine(runtime.Val(int64(999)), "plain", 1).AssertRows(1)
+			p.FwdInsertLine(sqlgen.Val(int64(999)), "plain", 1).AssertRows(1)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -87,18 +87,18 @@ func TestForwardSequential(t *testing.T) {
 			got      int64
 		}{{"nobody", 0}, {"twice", 2}} {
 			before := count("fwd_lines")
-			var line *runtime.ExecFuture
+			var line *sqlgen.ExecFuture
 			err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
-				p.FwdInsertLine(runtime.Val(int64(1)), "before", 1) // runs, then rolled back
+				p.FwdInsertLine(sqlgen.Val(int64(1)), "before", 1) // runs, then rolled back
 				o := p.FwdOrderByCustomer(tc.customer).Label("lookup")
 				line = p.FwdInsertLine(o.Arg(), "x", 1).Label("line")
 				return nil
 			})
-			var ae *runtime.ArgError
-			if !errors.As(err, &ae) || !errors.Is(err, runtime.ErrArgUnresolved) {
+			var ae *sqlgen.ArgError
+			if !errors.As(err, &ae) || !errors.Is(err, sqlgen.ErrArgUnresolved) {
 				t.Fatalf("%s: err = %v", tc.customer, err)
 			}
-			want := runtime.ArgError{Statement: "FwdInsertLine", Package: "gen_test", Op: 2, Label: "line", Producer: "FwdOrderByCustomer", ProducerPackage: "gen_test", ProducerOp: 1, ProducerLabel: "lookup", Got: tc.got, GotKnown: true}
+			want := sqlgen.ArgError{Statement: "FwdInsertLine", Package: "gen_test", Op: 2, Label: "line", Producer: "FwdOrderByCustomer", ProducerPackage: "gen_test", ProducerOp: 1, ProducerLabel: "lookup", Got: tc.got, GotKnown: true}
 			if *ae != want {
 				t.Fatalf("%s: %+v, want %+v", tc.customer, *ae, want)
 			}
@@ -115,7 +115,7 @@ func TestForwardSequential(t *testing.T) {
 	})
 
 	t.Run("a consumer in an untaken branch is silent", func(t *testing.T) {
-		var ifr *runtime.IfChain[*Pipeline]
+		var ifr *sqlgen.IfChain[*Pipeline]
 		err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 			o := p.FwdOrderByCustomer("nobody")
 			ifr = p.If(o.Found(), func(t *Pipeline) {
@@ -134,7 +134,7 @@ func TestForwardSequential(t *testing.T) {
 			p.FwdInsertLine(o.Arg(), "never", 1)
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrAssertionFailed) {
+		if !errors.Is(err, sqlgen.ErrAssertionFailed) {
 			t.Fatalf("err = %v", err)
 		}
 	})
@@ -162,7 +162,7 @@ func TestForwardSequential(t *testing.T) {
 			p.FwdInsertLine(id, "never", 1)
 			return nil
 		})
-		var ae *runtime.ArgError
+		var ae *sqlgen.ArgError
 		if !errors.As(err, &ae) || !ae.LastInsertID || ae.Got != 0 || !ae.GotKnown {
 			t.Fatalf("err = %v", err)
 		}
@@ -184,10 +184,10 @@ func TestForwardSequential(t *testing.T) {
 		}
 		defer func() { _ = tx.Rollback() }()
 		p := q.WithTx(tx).Pipeline(ctx)
-		p.FwdInsertLine(runtime.Val(int64(77)), "kept", 1)
+		p.FwdInsertLine(sqlgen.Val(int64(77)), "kept", 1)
 		o := p.FwdOrderByCustomer("nobody")
 		p.FwdInsertLine(o.Arg(), "never", 1)
-		if err := p.Flush(); !errors.Is(err, runtime.ErrArgUnresolved) {
+		if err := p.Flush(); !errors.Is(err, sqlgen.ErrArgUnresolved) {
 			t.Fatalf("err = %v", err)
 		}
 		var n int
@@ -203,19 +203,19 @@ func TestForwardSequential(t *testing.T) {
 		before := count("fwd_lines")
 		err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 			o := p.FwdOrderByCustomer("alice")
-			var inner runtime.Arg[int64]
+			var inner sqlgen.Arg[int64]
 			p.If(o.Found(), func(t *Pipeline) {
 				inner = t.FwdInsertOrder("carol", 1).Arg()
 			})
 			p.FwdInsertLine(inner, "outside", 1)
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrInvalidArgument) || count("fwd_lines") != before {
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) || count("fwd_lines") != before {
 			t.Fatalf("outside the branch: %v", err)
 		}
 		err = q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 			o := p.FwdOrderByCustomer("alice")
-			var then runtime.Arg[int64]
+			var then sqlgen.Arg[int64]
 			p.If(o.Found(), func(t *Pipeline) {
 				then = t.FwdInsertOrder("carol", 1).Arg()
 			}).Else(func(e *Pipeline) {
@@ -223,19 +223,19 @@ func TestForwardSequential(t *testing.T) {
 			})
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrInvalidArgument) {
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Fatalf("sibling branch: %v", err)
 		}
 		p1 := q.Pipeline(ctx)
 		stale := p1.FwdInsertOrder("dave", 1).Arg()
 		p2 := q.Pipeline(ctx)
 		p2.FwdInsertLine(stale, "stale", 1)
-		if err := p2.Flush(); !errors.Is(err, runtime.ErrInvalidArgument) {
+		if err := p2.Flush(); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Fatalf("another pipeline: %v", err)
 		}
 		p3 := q.Pipeline(ctx)
 		_ = p3.GetUserByID(1).Arg()
-		if err := p3.Flush(); !errors.Is(err, runtime.ErrInvalidArgument) {
+		if err := p3.Flush(); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Fatalf("several columns: %v", err)
 		}
 		if count("fwd_lines") != before {

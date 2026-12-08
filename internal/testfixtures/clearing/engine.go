@@ -8,7 +8,7 @@ import (
 	"errors"
 	"iter"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 var (
@@ -114,7 +114,7 @@ type ClearingEngine struct {
 	q *Queries
 }
 
-func NewClearingEngine(db *sql.DB, opts ...runtime.CacheOption) *ClearingEngine {
+func NewClearingEngine(db *sql.DB, opts ...sqlgen.CacheOption) *ClearingEngine {
 	return &ClearingEngine{
 		q: New(db, opts...),
 	}
@@ -144,7 +144,7 @@ func (e *ClearingEngine) BatchSettleMargins(ctx context.Context, settlements []M
 		}
 		affected = n
 		return nil
-	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+	}, sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 	return affected, err
 }
 
@@ -192,7 +192,7 @@ func (e *ClearingEngine) ExecuteMatchAndClear(ctx context.Context, req MatchRequ
 	}
 
 	notionalCents := req.PriceCents * req.Quantity
-	var clearBranch, complianceBranch *runtime.IfChain[*Pipeline]
+	var clearBranch, complianceBranch *sqlgen.IfChain[*Pipeline]
 
 	err := e.q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 		// Acquire account reads in canonical (firm_id, account_id) order
@@ -287,7 +287,7 @@ func (e *ClearingEngine) ExecuteMatchAndClear(ctx context.Context, req MatchRequ
 		},
 		)
 		return nil
-	}, runtime.WithTxRetry(runtime.DefaultRetryPolicy()))
+	}, sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy()))
 	if err != nil {
 		return MatchOutcome{}, err
 	}

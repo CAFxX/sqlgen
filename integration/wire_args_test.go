@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
-	"github.com/CAFxX/sqlgen/runtime/wire"
+	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 // wireInsert runs one statement through the single-round-trip path of db (a pgxwire database).
@@ -29,7 +29,7 @@ func wireInsert(t *testing.T, db *sql.DB, q string, args ...any) error {
 	}
 	defer conn.Close()
 	var out error
-	ops := []rt.PipelineOp{{SQL: q, Args: args, Decorators: rt.OpDecorators{AssertRows: -1}}}
+	ops := []genrt.PipelineOp{{SQL: q, Args: args, Decorators: genrt.OpDecorators{AssertRows: -1}}}
 	if err := conn.Raw(func(dc any) error {
 		tp, ok := dc.(wire.TxPipeliner)
 		if !ok {

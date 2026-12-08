@@ -1,8 +1,8 @@
 package integration
 
-// What only a real engine can say about the handles of package runtime (runtime.Open: DB, Tx): the network
+// What only a real engine can say about the handles of package sqlgen (sqlgen.Open: DB, Tx): the network
 // round trips they cost over the wire drivers, and what the real drivers report when the answer to a COMMIT is
-// lost. Their behaviour otherwise is the generated API's, which the hermetic tests of runtime/rt compare with
+// lost. Their behaviour otherwise is the generated API's, which the hermetic tests of genrt compare with
 // theirs on mock lanes.
 
 import (
@@ -22,16 +22,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/mysqlwire"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // hFixture is a table of a test's own and the statement on it, registered as generated code registers it.
 type hFixture struct {
 	table string
-	add   *rt.QueryDescriptor
+	add   *genrt.QueryDescriptor
 }
 
 // hRows is the number of rows of the fixture: every case that writes has its own.
@@ -40,18 +40,18 @@ const hRows = 16
 func newHandleFixture(t *testing.T, e engine, db *sql.DB) hFixture {
 	t.Helper()
 	f := hFixture{table: makeTable(t, db, "sg_handle", "CREATE TABLE %s (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)")}
-	kind, ph := rt.EnginePostgres, "$1"
+	kind, ph := genrt.EnginePostgres, "$1"
 	switch e.family {
 	case famMySQL, famTiDB:
-		kind, ph = rt.EngineMySQL, "?"
+		kind, ph = genrt.EngineMySQL, "?"
 	case famMariaDB:
-		kind, ph = rt.EngineMariaDB, "?"
+		kind, ph = genrt.EngineMariaDB, "?"
 	case famCockroach:
-		kind = rt.EngineCockroachDB
+		kind = genrt.EngineCockroachDB
 	}
 	before := "UPDATE " + f.table + " SET n = n + 1 WHERE id = "
-	f.add = rt.RegisterDescriptor(kind, &rt.QueryDescriptor{
-		Name: "Add", StmtVerb: rt.VerbUpdate, StaticSQL: before + ph, Segments: []string{before, ""}, Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+	f.add = genrt.RegisterDescriptor(kind, &genrt.QueryDescriptor{
+		Name: "Add", StmtVerb: genrt.VerbUpdate, StaticSQL: before + ph, Segments: []string{before, ""}, Slots: []genrt.Slot{{Kind: genrt.SlotScalar}},
 	})
 	rows := make([]string, hRows)
 	for i := range rows {
@@ -62,11 +62,11 @@ func newHandleFixture(t *testing.T, e engine, db *sql.DB) hFixture {
 }
 
 // queue queues "add one to row id" on p.
-func (f hFixture) queue(p *runtime.Pipeline, id int) {
-	args := rt.AcquireArgsCap(1)
+func (f hFixture) queue(p *sqlgen.Pipeline, id int) {
+	args := genrt.AcquireArgsCap(1)
 	*args = append(*args, id)
-	rp := (*rt.Pipeline)(p)
-	rp.QueueExec(f.add.StmtID, f.add, rt.RenderInput{}, rt.MakeVariantKey(f.add.StmtID, 0, 0, 0), rp.Slot(f.add.StmtID), args, nil).AssertRows(1)
+	rp := (*genrt.Pipeline)(p)
+	rp.QueueExec(f.add.StmtID, f.add, genrt.RenderInput{}, genrt.MakeVariantKey(f.add.StmtID, 0, 0, 0), rp.Slot(f.add.StmtID), args, nil).AssertRows(1)
 }
 
 func (f hFixture) n(t *testing.T, db *sql.DB, id int) (n int64) {
@@ -80,15 +80,15 @@ func (f hFixture) n(t *testing.T, db *sql.DB, id int) (n int64) {
 // hUse is one way to write rows through a handle, attempt being called once per attempt.
 type hUse struct {
 	name string
-	run  func(ctx context.Context, d *runtime.DB, f hFixture, attempt func(), ids ...int) error
+	run  func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error
 	// pgTrips and myTrips are the network round trips it costs on pgxwire and on mysqlwire once warm, for
 	// two rows.
 	pgTrips, myTrips int64
 }
 
 var hUses = []hUse{
-	{name: "Pipeline", pgTrips: 1, myTrips: 1, run: func(ctx context.Context, d *runtime.DB, f hFixture, attempt func(), ids ...int) error {
-		return d.Pipeline(ctx, func(p *runtime.Pipeline) error {
+	{name: "Pipeline", pgTrips: 1, myTrips: 1, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+		return d.Pipeline(ctx, func(p *sqlgen.Pipeline) error {
 			attempt()
 			for _, id := range ids {
 				f.queue(p, id)
@@ -96,8 +96,8 @@ var hUses = []hUse{
 			return nil
 		})
 	}},
-	{name: "PipelineTx", pgTrips: 1, myTrips: 1, run: func(ctx context.Context, d *runtime.DB, f hFixture, attempt func(), ids ...int) error {
-		return d.PipelineTx(ctx, func(p *runtime.Pipeline) error {
+	{name: "PipelineTx", pgTrips: 1, myTrips: 1, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+		return d.PipelineTx(ctx, func(p *sqlgen.Pipeline) error {
 			attempt()
 			for _, id := range ids {
 				f.queue(p, id)
@@ -106,10 +106,10 @@ var hUses = []hUse{
 		}, scopeRetry)
 	}},
 	// BEGIN, the batch, COMMIT; mysqlwire runs a batch inside a transaction statement by statement
-	{name: "InTx", pgTrips: 3, myTrips: 4, run: func(ctx context.Context, d *runtime.DB, f hFixture, attempt func(), ids ...int) error {
-		return d.InTx(ctx, func(tx *runtime.Tx) error {
+	{name: "InTx", pgTrips: 3, myTrips: 4, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+		return d.InTx(ctx, func(tx *sqlgen.Tx) error {
 			attempt()
-			return tx.Run(ctx, func(p *runtime.Pipeline) {
+			return tx.Run(ctx, func(p *sqlgen.Pipeline) {
 				for _, id := range ids {
 					f.queue(p, id)
 				}
@@ -117,11 +117,11 @@ var hUses = []hUse{
 		}, scopeRetry)
 	}},
 	// the SAVEPOINT travels with the batch on pgxwire; the COMMIT covers its release
-	{name: "InTx nested", pgTrips: 3, myTrips: 5, run: func(ctx context.Context, d *runtime.DB, f hFixture, attempt func(), ids ...int) error {
-		return d.InTx(ctx, func(tx *runtime.Tx) error {
+	{name: "InTx nested", pgTrips: 3, myTrips: 5, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+		return d.InTx(ctx, func(tx *sqlgen.Tx) error {
 			attempt()
-			return tx.InTx(ctx, func(in *runtime.Tx) error {
-				return in.Run(ctx, func(p *runtime.Pipeline) {
+			return tx.InTx(ctx, func(in *sqlgen.Tx) error {
+				return in.Run(ctx, func(p *sqlgen.Pipeline) {
 					for _, id := range ids {
 						f.queue(p, id)
 					}
@@ -221,7 +221,7 @@ func TestRealEngineHandles(t *testing.T) {
 			t.Parallel()
 			ctx := handleContext(t)
 			db, turns := crossOpen(t, e, true)
-			d := runtime.Open(db)
+			d := sqlgen.Open(db)
 			t.Cleanup(func() { _ = d.Close() })
 			for _, u := range hUses {
 				var err error
@@ -252,13 +252,13 @@ func TestRealEngineHandles(t *testing.T) {
 				t.Parallel()
 				ctx := handleContext(t)
 				db, armed := openLossy(t, e, wire)
-				d := runtime.Open(db)
+				d := sqlgen.Open(db)
 				t.Cleanup(func() { _ = d.Close() })
 				for j, u := range hUses {
 					id := 3 + i*len(hUses) + j
 					attempts := 0
 					err := u.run(ctx, d, f, func() { attempts++; armed.Store(true) }, id)
-					if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) || attempts != 1 || armed.Load() {
+					if !errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) || attempts != 1 || armed.Load() {
 						t.Errorf("%s: err = %v (%T) after %d attempts, COMMIT seen: %v", u.name, err, errors.Unwrap(err), attempts, !armed.Load())
 					}
 					// the single-node engines had executed the COMMIT; a distributed one may have abandoned it

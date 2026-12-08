@@ -12,9 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 func backendPID(t *testing.T, db *sql.DB) int64 {
@@ -54,7 +54,7 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 					p.AddScoreOne(1, 999).AssertRows(1)
 					return nil
 				})
-			}, func(err error) bool { return errors.Is(err, runtime.ErrAssertionFailed) }},
+			}, func(err error) bool { return errors.Is(err, sqlgen.ErrAssertionFailed) }},
 			{"Abort in a taken branch", func() error {
 				return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
 					p.AddScoreOne(1, 1)
@@ -133,7 +133,7 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		// many failures in a row must not leak connections
 		for i := 0; i < 100; i++ {
 			err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { p.AddScoreOne(1, 999).AssertFound(); return nil })
-			if !errors.Is(err, runtime.ErrAssertionFailed) {
+			if !errors.Is(err, sqlgen.ErrAssertionFailed) {
 				t.Fatalf("iteration %d: %v", i, err)
 			}
 		}
@@ -177,7 +177,7 @@ func TestRealEngineWireRetriesAConflictDetectedMidBatch(t *testing.T) {
 				attempts.Add(1)
 				p.AddScoreOne(10, 1).AssertRows(1)
 				return nil
-			}, runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
+			}, sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
 		}()
 		// release the row lock, by committing, once the pipeline's UPDATE waits for it
 		waitBlocked(t, e, db, holder, "sg_items")
@@ -277,7 +277,7 @@ func TestRealEngineWireRetriesAnErrorRaisedAtCommit(t *testing.T) {
 		// without retries the caller sees the server's error, unwrapped
 		err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { p.InsertItem(100, 1, "x", 0, "x"); return nil })
 		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "40001" || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || !rt.IsRetryableTxError(err, false) {
+		if !errors.As(err, &pgErr) || pgErr.Code != "40001" || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) || !genrt.IsRetryableTxError(err, false) {
 			t.Fatalf("err = %v", err)
 		}
 		// with retries it takes one more failing attempt, then succeeds
@@ -287,7 +287,7 @@ func TestRealEngineWireRetriesAnErrorRaisedAtCommit(t *testing.T) {
 				attempts++
 				p.InsertItem(101, 1, "y", 0, "x").AssertRows(1)
 				return nil
-			}, runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond}))
+			}, sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond}))
 		})
 		if err != nil {
 			t.Fatalf("PipelineTx with retries: %v", err)
@@ -331,7 +331,7 @@ func TestRealEngineWireContendedTransfersConserveMoney(t *testing.T) {
 		if err := a.Insert(ctx, rows); err != nil {
 			t.Fatal(err)
 		}
-		pol := runtime.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Millisecond, MaxDelay: 20 * time.Millisecond}
+		pol := sqlgen.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Millisecond, MaxDelay: 20 * time.Millisecond}
 		workers, perWorker := 16, 40
 		if e.family == famCockroach {
 			workers, perWorker = 8, 12 // optimistic restarts under this much contention are slow; keep CI fast
@@ -407,7 +407,7 @@ func TestRealEngineCacheStatsReportTheExecutionPath(t *testing.T) {
 			}
 			bump()
 			// a failed flush still ran on its path; an empty or unbuildable one ran on none
-			if err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { p.AddScoreOne(1, 999).AssertFound(); return nil }); !errors.Is(err, runtime.ErrAssertionFailed) {
+			if err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { p.AddScoreOne(1, 999).AssertFound(); return nil }); !errors.Is(err, sqlgen.ErrAssertionFailed) {
 				t.Fatalf("err = %v", err)
 			}
 			bump()

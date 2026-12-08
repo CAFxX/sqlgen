@@ -21,10 +21,10 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/integration/myq"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
-	"github.com/CAFxX/sqlgen/runtime/wire"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 // myKill kills (the statement of, with query) a connection this test created; an id that is already gone
@@ -92,10 +92,10 @@ func myNoPrepared(t testing.TB, db *sql.DB, what string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	cache := rt.NewStmtCache()
+	cache := genrt.NewStmtCache()
 	defer cache.Close()
-	err := rt.RunPipelineTx(ctx, db, cache, nil, true, rt.EngineMySQL, nil, nil, func(p *rt.Pipeline) error {
-		p.QueueExec(myDeallocDesc.StmtID, myDeallocDesc, rt.RenderInput{}, rt.MakeVariantKey(myDeallocDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil)
+	err := genrt.RunPipelineTx(ctx, db, cache, nil, true, genrt.EngineMySQL, nil, nil, func(p *genrt.Pipeline) error {
+		p.QueueExec(myDeallocDesc.StmtID, myDeallocDesc, genrt.RenderInput{}, genrt.MakeVariantKey(myDeallocDesc.StmtID, 0, 0, 0), nil, myRawArgs(), nil)
 		return nil
 	})
 	if st := cache.Stats(); st.WirePipelines != 1 {
@@ -119,7 +119,7 @@ func myPreparedCount(t testing.TB, db *sql.DB) int64 {
 	return n
 }
 
-var myRetryPolicy = runtime.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Millisecond, MaxDelay: 20 * time.Millisecond}
+var myRetryPolicy = sqlgen.TxRetryPolicy{MaxRetries: 200, BaseDelay: time.Millisecond, MaxDelay: 20 * time.Millisecond}
 
 // Every way a single-round-trip transaction can fail must roll back and leave the very same connection
 // usable and clean.
@@ -224,7 +224,7 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 					return nil
 				})
 			}, func(err error) bool {
-				return err != nil && myErrNum(err) == 0 && !errors.Is(err, runtime.ErrAssertionFailed)
+				return err != nil && myErrNum(err) == 0 && !errors.Is(err, sqlgen.ErrAssertionFailed)
 			}},
 		}
 		for _, f := range failures {
@@ -268,7 +268,7 @@ func TestRealEngineMySQLWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 		open := wdb.Stats().OpenConnections
 		for i := 0; i < 100; i++ {
 			err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 999).AssertFound(); return nil })
-			if !errors.Is(err, runtime.ErrAssertionFailed) {
+			if !errors.Is(err, sqlgen.ErrAssertionFailed) {
 				t.Fatalf("iteration %d: %v", i, err)
 			}
 		}
@@ -354,7 +354,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		cancel()
 		select {
 		case err := <-done:
-			if !errors.Is(err, context.Canceled) || !errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) {
 				t.Fatalf("cancelled pipeline: err = %v", err)
 			}
 		case <-time.After(30 * time.Second):
@@ -377,7 +377,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		close(dctx.expired)
 		select {
 		case err := <-done:
-			if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+			if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) {
 				t.Fatalf("deadline: err = %v", err)
 			}
 		case <-time.After(20 * time.Second):
@@ -390,7 +390,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		dead, dcancel2 := context.WithCancel(ctx)
 		dcancel2()
 		err := q.PipelineTx(dead, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 1); return nil })
-		if !errors.Is(err, context.Canceled) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+		if !errors.Is(err, context.Canceled) || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) {
 			t.Fatalf("already-cancelled context: err = %v", err)
 		}
 		if got := myConnID(t, wdb); got != id {
@@ -441,7 +441,7 @@ func TestRealEngineMySQLWireKilledStatementLeavesTheConnectionClean(t *testing.T
 		if err == nil {
 			t.Fatal("expected an error")
 		}
-		if errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+		if errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) {
 			t.Fatalf("a killed statement is not a commit failure: %v", err)
 		}
 		if got := mySnap(t, db); got != myPristine {
@@ -459,7 +459,7 @@ func TestRealEngineMySQLWireKilledStatementLeavesTheConnectionClean(t *testing.T
 }
 
 // A connection that dies while the batch runs: the outcome of the transaction is unknown. The driver-level
-// error is a *rt.CommitError (the batch carried the COMMIT); the caller of PipelineTx sees the transport error
+// error is a *genrt.CommitError (the batch carried the COMMIT); the caller of PipelineTx sees the transport error
 // marked ErrCommitOutcomeUnknown, and WithTxRetry does not retry.
 func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 	t.Parallel()
@@ -497,7 +497,7 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 				p.AddScoreOne(1, 1).AssertRows(1)
 				myQueue(p, myParkDesc, lockName)
 				return nil
-			}, runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
+			}, sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
 		}()
 		kill(id)
 		var err error
@@ -507,7 +507,7 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 			t.Fatal("the pipeline on the killed connection did not return")
 		}
 		t.Logf("%s: KILL CONNECTION mid-batch -> %T %v", e.name, err, err)
-		if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+		if !errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) {
 			t.Fatalf("PipelineTx on a killed connection: err = %v (want ErrCommitOutcomeUnknown)", err)
 		}
 		if attempts.Load() != 1 {
@@ -536,7 +536,7 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		}
 		var cid int64
 		if err := onWire(func(wtp wire.TxPipeliner) error {
-			return wtp.ExecTxPipeline(ctx, nil, []rt.PipelineOp{myConnIDOp(&cid)})
+			return wtp.ExecTxPipeline(ctx, nil, []genrt.PipelineOp{myConnIDOp(&cid)})
 		}); err != nil || cid == 0 {
 			t.Fatalf("reading the companion's CONNECTION_ID(): %d, %v", cid, err)
 		}
@@ -545,9 +545,9 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		ran := make(chan error, 1)
 		go func() {
 			ran <- onWire(func(wtp wire.TxPipeliner) error {
-				rawErr = wtp.ExecTxPipeline(ctx, nil, []rt.PipelineOp{
-					{Desc: myTouchStructArg, Args: []any{int64(1), int64(1)}, Decorators: rt.OpDecorators{AssertRows: -1}},
-					{Desc: myParkDesc, Args: []any{lockName}, Decorators: rt.OpDecorators{AssertRows: -1}},
+				rawErr = wtp.ExecTxPipeline(ctx, nil, []genrt.PipelineOp{
+					{Desc: myTouchStructArg, Args: []any{int64(1), int64(1)}, Decorators: genrt.OpDecorators{AssertRows: -1}},
+					{Desc: myParkDesc, Args: []any{lockName}, Decorators: genrt.OpDecorators{AssertRows: -1}},
 				})
 				return nil
 			})
@@ -563,9 +563,9 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		}
 		_ = conn.Close()
 		t.Logf("%s: driver-level error after KILL CONNECTION: %T %v", e.name, rawErr, rawErr)
-		var ce *rt.CommitError
+		var ce *genrt.CommitError
 		if !errors.As(rawErr, &ce) {
-			t.Fatalf("driver-level error %T %v is not a *rt.CommitError", rawErr, rawErr)
+			t.Fatalf("driver-level error %T %v is not a *genrt.CommitError", rawErr, rawErr)
 		}
 		if got := mySnap(t, db); got != "1/1/n1/11/new;2/1/n2/20/new;3/1/n3/30/new;4/1/n4/40/new;" {
 			t.Fatalf("state = %s (only the successful pipeline afterwards may have committed)", got)
@@ -602,7 +602,7 @@ func TestRealEngineMySQLWireDeadlockIsRetried(t *testing.T) {
 		_ = c2.Close()
 
 		var attempts atomic.Int64
-		pair := func(opts ...runtime.TxOption) (errs [2]error) {
+		pair := func(opts ...sqlgen.TxOption) (errs [2]error) {
 			var wg sync.WaitGroup
 			start := make(chan struct{})
 			for i, rows := range [2][2]int64{{1, 2}, {2, 1}} {
@@ -638,8 +638,8 @@ func TestRealEngineMySQLWireDeadlockIsRetried(t *testing.T) {
 			t.Fatalf("expected exactly one deadlock victim, got errors %v", errs)
 		}
 		t.Logf("%s: deadlock victim error: %T %v", e.name, victim, victim)
-		if myErrNum(victim) != 1213 || errors.Is(victim, runtime.ErrCommitOutcomeUnknown) || !rt.IsRetryableTxError(victim, false) {
-			t.Fatalf("victim error %v: number %d, retryable=%v", victim, myErrNum(victim), rt.IsRetryableTxError(victim, false))
+		if myErrNum(victim) != 1213 || errors.Is(victim, sqlgen.ErrCommitOutcomeUnknown) || !genrt.IsRetryableTxError(victim, false) {
+			t.Fatalf("victim error %v: number %d, retryable=%v", victim, myErrNum(victim), genrt.IsRetryableTxError(victim, false))
 		}
 		if got := mySnap(t, db); got != "1/1/n1/11/new;2/1/n2/21/new;3/1/n3/30/new;4/1/n4/40/new;" {
 			t.Fatalf("state after the deadlock = %s (only the survivor may have committed)", got)
@@ -648,7 +648,7 @@ func TestRealEngineMySQLWireDeadlockIsRetried(t *testing.T) {
 		// with retries both succeed
 		myReseed(t, db)
 		attempts.Store(0)
-		errs = pair(runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 10, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
+		errs = pair(sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 10, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
 		if errs[0] != nil || errs[1] != nil {
 			t.Fatalf("with WithTxRetry: %v", errs)
 		}
@@ -706,7 +706,7 @@ func TestRealEngineMySQLWireLockWaitTimeoutIsRetried(t *testing.T) {
 			return nil
 		})
 		t.Logf("%s: lock wait timeout error: %T %v", e.name, err, err)
-		if myErrNum(err) != 1205 || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || !rt.IsRetryableTxError(err, false) {
+		if myErrNum(err) != 1205 || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) || !genrt.IsRetryableTxError(err, false) {
 			t.Fatalf("err = %v (number %d)", err, myErrNum(err))
 		}
 		if got := myConnID(t, wdb); got != id {
@@ -728,7 +728,7 @@ func TestRealEngineMySQLWireLockWaitTimeoutIsRetried(t *testing.T) {
 			p.AddScoreOne(1, 2).AssertRows(1)
 			p.AddScoreOne(1, 1).AssertRows(1)
 			return nil
-		}, runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
+		}, sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
 		if err != nil || attempts.Load() != 2 {
 			t.Fatalf("err = %v after %d attempts, want success on the 2nd", err, attempts.Load())
 		}
@@ -983,7 +983,7 @@ func TestRealEngineMySQLWireRandomShapesMatchSequential(t *testing.T) {
 		owned := uint64(iterations - userTx)
 		if e.family == famTiDB {
 			// scenarios with a backslash in a string argument run sequentially on TiDB
-			// (rt.MySQLFlavor.HexLiteralIsNumber); every other one still takes the wire path
+			// (genrt.MySQLFlavor.HexLiteralIsNumber); every other one still takes the wire path
 			if st.SequentialPipelines+st.WirePipelines != uint64(iterations) || st.WirePipelines < owned/2 {
 				t.Fatalf("wire stats = %+v (%d in a transaction of the caller)", st, userTx)
 			}
@@ -1105,7 +1105,7 @@ func TestRealEngineMySQLWireConcurrentPipelinesMatchTheModel(t *testing.T) {
 								func(p *myq.Pipeline) { p.AddScoreOne(1, xid(g, i-1)).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(1000, 1) })
 						}
 						return nil
-					}, runtime.WithTxRetry(myRetryPolicy))
+					}, sqlgen.WithTxRetry(myRetryPolicy))
 					if err != nil {
 						t.Errorf("goroutine %d pipeline %d: %v", g, i, err)
 						return

@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // ---- the tests ----
@@ -60,8 +60,8 @@ func TestFuzzConditionalFlags(t *testing.T) {
 		f.reset(rows)
 		apis := []fzAPI{}
 		// Third pass: a tiny cache, so statements are constantly evicted, demoted and re-prepared.
-		for _, opts := range [][]runtime.CacheOption{nil,
-			{runtime.WithMaxSQLVariants(3), runtime.WithMaxPreparedStmts(2)}} {
+		for _, opts := range [][]sqlgen.CacheOption{nil,
+			{sqlgen.WithMaxSQLVariants(3), sqlgen.WithMaxPreparedStmts(2)}} {
 			a, _ := newFzAPI(e, db, opts...)
 			defer a.Close()
 			apis = append(apis, a)
@@ -73,7 +73,7 @@ func TestFuzzConditionalFlags(t *testing.T) {
 				args := f.searchArgs(rows, flags)
 				got, err := a.Search(f.ctx, args)
 				if args.emptySlice() {
-					if !errors.Is(err, runtime.ErrEmptySliceParam) {
+					if !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 						f.failf("pass %d flags %08b %+v: err = %v, want ErrEmptySliceParam", pass, flags, args, err)
 					}
 					continue
@@ -159,7 +159,7 @@ func TestFuzzBatchChunking(t *testing.T) {
 		cases := 0
 		for i := 0; i < 120*f.scale(); i++ {
 			budget := f.pick(1, 5, 13, 14, 26, 27, 39, 40, 65, 100, 13*7, 200)
-			a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(budget))
+			a, _ := newFzAPI(e, db, sqlgen.WithMaxBatchParams(budget))
 			rowsPerChunk := max(1, budget/fzNumCols)
 			n := f.pick(1, rowsPerChunk-1, rowsPerChunk, rowsPerChunk+1, 2*rowsPerChunk, 2*rowsPerChunk+1,
 				3*rowsPerChunk-1, f.rangeI(1, 40))
@@ -267,7 +267,7 @@ func TestFuzzBatchChunking(t *testing.T) {
 			a.Close()
 		}
 		// An error yielded by the source ends the stream and comes back as it is.
-		a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(40))
+		a, _ := newFzAPI(e, db, sqlgen.WithMaxBatchParams(40))
 		for _, n := range []int{0, 1, 3, 4, 9} {
 			f.reset(nil)
 			if err := a.InsertStreamErr(f.ctx, f.genRows(10), n, errFzStop); !errors.Is(err, errFzStop) {
@@ -359,11 +359,11 @@ func TestFuzzKeysetPagination(t *testing.T) {
 				bad := f.pageTermsRand()
 				if len(bad) > 0 {
 					bad = append(bad, bad[f.intn(len(bad))])
-					if _, err := a.Page(f.ctx, fzPageArgs{Terms: bad, Limit: 5}); !errors.Is(err, runtime.ErrInvalidArgument) {
+					if _, err := a.Page(f.ctx, fzPageArgs{Terms: bad, Limit: 5}); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 						f.failf("ds %d: repeated term in %s: err = %v, want ErrInvalidArgument", ds, fmtTerms(bad), err)
 					}
 				}
-				if _, err := a.Page(f.ctx, fzPageArgs{Terms: []fzTerm{{Col: len(fzOrderCols) + f.intn(10)}}, Limit: 5}); !errors.Is(err, runtime.ErrInvalidArgument) {
+				if _, err := a.Page(f.ctx, fzPageArgs{Terms: []fzTerm{{Col: len(fzOrderCols) + f.intn(10)}}, Limit: 5}); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 					f.failf("ds %d: out-of-range term: err = %v, want ErrInvalidArgument", ds, err)
 				}
 				for i := 0; i < 12; i++ {
@@ -405,7 +405,7 @@ func TestFuzzComposedQueries(t *testing.T) {
 				label := fmt.Sprintf("ds %d order %s limit %d %+v", ds, fmtTerms(args.Terms), args.Limit, args)
 				if (args.ByGrps && len(args.Grps) == 0) || (args.InSub && subEmpty(args.Sub)) {
 					_, err := a.Page(f.ctx, args)
-					if !errors.Is(err, runtime.ErrEmptySliceParam) {
+					if !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 						f.failf("%s: err = %v, want ErrEmptySliceParam", label, err)
 					}
 					continue
@@ -466,7 +466,7 @@ func TestFuzzWritesAndReturning(t *testing.T) {
 			cases := 0
 			for i := shard; i < 240*f.scale(); i += testLanes {
 				budget := f.pick(1, 3, 4, 7, 16, 100000)
-				a, ret := newFzAPI(f.e, f.db, runtime.WithMaxBatchParams(budget))
+				a, ret := newFzAPI(f.e, f.db, sqlgen.WithMaxBatchParams(budget))
 				rows := f.genRows(f.rangeI(10, 60))
 				f.reset(rows)
 				// ids: existing and unknown ones. The base methods chunk (the planner may split even a short list), so
@@ -735,7 +735,7 @@ func TestFuzzConcurrentReaders(t *testing.T) {
 		f := newFz(t, e, db, seed)
 		rows := f.genRows(120)
 		f.reset(rows)
-		a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(40))
+		a, _ := newFzAPI(e, db, sqlgen.WithMaxBatchParams(40))
 		defer a.Close()
 		db.SetMaxOpenConns(8)
 		done := make(chan struct{})
@@ -750,7 +750,7 @@ func TestFuzzConcurrentReaders(t *testing.T) {
 						args := g.searchArgs(rows, g.intn(256))
 						got, err := a.Search(g.ctx, args)
 						if args.emptySlice() {
-							if !errors.Is(err, runtime.ErrEmptySliceParam) {
+							if !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 								g.failf("search %+v: err = %v, want ErrEmptySliceParam", args, err)
 							}
 							continue
@@ -820,7 +820,7 @@ func TestFuzzStringRoundTrip(t *testing.T) {
 			if v.Order == 3 {
 				rows = litRows(rows)
 			}
-			a, _ := newFzAPI(e, db, runtime.WithMaxBatchParams(f.pick(13, 40, 200, 16384)))
+			a, _ := newFzAPI(e, db, sqlgen.WithMaxBatchParams(f.pick(13, 40, 200, 16384)))
 			cases++
 			if _, err := a.Insert(f.ctx, v, rows); err != nil {
 				f.failf("insert %+v: %v", v, err)

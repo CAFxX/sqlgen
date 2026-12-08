@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestRealEngineMySQLCondManyRows(t *testing.T) {
@@ -43,7 +43,7 @@ func TestRealEngineMySQLCondManyRows(t *testing.T) {
 			}
 			mustExec(t, db, sb.String())
 		}
-		page := func(p *myq.Pipeline, org, limit int64, desc bool) *runtime.SliceFuture[myq.PagedItem] {
+		page := func(p *myq.Pipeline, org, limit int64, desc bool) *sqlgen.SliceFuture[myq.PagedItem] {
 			term := myq.PageItemsOrderByScore.Asc()
 			if desc {
 				term = myq.PageItemsOrderByScore.Desc()
@@ -57,7 +57,7 @@ func TestRealEngineMySQLCondManyRows(t *testing.T) {
 			all = append(all, i)
 		}
 		// the branch taken, then the else: a marker row's score tells which ran
-		branch := func(p *myq.Pipeline, c runtime.PipelineCond) ifRes {
+		branch := func(p *myq.Pipeline, c sqlgen.PipelineCond) ifRes {
 			return p.If(c, func(p *myq.Pipeline) { p.AddScoreOne(1000, 1).AssertRows(1) }).Else(func(p *myq.Pipeline) { p.AddScoreOne(2000, 1).AssertRows(1) })
 		}
 		for _, sc := range []struct {

@@ -45,7 +45,7 @@ func TestForwardGenerateErrors(t *testing.T) {
 	}
 }
 
-// NULL is written only where a parameter is nullable: runtime.Null is an Arg of a pointer, and a positional
+// NULL is written only where a parameter is nullable: sqlgen.Null is an Arg of a pointer, and a positional
 // value of a non-nullable type has no nil.
 func TestNullDoesNotCompileWhereNotNullable(t *testing.T) {
 	t.Parallel()
@@ -54,10 +54,10 @@ func TestNullDoesNotCompileWhereNotNullable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct{ name, call, want string }{
-		{"values and NULL", "p.S(runtime.Val[int64](0), runtime.Null[int64](), 0)", ""},
-		{"NULL for an Arg[int64]", "p.S(runtime.Null[int64](), runtime.Null[int64](), 0)", "runtime.Null[int64]()"},
-		{"nil for an Arg[int64]", "p.S(nil, runtime.Null[int64](), 0)", "nil"},
-		{"nil for a positional int64", "p.S(runtime.Val[int64](0), runtime.Null[int64](), nil)", "nil"},
+		{"values and NULL", "p.S(sqlgen.Val[int64](0), sqlgen.Null[int64](), 0)", ""},
+		{"NULL for an Arg[int64]", "p.S(sqlgen.Null[int64](), sqlgen.Null[int64](), 0)", "sqlgen.Null[int64]()"},
+		{"nil for an Arg[int64]", "p.S(nil, sqlgen.Null[int64](), 0)", "nil"},
+		{"nil for a positional int64", "p.S(sqlgen.Val[int64](0), sqlgen.Null[int64](), nil)", "nil"},
 	}
 	// One type check of all the calls, one per line; errors are told apart by their line.
 	use := slices.Clone(src)
@@ -101,13 +101,13 @@ func TestForwardGenerateAccepts(t *testing.T) {
 		// On $N the runtime casts a forwarded value to the type the server gives its parameter: no cast is
 		// written in the SQL, and none is derived from the Go type.
 		{"no cast on $N", "postgres", "exec", "UPDATE t SET v = :x:Arg[int64], u = :u:Arg[string], n = :n:Arg[sql.NullInt64] WHERE ts < :ts:Arg[time.Time] AND w = :u",
-			[]string{"func (pl *Pipeline) S(x runtime.Arg[int64], u runtime.Arg[string], n runtime.Arg[sql.NullInt64], ts runtime.Arg[time.Time]) *runtime.ExecFuture", "func (q *Queries) S(ctx context.Context, x int64, u string, n sql.NullInt64, ts time.Time)"}},
+			[]string{"func (pl *Pipeline) S(x sqlgen.Arg[int64], u sqlgen.Arg[string], n sqlgen.Arg[sql.NullInt64], ts sqlgen.Arg[time.Time]) *sqlgen.ExecFuture", "func (q *Queries) S(ctx context.Context, x int64, u string, n sql.NullInt64, ts time.Time)"}},
 		{"explicit casts are kept", "cockroachdb", "exec", "UPDATE t SET u = :u:Arg[string]::uuid, w = :u::uuid",
 			[]string{`"UPDATE t SET u = ", "::uuid, w = ", "::uuid"`}},
 		{"question dialect needs no cast", "mysql", "one", "SELECT COUNT(*) AS n:int64 FROM t WHERE s = :s:Arg[string]",
-			[]string{"func (pl *Pipeline) S(s runtime.Arg[string]) *runtime.RowFuture[int64]", `ResultCols: []string{"n"}`, `ResultExpr: "COUNT(*)"`}},
+			[]string{"func (pl *Pipeline) S(s sqlgen.Arg[string]) *sqlgen.RowFuture[int64]", `ResultCols: []string{"n"}`, `ResultExpr: "COUNT(*)"`}},
 		{"struct style", "mariadb", "one", "INSERT INTO t (a, b) VALUES (:a:Arg[int64], :b:string) RETURNING id AS order_id:int64",
-			[]string{"type SPipelineParams struct", "A runtime.Arg[int64]", `ResultExpr: "id"`, "func (pl *Pipeline) S(pa SPipelineParams)"}},
+			[]string{"type SPipelineParams struct", "A sqlgen.Arg[int64]", `ResultExpr: "id"`, "func (pl *Pipeline) S(pa SPipelineParams)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

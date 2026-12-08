@@ -16,10 +16,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/xpkg/xcatmy"
 	"github.com/CAFxX/sqlgen/integration/xpkg/xledmy"
 	"github.com/CAFxX/sqlgen/integration/xpkg/xordmy"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestCrossPackagePipelineMy(t *testing.T) {
@@ -77,7 +77,7 @@ func crossInTxMy(t *testing.T, pool, observer *sql.DB, force func(context.Contex
 	}
 	scope := func(failOuter, failInner bool, ledgerRows int64) (res outcome) {
 		crossReset(t, observer)
-		retry := runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 2})
+		retry := sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 2})
 		res.err = qo.InTx(ctx, nil, func(o *xordmy.Queries) error {
 			res.attempts++
 			res.atStart = append(res.atStart, crossSnapshot(t, observer))
@@ -142,7 +142,7 @@ func crossInTxMy(t *testing.T, pool, observer *sql.DB, force func(context.Contex
 	check("clean", res, false, 1, 1, done)
 	check("the scope fails after the work", scope(true, false, 1), false, 2, 2, done)
 	check("a nested InTx fails", scope(false, true, 1), false, 2, 2, done)
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	res = scope(false, false, 2) // the flush inside the scope asserts too much: not retryable, nothing committed
 	if !errors.As(res.err, &ae) {
 		t.Errorf("a failed assertion in the scope: err = %v", res.err)
@@ -156,8 +156,8 @@ func crossInTxMy(t *testing.T, pool, observer *sql.DB, force func(context.Contex
 // xcat's read in the same round trip; otherwise an Abort. listed composes xcat's InStock into xord's
 // Products.
 func crossCheckoutMy(ctx context.Context, q *xordmy.Queries, id int64, sku string, qty, postRows int64) (err error, listed []xordmy.Product, taken string) {
-	var chain *runtime.IfChain[*xordmy.Pipeline]
-	var list *runtime.SliceFuture[xordmy.Product]
+	var chain *sqlgen.IfChain[*xordmy.Pipeline]
+	var list *sqlgen.SliceFuture[xordmy.Product]
 	err = q.PipelineTx(ctx, nil, func(p *xordmy.Pipeline) error {
 		cat := xcatmy.WrapPipeline(p.Runtime())
 		list = p.Products(xcatmy.InStockQuery())
@@ -223,16 +223,16 @@ func crossRunMy(t *testing.T, db, qdb *sql.DB, turns func(func()) int64) string 
 	// on warm caches, each must select its own rows.
 	picks := []struct {
 		name string
-		q    func() runtime.Query
+		q    func() sqlgen.Query
 		sql  string
 	}{
-		{"xcat.Pick", func() runtime.Query { return xcatmy.PickQuery(3) }, "stock >= 3"},
-		{"xord.Pick", func() runtime.Query { return xordmy.PickQuery(3) }, "stock < 3"},
-		{"xled.Pick", func() runtime.Query { return xledmy.PickQuery(3) }, "stock = 3"},
+		{"xcat.Pick", func() sqlgen.Query { return xcatmy.PickQuery(3) }, "stock >= 3"},
+		{"xord.Pick", func() sqlgen.Query { return xordmy.PickQuery(3) }, "stock < 3"},
+		{"xled.Pick", func() sqlgen.Query { return xledmy.PickQuery(3) }, "stock = 3"},
 	}
 	for r := range 2 {
 		step(fmt.Sprint("collisions, round ", r), 1, func() string {
-			var futs []*runtime.SliceFuture[xordmy.Product]
+			var futs []*sqlgen.SliceFuture[xordmy.Product]
 			err := q.PipelineTx(ctx, nil, func(p *xordmy.Pipeline) error {
 				for i := range picks {
 					futs = append(futs, p.Products(picks[(i+r)%len(picks)].q()))

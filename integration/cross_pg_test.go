@@ -16,10 +16,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/xpkg/xcatpg"
 	"github.com/CAFxX/sqlgen/integration/xpkg/xledpg"
 	"github.com/CAFxX/sqlgen/integration/xpkg/xordpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestCrossPackagePipelinePg(t *testing.T) {
@@ -77,7 +77,7 @@ func crossInTxPg(t *testing.T, pool, observer *sql.DB, force func(context.Contex
 	}
 	scope := func(failOuter, failInner bool, ledgerRows int64) (res outcome) {
 		crossReset(t, observer)
-		retry := runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 2})
+		retry := sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: 2})
 		res.err = qo.InTx(ctx, nil, func(o *xordpg.Queries) error {
 			res.attempts++
 			res.atStart = append(res.atStart, crossSnapshot(t, observer))
@@ -142,7 +142,7 @@ func crossInTxPg(t *testing.T, pool, observer *sql.DB, force func(context.Contex
 	check("clean", res, false, 1, 1, done)
 	check("the scope fails after the work", scope(true, false, 1), false, 2, 2, done)
 	check("a nested InTx fails", scope(false, true, 1), false, 2, 2, done)
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	res = scope(false, false, 2) // the flush inside the scope asserts too much: not retryable, nothing committed
 	if !errors.As(res.err, &ae) {
 		t.Errorf("a failed assertion in the scope: err = %v", res.err)
@@ -156,8 +156,8 @@ func crossInTxPg(t *testing.T, pool, observer *sql.DB, force func(context.Contex
 // xcat's read in the same round trip; otherwise an Abort. listed composes xcat's InStock into xord's
 // Products.
 func crossCheckoutPg(ctx context.Context, q *xordpg.Queries, id int64, sku string, qty, postRows int64) (err error, listed []xordpg.Product, taken string) {
-	var chain *runtime.IfChain[*xordpg.Pipeline]
-	var list *runtime.SliceFuture[xordpg.Product]
+	var chain *sqlgen.IfChain[*xordpg.Pipeline]
+	var list *sqlgen.SliceFuture[xordpg.Product]
 	err = q.PipelineTx(ctx, nil, func(p *xordpg.Pipeline) error {
 		cat := xcatpg.WrapPipeline(p.Runtime())
 		list = p.Products(xcatpg.InStockQuery())
@@ -223,16 +223,16 @@ func crossRunPg(t *testing.T, db, qdb *sql.DB, turns func(func()) int64) string 
 	// on warm caches, each must select its own rows.
 	picks := []struct {
 		name string
-		q    func() runtime.Query
+		q    func() sqlgen.Query
 		sql  string
 	}{
-		{"xcat.Pick", func() runtime.Query { return xcatpg.PickQuery(3) }, "stock >= 3"},
-		{"xord.Pick", func() runtime.Query { return xordpg.PickQuery(3) }, "stock < 3"},
-		{"xled.Pick", func() runtime.Query { return xledpg.PickQuery(3) }, "stock = 3"},
+		{"xcat.Pick", func() sqlgen.Query { return xcatpg.PickQuery(3) }, "stock >= 3"},
+		{"xord.Pick", func() sqlgen.Query { return xordpg.PickQuery(3) }, "stock < 3"},
+		{"xled.Pick", func() sqlgen.Query { return xledpg.PickQuery(3) }, "stock = 3"},
 	}
 	for r := range 2 {
 		step(fmt.Sprint("collisions, round ", r), 1, func() string {
-			var futs []*runtime.SliceFuture[xordpg.Product]
+			var futs []*sqlgen.SliceFuture[xordpg.Product]
 			err := q.PipelineTx(ctx, nil, func(p *xordpg.Pipeline) error {
 				for i := range picks {
 					futs = append(futs, p.Products(picks[(i+r)%len(picks)].q()))

@@ -12,34 +12,34 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
-// tryBatch is a batch with one block, x, lowered as the runtime lowers one (rt.WireTry): its body is body,
+// tryBatch is a batch with one block, x, lowered as the runtime lowers one (genrt.WireTry): its body is body,
 // running bodySQL, whose verdict step runs verdict, and the operation after it reads nothing back. The body
 // records 'body' in sqlgen_test.v, which undoing the block takes away again.
-func tryBatch(bodySQL, verdict string) (body, after *rt.PipelineOp, ops []rt.PipelineOp) {
-	plain := func(sql string) rt.TryStep { return rt.TryStep{SQL: sql} }
-	ops = []rt.PipelineOp{
-		{SQL: bodySQL, Decorators: rt.OpDecorators{AssertRows: 4}},
-		{SQL: "SELECT 1", Decorators: rt.OpDecorators{AssertRows: -1}},
+func tryBatch(bodySQL, verdict string) (body, after *genrt.PipelineOp, ops []genrt.PipelineOp) {
+	plain := func(sql string) genrt.TryStep { return genrt.TryStep{SQL: sql} }
+	ops = []genrt.PipelineOp{
+		{SQL: bodySQL, Decorators: genrt.OpDecorators{AssertRows: 4}},
+		{SQL: "SELECT 1", Decorators: genrt.OpDecorators{AssertRows: -1}},
 	}
 	body, after = &ops[0], &ops[1]
-	body.Try = &rt.WireTry{Caught: true, Undo: "x_o", Before: []rt.TryStep{
-		{SQL: "SAVEPOINT x_o", Kind: rt.TryStepOpen, Savepoint: "x_o"},
+	body.Try = &genrt.WireTry{Caught: true, Undo: "x_o", Before: []genrt.TryStep{
+		{SQL: "SAVEPOINT x_o", Kind: genrt.TryStepOpen, Savepoint: "x_o"},
 		plain("SAVEPOINT x_b"),
 	}}
-	after.Try = &rt.WireTry{Before: []rt.TryStep{
+	after.Try = &genrt.WireTry{Before: []genrt.TryStep{
 		plain("SAVEPOINT x_m"),
-		{SQL: verdict, Kind: rt.TryStepVerdict, Op: body},
+		{SQL: verdict, Kind: genrt.TryStepVerdict, Op: body},
 		plain("RELEASE SAVEPOINT x_m"),
 		plain("SAVEPOINT x_b"),
 		plain("SAVEPOINT x_m"),
-		{Kind: rt.TryStepSync},
+		{Kind: genrt.TryStepSync},
 		plain("ROLLBACK TO SAVEPOINT x_m"),
 		plain("ROLLBACK TO SAVEPOINT x_b"),
-		{SQL: "RELEASE SAVEPOINT x_o", Kind: rt.TryStepClose, Savepoint: "x_o"},
+		{SQL: "RELEASE SAVEPOINT x_o", Kind: genrt.TryStepClose, Savepoint: "x_o"},
 	}}
 	return body, after, ops
 }
@@ -125,7 +125,7 @@ func TestTryBatchInOwnTransaction(t *testing.T) {
 			if err != nil || after.RowCount != 1 {
 				t.Errorf("a caught verdict: %v, %d", err, after.RowCount)
 			}
-		case !errors.As(err, &pgErr) || pgErr.Code != "22012" || errors.Is(err, runtime.ErrCommittedResultUnreadable) != (tc.verdict == tryRefuse):
+		case !errors.As(err, &pgErr) || pgErr.Code != "22012" || errors.Is(err, sqlgen.ErrCommittedResultUnreadable) != (tc.verdict == tryRefuse):
 			t.Errorf("%s, %s: %v", tc.body, tc.verdict, err)
 		}
 		if pg.TxStatus() != 'I' {
@@ -164,10 +164,11 @@ func TestTryBatchGuardInAnElse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _, _ = pg.Exec(ctx, "ROLLBACK").ReadAll() }()
-	ops := []rt.PipelineOp{{SQL: "SELECT ('sqlgen:assert:' || 0)::int", Decorators: rt.OpDecorators{AssertRows: 1},
-		Try: &rt.WireTry{Before: []rt.TryStep{{SQL: "SAVEPOINT x_o", Kind: rt.TryStepOpen, Savepoint: "x_o"}},
-			After: []rt.TryStep{{SQL: "RELEASE SAVEPOINT x_o", Kind: rt.TryStepClose, Savepoint: "x_o"}}}}}
-	if err := c.ExecPipeline(ctx, ops); !errors.Is(err, runtime.ErrAssertionFailed) {
+	ops := []genrt.PipelineOp{{SQL: "SELECT ('sqlgen:assert:' || 0)::int",
+		Decorators: genrt.OpDecorators{AssertRows: 1},
+		Try: &genrt.WireTry{Before: []genrt.TryStep{{SQL: "SAVEPOINT x_o", Kind: genrt.TryStepOpen, Savepoint: "x_o"}},
+			After: []genrt.TryStep{{SQL: "RELEASE SAVEPOINT x_o", Kind: genrt.TryStepClose, Savepoint: "x_o"}}}}}
+	if err := c.ExecPipeline(ctx, ops); !errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("err = %v", err)
 	}
 	if pg.TxStatus() != 'T' {
@@ -191,9 +192,9 @@ func TestTryBatchSettingsCheckInABlock(t *testing.T) {
 	}
 	defer func() { _, _ = pg.Exec(ctx, "ROLLBACK").ReadAll() }()
 	var got []string
-	ops := []rt.PipelineOp{
-		{SQL: "SET LOCAL statement_timeout = '60s'", Decorators: rt.OpDecorators{AssertRows: -1}},
-		{SQL: "SELECT 7", HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: func(rows *sql.Rows) (n int64, err error) {
+	ops := []genrt.PipelineOp{
+		{SQL: "SET LOCAL statement_timeout = '60s'", Decorators: genrt.OpDecorators{AssertRows: -1}},
+		{SQL: "SELECT 7", HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1}, ScanWireRows: func(rows *sql.Rows) (n int64, err error) {
 			for ; rows.Next(); n++ {
 				var v string
 				err = cmp.Or(err, rows.Scan(&v))
@@ -201,15 +202,15 @@ func TestTryBatchSettingsCheckInABlock(t *testing.T) {
 			}
 			return n, cmp.Or(err, rows.Err())
 		},
-			Try: &rt.WireTry{Caught: true, Undo: "x_o", Before: []rt.TryStep{
-				{SQL: "SAVEPOINT x_o", Kind: rt.TryStepOpen, Savepoint: "x_o"},
+			Try: &genrt.WireTry{Caught: true, Undo: "x_o", Before: []genrt.TryStep{
+				{SQL: "SAVEPOINT x_o", Kind: genrt.TryStepOpen, Savepoint: "x_o"},
 				{SQL: "SAVEPOINT x_b"},
-			}, After: []rt.TryStep{
+			}, After: []genrt.TryStep{
 				{SQL: "SAVEPOINT x_m"},
-				{Kind: rt.TryStepSync},
+				{Kind: genrt.TryStepSync},
 				{SQL: "ROLLBACK TO SAVEPOINT x_m"},
 				{SQL: "ROLLBACK TO SAVEPOINT x_b"},
-				{SQL: "RELEASE SAVEPOINT x_o", Kind: rt.TryStepClose, Savepoint: "x_o"},
+				{SQL: "RELEASE SAVEPOINT x_o", Kind: genrt.TryStepClose, Savepoint: "x_o"},
 			}}},
 	}
 	if err := c.ExecPipeline(ctx, ops); err != nil || len(got) != 1 || got[0] != "7" {
@@ -246,15 +247,15 @@ func TestTryBatchKeepsItsValues(t *testing.T) {
 			t.Fatal(err)
 		}
 		v := &reuseValuer{}
-		record := func(name string) rt.PipelineOp {
-			return rt.PipelineOp{SQL: "SELECT length(set_config('sqlgen_test." + name + "', encode($1::bytea, 'escape') || '|' || ($2::bytea IS NULL)::text || '|' || length($3::bytea), true))",
-				Args: []any{v, []byte(nil), []byte{}}, Decorators: rt.OpDecorators{AssertRows: -1}}
+		record := func(name string) genrt.PipelineOp {
+			return genrt.PipelineOp{SQL: "SELECT length(set_config('sqlgen_test." + name + "', encode($1::bytea, 'escape') || '|' || ($2::bytea IS NULL)::text || '|' || length($3::bytea), true))",
+				Args: []any{v, []byte(nil), []byte{}}, Decorators: genrt.OpDecorators{AssertRows: -1}}
 		}
-		ops := []rt.PipelineOp{record("a"), record("b")}
+		ops := []genrt.PipelineOp{record("a"), record("b")}
 		if segmented {
-			ops[1].Try = &rt.WireTry{
-				Before: []rt.TryStep{{SQL: "SAVEPOINT x_o", Kind: rt.TryStepOpen, Savepoint: "x_o"}},
-				After:  []rt.TryStep{{SQL: "RELEASE SAVEPOINT x_o", Kind: rt.TryStepClose, Savepoint: "x_o"}},
+			ops[1].Try = &genrt.WireTry{
+				Before: []genrt.TryStep{{SQL: "SAVEPOINT x_o", Kind: genrt.TryStepOpen, Savepoint: "x_o"}},
+				After:  []genrt.TryStep{{SQL: "RELEASE SAVEPOINT x_o", Kind: genrt.TryStepClose, Savepoint: "x_o"}},
 			}
 		}
 		if err := c.ExecPipeline(ctx, ops); err != nil {
@@ -274,7 +275,7 @@ func TestTryBatchKeepsItsValues(t *testing.T) {
 	}
 }
 
-// A statement that sets a mode of the transaction behind a block is declined (rt.FallbackTry): the block's
+// A statement that sets a mode of the transaction behind a block is declined (genrt.FallbackTry): the block's
 // statements would run ahead of it, where the sequential path may run none (an empty block, one in an If arm not
 // taken), and the server refuses it after them.
 func TestTryBatchDeclinesTransactionModeAfterABlock(t *testing.T) {
@@ -283,13 +284,13 @@ func TestTryBatchDeclinesTransactionModeAfterABlock(t *testing.T) {
 	defer done()
 	ctx := context.Background()
 	for _, set := range []string{"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", "SET LOCAL transaction_read_only = on"} {
-		ops := []rt.PipelineOp{
-			{SQL: "SELECT 1", Decorators: rt.OpDecorators{AssertRows: -1}, Try: &rt.WireTry{
-				Before: []rt.TryStep{{SQL: "SAVEPOINT x_o", Kind: rt.TryStepOpen, Savepoint: "x_o"}, {SQL: "RELEASE SAVEPOINT x_o", Kind: rt.TryStepClose, Savepoint: "x_o"}}}},
-			{SQL: set, Decorators: rt.OpDecorators{AssertRows: -1}},
+		ops := []genrt.PipelineOp{
+			{SQL: "SELECT 1", Decorators: genrt.OpDecorators{AssertRows: -1}, Try: &genrt.WireTry{
+				Before: []genrt.TryStep{{SQL: "SAVEPOINT x_o", Kind: genrt.TryStepOpen, Savepoint: "x_o"}, {SQL: "RELEASE SAVEPOINT x_o", Kind: genrt.TryStepClose, Savepoint: "x_o"}}}},
+			{SQL: set, Decorators: genrt.OpDecorators{AssertRows: -1}},
 		}
 		err := c.ExecTxPipeline(ctx, nil, ops)
-		if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "behind a Try block") {
+		if !errors.Is(err, genrt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "behind a Try block") {
 			t.Errorf("%s: err = %v", set, err)
 		}
 		// ahead of every block it runs as without blocks

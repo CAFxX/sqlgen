@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // What the FROM clauses of a statement and of its scalar sub-queries introduce, at the edges: a statement
@@ -65,7 +65,7 @@ func TestValuesJoinConjunctEnds(t *testing.T) {
 		}
 	}
 	for _, tc := range cases {
-		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindExec, SQL: tc.sql}, stmtDialect{known: true, style: rt.DialectDollar, family: "postgres"})
+		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindExec, SQL: tc.sql}, stmtDialect{known: true, style: genrt.DialectDollar, family: "postgres"})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.sql, err)
 		}
@@ -80,7 +80,7 @@ func TestValuesJoinConjunctEnds(t *testing.T) {
 func TestPropertyVerbatimColumnExpression(t *testing.T) {
 	t.Parallel()
 	words := []string{"a", "b", "c", "a + b", "lower(c)"}
-	kinds := []rt.SlotKind{rt.SlotSelectCols, rt.SlotColPreds, rt.SlotScalar}
+	kinds := []genrt.SlotKind{genrt.SlotSelectCols, genrt.SlotColPreds, genrt.SlotScalar}
 	rng := rand.New(rand.NewPCG(73, 79))
 	outcomes := map[bool]int{}
 	for range 3000 {
@@ -99,7 +99,7 @@ func TestPropertyVerbatimColumnExpression(t *testing.T) {
 		if rng.IntN(8) != 0 {
 			expr = words[rng.IntN(len(words))]
 		}
-		ahead := slices.IndexFunc(cs.Root.Slots, func(s slotRef) bool { return s.Kind == rt.SlotColPreds }) + 1
+		ahead := slices.IndexFunc(cs.Root.Slots, func(s slotRef) bool { return s.Kind == genrt.SlotColPreds }) + 1
 		if ahead == 0 {
 			ahead = len(cs.Root.Segments)
 		}

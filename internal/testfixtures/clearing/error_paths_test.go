@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // openSQLite is a database of one connection, with the schema statements applied.
@@ -41,7 +41,7 @@ func TestDatabaseErrorsAreReportedByEveryCallShape(t *testing.T) {
 		if closed {
 			_ = db.Close()
 		}
-		q := New(db, runtime.WithMaxBatchParams(1)) // one row per statement: 3 rows are three chunks
+		q := New(db, sqlgen.WithMaxBatchParams(1)) // one row per statement: 3 rows are three chunks
 		t.Cleanup(func() { _ = q.Close() })
 		return q
 	}
@@ -101,7 +101,7 @@ func TestUnreadableRowsAreReportedByEveryCallShape(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openSQLite(t, ":memory:", SchemaDDL)
-	q := New(db, runtime.WithMaxBatchParams(1)) // one row per statement
+	q := New(db, sqlgen.WithMaxBatchParams(1)) // one row per statement
 	t.Cleanup(func() { _ = q.Close() })
 	poison := func() { // every table gets a row with text where a number belongs
 		t.Helper()
@@ -134,7 +134,7 @@ func TestUnreadableRowsAreReportedByEveryCallShape(t *testing.T) {
 		},
 		"CancelOrdersByIDsSeq": func() error { return drain(q.CancelOrdersByIDsSeq(ctx, 1, 1, []int64{1})) },
 		"CancelOrdersByIDsStreamSeq": func() error {
-			return drain(q.CancelOrdersByIDsStreamSeq(ctx, 1, 1, runtime.FromSlice([]int64{1})))
+			return drain(q.CancelOrdersByIDsStreamSeq(ctx, 1, 1, sqlgen.FromSlice([]int64{1})))
 		},
 		"ListOpenOrdersForSymbol": func() error { _, err := q.ListOpenOrdersForSymbol(ctx, "X", "buy", 5); return err },
 		"ListOpenOrdersForSymbolSeq": func() error {
@@ -187,7 +187,7 @@ func TestFailedImplicitCommitIsReported(t *testing.T) {
 		CREATE TRIGGER ta AFTER INSERT ON margin_accounts BEGIN INSERT INTO child VALUES (1); END;
 		CREATE TRIGGER to1 AFTER INSERT ON orders BEGIN INSERT INTO child VALUES (1); END;
 		CREATE TRIGGER to2 AFTER UPDATE ON orders BEGIN INSERT INTO child VALUES (1); END`)
-	q := New(db, runtime.WithMaxBatchParams(1))
+	q := New(db, sqlgen.WithMaxBatchParams(1))
 	t.Cleanup(func() { _ = q.Close() })
 	_, settle := q.ApplyMarginSettlements(ctx, []MarginSettlement{{FirmID: 1, AccountID: 1}, {FirmID: 1, AccountID: 2}})
 	_, ingest := q.IngestOrders(ctx, []OrderSubmission{{ClientOrderID: "c"}, {ClientOrderID: "d"}}, 1)
@@ -215,18 +215,18 @@ func TestRepeatedAndNilOptionsAreErrors(t *testing.T) {
 	active := ActiveInstrumentsSubqueryQuery([]string{"future"})
 	positions := FilteredPositionsSubqueryQuery(eligible, active)
 	cases := map[string]struct {
-		sub  runtime.Query
+		sub  sqlgen.Query
 		opts []QueryRiskPositionsPageOption
 	}{
 		"nil option": {positions, []QueryRiskPositionsPageOption{nil}},
 	}
 	for _, o := range []QueryRiskPositionsPageOption{WithGreeks(), WithFirmInfo(), ForAccounts([]int64{1}), WithMinNotional(1)} {
 		cases[fmt.Sprintf("%T twice", o)] = struct {
-			sub  runtime.Query
+			sub  sqlgen.Query
 			opts []QueryRiskPositionsPageOption
 		}{positions, []QueryRiskPositionsPageOption{o, o}}
 	}
-	for name, bad := range map[string]runtime.Query{
+	for name, bad := range map[string]sqlgen.Query{
 		"eligible, RequireKYC twice": EligibleAccountsSubqueryQuery([]int64{1}, "active", RequireKYC(), RequireKYC()),
 		"eligible, margin twice":     EligibleAccountsSubqueryQuery([]int64{1}, "active", WithMinMarginRatio(1), WithMinMarginRatio(2)),
 		"eligible, nil":              EligibleAccountsSubqueryQuery([]int64{1}, "active", nil),
@@ -244,14 +244,14 @@ func TestRepeatedAndNilOptionsAreErrors(t *testing.T) {
 			sub = FilteredPositionsSubqueryQuery(eligible, bad)
 		}
 		cases[name] = struct {
-			sub  runtime.Query
+			sub  sqlgen.Query
 			opts []QueryRiskPositionsPageOption
 		}{sub, nil}
 	}
 	for name, c := range cases {
 		_, err := q.QueryRiskPositionsPage(ctx, c.sub, QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}, 5, c.opts...)
-		if !errors.Is(err, runtime.ErrInvalidArgument) {
-			t.Errorf("%s: err = %v, want runtime.ErrInvalidArgument", name, err)
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) {
+			t.Errorf("%s: err = %v, want sqlgen.ErrInvalidArgument", name, err)
 		}
 	}
 }
@@ -269,9 +269,9 @@ func TestQueuedCollectionTooLarge(t *testing.T) {
 	} {
 		p := q.Pipeline(context.Background())
 		queue(p)
-		var tooLarge *runtime.CollectionTooLargeError
+		var tooLarge *sqlgen.CollectionTooLargeError
 		if err := p.Flush(); !errors.As(err, &tooLarge) || !strings.Contains(tooLarge.Statement, name) {
-			t.Errorf("%s: err = %v, want a *runtime.CollectionTooLargeError", name, err)
+			t.Errorf("%s: err = %v, want a *sqlgen.CollectionTooLargeError", name, err)
 		}
 	}
 }
@@ -291,7 +291,7 @@ func TestStreamKeepsTheChunksFlushedBeforeItStops(t *testing.T) {
 		db := openSQLite(t, ":memory:", SchemaDDL, `INSERT INTO orders VALUES
 			(1, 1, 1, 'X', 'buy', 1, 1, 'open', 'a', 0), (2, 1, 1, 'X', 'buy', 1, 1, 'open', 'b', 0),
 			(3, 1, 1, 'X', 'buy', 1, 1, 'open', 'c', 0)`)
-		q := New(db, runtime.WithMaxBatchParams(3)) // two scalars and one id: a chunk per id
+		q := New(db, sqlgen.WithMaxBatchParams(3)) // two scalars and one id: a chunk per id
 		t.Cleanup(func() { _ = q.Close() })
 		ids := func(yield func(int64, error) bool) {
 			_ = yield(1, nil) && yield(2, nil) && yield(0, boom) && yield(3, nil)
@@ -316,7 +316,7 @@ func TestStreamKeepsTheChunksFlushedBeforeItStops(t *testing.T) {
 	}
 }
 
-// A nil iterator or callback is reported as runtime.ErrNilArgument before the database is touched.
+// A nil iterator or callback is reported as sqlgen.ErrNilArgument before the database is touched.
 func TestNilIteratorAndCallbackArgumentsAreErrors(t *testing.T) {
 	t.Parallel()
 	q := New(nil)
@@ -339,8 +339,8 @@ func TestNilIteratorAndCallbackArgumentsAreErrors(t *testing.T) {
 		"InTx":           q.InTx(ctx, nil, nil),
 		"PipelineTx":     q.PipelineTx(ctx, nil, nil),
 	} {
-		if !errors.Is(err, runtime.ErrNilArgument) {
-			t.Errorf("%s: err = %v, want runtime.ErrNilArgument", name, err)
+		if !errors.Is(err, sqlgen.ErrNilArgument) {
+			t.Errorf("%s: err = %v, want sqlgen.ErrNilArgument", name, err)
 		}
 	}
 }

@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/httpapi"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // shopAPI is the API of a shop built for a test, on shop.test.
@@ -85,7 +85,7 @@ func TestBundleContentsNoLongerSold(t *testing.T) {
 		return items(page["components"])
 	}
 	before := contents()
-	if err := db.Write(context.Background(), tn.ID, func(p *runtime.Pipeline) error {
+	if err := db.Write(context.Background(), tn.ID, func(p *sqlgen.Pipeline) error {
 		catalog.In(p, tn.ID).Retire(tn.Products[retired]).AssertRows(1)
 		return nil
 	}); err != nil {
@@ -125,7 +125,7 @@ func TestProductPageShowsNothingNeverOnSale(t *testing.T) {
 	}
 	sold, unannounced, dropped := draft("Sold once"), draft("UNANNOUNCED"), draft("DROPPED")
 	db := d.Platform(t, platform.RoleApp)
-	if err := db.Write(context.Background(), s.Tenant, func(p *runtime.Pipeline) error {
+	if err := db.Write(context.Background(), s.Tenant, func(p *sqlgen.Pipeline) error {
 		cat := catalog.In(p, s.Tenant)
 		cat.ActivateProducts([]int64{sold})
 		cat.Retire(sold).AssertRows(1)

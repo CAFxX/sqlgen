@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // A pipeline statement is sent without declared parameter types, so that a first-seen statement does
@@ -206,7 +206,7 @@ func isSQLNullElem(e reflect.Value) bool {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	return rt.IsSQLNull(t)
+	return genrt.IsSQLNull(t)
 }
 
 func isJSONKind(arg any) bool {

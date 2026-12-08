@@ -9,13 +9,13 @@ import (
 	"database/sql"
 	"iter"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/fzsl"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 type fzslAPI struct{ q *fzsl.Queries }
 
-func newFzslAPI(db *sql.DB, opts ...runtime.CacheOption) *fzslAPI {
+func newFzslAPI(db *sql.DB, opts ...sqlgen.CacheOption) *fzslAPI {
 	return &fzslAPI{q: fzsl.New(db, opts...)}
 }
 
@@ -159,19 +159,19 @@ func pageArgsFzsl(s fzPageArgs) (fzsl.FzPageSeek, fzsl.FzPageOrder, []fzsl.FzPag
 func (a *fzslAPI) SearchV(ctx context.Context, s fzSearchArgs) fzVar {
 	opts := searchOptsFzsl(s)
 	seq := func() iter.Seq2[fzsl.FzRow, error] { return a.q.FzSearchSeq(ctx, s.Lo, opts...) }
-	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return sqlgen.AppendTo(dst, seq()) },
 		seq(), func(fn func(fzsl.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *fzslAPI) PageV(ctx context.Context, s fzPageArgs) fzVar {
 	after, sort, opts := pageArgsFzsl(s)
 	seq := func() iter.Seq2[fzsl.FzRow, error] { return a.q.FzPageSeq(ctx, s.Lo, after, sort, s.Limit, opts...) }
-	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return sqlgen.AppendTo(dst, seq()) },
 		seq(), func(fn func(fzsl.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *fzslAPI) ByIDsV(ctx context.Context, ids []int64) fzVar {
-	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByIDsSeq(ctx, ids)) },
+	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return sqlgen.AppendTo(dst, a.q.FzByIDsSeq(ctx, ids)) },
 		a.q.FzByIDsSeq(ctx, ids), func(fn func(fzsl.FzRow) error) error { return eachSeq(a.q.FzByIDsSeq(ctx, ids), fn) })
 }
 
@@ -180,7 +180,7 @@ func (a *fzslAPI) ByKeysV(ctx context.Context, keys [][2]int64) fzVar {
 	for i, k := range keys {
 		ks[i] = fzsl.FzKey{Grp: k[0], K1: k[1]}
 	}
-	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByKeysSeq(ctx, ks)) },
+	return varFzsl(func(dst []fzsl.FzRow) ([]fzsl.FzRow, error) { return sqlgen.AppendTo(dst, a.q.FzByKeysSeq(ctx, ks)) },
 		a.q.FzByKeysSeq(ctx, ks), func(fn func(fzsl.FzRow) error) error { return eachSeq(a.q.FzByKeysSeq(ctx, ks), fn) })
 }
 
@@ -323,9 +323,9 @@ func (a *fzslAPI) Narrow(ctx context.Context, minID int64, byGrp bool, grp int64
 	return out, err
 }
 
-func buildSubFzsl(s *fzSub) runtime.Query {
+func buildSubFzsl(s *fzSub) sqlgen.Query {
 	if s == nil {
-		return runtime.Query{}
+		return sqlgen.Query{}
 	}
 	if s.Note {
 		var opts []fzsl.FzSubNoteOption
@@ -430,7 +430,7 @@ func (a *fzslAPI) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]fzOu
 	case 1:
 		return outsFzsl(a.q.FzInsertRetStream(ctx, src))
 	case 2:
-		return outsFzsl(runtime.AppendTo(nil, a.q.FzInsertRetStreamSeq(ctx, src)))
+		return outsFzsl(sqlgen.AppendTo(nil, a.q.FzInsertRetStreamSeq(ctx, src)))
 	}
 	return outsFzsl(a.q.FzInsertRet(ctx, toNewsFzsl(rows)))
 }

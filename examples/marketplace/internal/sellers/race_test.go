@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers/internal/sellersdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Publishing a listing and suspending its seller are each legal against the committed state, and
@@ -51,7 +51,7 @@ func TestPublishAndSuspendRaceCannotLeaveAPublishedListingBehind(t *testing.T) {
 	}
 	// race holds fn1's transaction while fn2's runs (and must wait for it), then lets the first go
 	// and returns the outcome of the second.
-	race := func(t *testing.T, fn1 func(sellers.Ops), fn2 func(p *runtime.Pipeline) error) error {
+	race := func(t *testing.T, fn1 func(sellers.Ops), fn2 func(p *sqlgen.Pipeline) error) error {
 		first := hold(t, fn1)
 		done := make(chan error, 1)
 		go func() { done <- app.Write(ctx, tn.ID, fn2) }()
@@ -69,7 +69,7 @@ func TestPublishAndSuspendRaceCannotLeaveAPublishedListingBehind(t *testing.T) {
 		var suspension *sellers.Suspension
 		err := race(t,
 			func(s sellers.Ops) { s.Publish([]int64{listing}) },
-			func(p *runtime.Pipeline) error {
+			func(p *sqlgen.Pipeline) error {
 				suspension = sellers.In(p, tn.ID).Suspend(seller, "race")
 				return nil
 			})
@@ -87,10 +87,10 @@ func TestPublishAndSuspendRaceCannotLeaveAPublishedListingBehind(t *testing.T) {
 	t.Run("suspend first", func(t *testing.T) {
 		seller := tn.Sellers[1]
 		listing := pausedListing(t, op, tn.ID, seller)
-		var live *runtime.SliceFuture[sellers.PublishedListing]
+		var live *sqlgen.SliceFuture[sellers.PublishedListing]
 		err := race(t,
 			func(s sellers.Ops) { s.Suspend(seller, "race") },
-			func(p *runtime.Pipeline) error {
+			func(p *sqlgen.Pipeline) error {
 				live = sellers.In(p, tn.ID).Publish([]int64{listing})
 				return nil
 			})
@@ -148,7 +148,7 @@ func TestSuspendAndPublishRefuseSnapshotIsolation(t *testing.T) {
 				}
 				// ... a publication commits meanwhile (what Suspend must then pause) ...
 				if step.name == "Suspend" {
-					if err := app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+					if err := app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 						sellers.In(p, tn.ID).Publish([]int64{listing})
 						return nil
 					}); err != nil {

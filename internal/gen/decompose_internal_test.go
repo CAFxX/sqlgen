@@ -3,7 +3,7 @@ package gen
 import (
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // TestDecomposabilityClassification pins the lexical rule that decides whether a statement with one
@@ -99,7 +99,7 @@ func TestDecomposabilityClassification(t *testing.T) {
 		{KindExec, `UPDATE t SET n = CASE WHEN id IN (:ids:[]int64) THEN 1 ELSE 0 END`, false},
 		{KindExec, `INSERT INTO t (a) SELECT a FROM u WHERE id IN (:ids:[]int64)`, false}, // only INSERT ... VALUES
 	} {
-		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: tc.kind, SQL: tc.sql}, stmtDialect{known: true, style: rt.DialectDollar, family: "postgres"})
+		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: tc.kind, SQL: tc.sql}, stmtDialect{known: true, style: genrt.DialectDollar, family: "postgres"})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.sql, err)
 		}

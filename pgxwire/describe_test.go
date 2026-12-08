@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime/wire"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 // describe runs DescribeParams on a connection of db, inside a transaction of the caller's when tx is set.

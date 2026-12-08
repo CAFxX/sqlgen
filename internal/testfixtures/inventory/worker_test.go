@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	_ "modernc.org/sqlite"
 )
 
@@ -127,10 +127,10 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	// Verify 500-row and 400-row variants are promoted to StatePrepared in the cache
 	vk500, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 500)})
 	vk400, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 400)})
-	if st := q.cache.LookupState(vk500, ""); st != rt.StatePrepared {
+	if st := q.cache.LookupState(vk500, ""); st != genrt.StatePrepared {
 		t.Fatalf("expected 500-row batch shape to be StatePrepared, got %v", st)
 	}
-	if st := q.cache.LookupState(vk400, ""); st != rt.StatePrepared {
+	if st := q.cache.LookupState(vk400, ""); st != genrt.StatePrepared {
 		t.Fatalf("expected 400-row batch shape to be StatePrepared, got %v", st)
 	}
 
@@ -141,15 +141,15 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 		t.Fatalf("IngestOrderItemsBatch(1400): n=%d, err=%v", n1400, err)
 	}
 	vk1400, _, _, _ := computeInsertOrderItemsKey(paramsInsertOrderItems{Items: make([]NewOrderItem, 1400)})
-	if st := q.cache.LookupState(vk1400, ""); st == rt.StatePrepared {
+	if st := q.cache.LookupState(vk1400, ""); st == genrt.StatePrepared {
 		t.Fatalf("a one-off 1400-row shape must not be promoted to a prepared statement, got %v", st)
 	}
-	if st := q.cache.LookupState(vk500, ""); st != rt.StatePrepared {
+	if st := q.cache.LookupState(vk500, ""); st != genrt.StatePrepared {
 		t.Fatalf("the recurring 500-row shape must stay prepared, got %v", st)
 	}
 
 	// More rows than fit one statement (one row per statement): chunked in an implicit transaction.
-	chunked := New(db, runtime.WithMaxBatchParams(1))
+	chunked := New(db, sqlgen.WithMaxBatchParams(1))
 	defer func() { _ = chunked.Close() }()
 	if res, err := chunked.InsertOrderItems(ctx, makeOrderItems(offset+1400, 3)); err != nil {
 		t.Fatalf("chunked InsertOrderItems: %v", err)
@@ -252,10 +252,10 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	} else if n, _ := res.RowsAffected(); n != 0 {
 		t.Fatalf("InsertOrderItems(nil) affected %d rows", n)
 	}
-	if _, err := q.InsertOrderItemsStream(ctx, runtime.FromSlice(makeOrderItems(9100, 260))); err != nil {
+	if _, err := q.InsertOrderItemsStream(ctx, sqlgen.FromSlice(makeOrderItems(9100, 260))); err != nil {
 		t.Fatalf("InsertOrderItemsStream(260): %v", err)
 	}
-	if _, err := q.InsertOrderItemsStream(ctx, runtime.FromSlice([]NewOrderItem(nil))); err != nil {
+	if _, err := q.InsertOrderItemsStream(ctx, sqlgen.FromSlice([]NewOrderItem(nil))); err != nil {
 		t.Fatalf("InsertOrderItemsStream(empty): %v", err)
 	}
 	_, _ = q.InsertOrderItemsStream(ctx, func(yield func(NewOrderItem, error) bool) {
@@ -276,7 +276,7 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 		t.Fatalf("InsertArchivedOrders: %v", err)
 	}
 	_, _ = q.InsertArchivedOrders(ctx, nil)
-	_, _ = q.InsertArchivedOrdersStream(ctx, runtime.FromSlice([]ArchivedOrderRow(nil)))
+	_, _ = q.InsertArchivedOrdersStream(ctx, sqlgen.FromSlice([]ArchivedOrderRow(nil)))
 	_, _ = q.InsertArchivedOrdersStream(ctx, func(yield func(ArchivedOrderRow, error) bool) {
 		yield(ArchivedOrderRow{}, errStop)
 	})
@@ -321,9 +321,9 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	// Curried Query constructors & Pipeline methods
 	var dummyArgs []any
 	invQ := GetInventoryBySKUsQuery(sortedKeys[:2])
-	_ = rt.AppendQueryArgs(&invQ, &dummyArgs, rt.EngineSQLite, "test.S", "q")
+	_ = genrt.AppendQueryArgs(&invQ, &dummyArgs, genrt.EngineSQLite, "test.S", "q")
 	sfoQ := StreamFulfilledOrdersQuery(cutoffTS)
-	_ = rt.AppendQueryArgs(&sfoQ, &dummyArgs, rt.EngineSQLite, "test.S", "q")
+	_ = genrt.AppendQueryArgs(&sfoQ, &dummyArgs, genrt.EngineSQLite, "test.S", "q")
 	_ = q.CacheStats()
 	_ = q.WithPrepared(false)
 
@@ -380,11 +380,11 @@ func TestEcommerceInventoryWorkerEndToEnd(t *testing.T) {
 	_, _ = closedW.ArchiveFulfilledOrders(ctx, cutoffTS, archivedAt)
 	_, _ = closedW.Queries().GetInventoryBySKUs(ctx, sortedKeys[:2])
 	_, _ = closedW.Queries().InsertOrderItems(ctx, makeOrderItems(1, 2))
-	_, _ = closedW.Queries().InsertOrderItemsStream(ctx, runtime.FromSlice(makeOrderItems(1, 260)))
-	_, _ = closedW.Queries().InsertOrderItemsStream(ctx, runtime.FromSlice(makeOrderItems(1, 2)))
+	_, _ = closedW.Queries().InsertOrderItemsStream(ctx, sqlgen.FromSlice(makeOrderItems(1, 260)))
+	_, _ = closedW.Queries().InsertOrderItemsStream(ctx, sqlgen.FromSlice(makeOrderItems(1, 2)))
 	_, _ = closedW.Queries().InsertArchivedOrders(ctx, []ArchivedOrderRow{{ID: 1}})
-	_, _ = closedW.Queries().InsertArchivedOrdersStream(ctx, runtime.FromSlice(make([]ArchivedOrderRow, 260)))
-	_, _ = closedW.Queries().InsertArchivedOrdersStream(ctx, runtime.FromSlice([]ArchivedOrderRow{{ID: 1}}))
+	_, _ = closedW.Queries().InsertArchivedOrdersStream(ctx, sqlgen.FromSlice(make([]ArchivedOrderRow, 260)))
+	_, _ = closedW.Queries().InsertArchivedOrdersStream(ctx, sqlgen.FromSlice([]ArchivedOrderRow{{ID: 1}}))
 	_, _ = closedW.Queries().DeleteFulfilledOrdersByIDs(ctx, []int64{1})
 
 	// Exercise multi-chunk autoTx rollback when chunk 2 fails on duplicate PK (99201 already exists)

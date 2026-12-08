@@ -11,15 +11,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // queued stands for the queuing of a write that the test's input cannot make invalid.
-func queued(_ *runtime.SliceFuture[int64], err error) {
+func queued(_ *sqlgen.SliceFuture[int64], err error) {
 	if err != nil {
 		panic(err)
 	}
@@ -150,7 +150,7 @@ var kinds = map[string]kind{
 
 // write runs fn as one write pipeline of the application.
 func (w *sized) write(fn func(c catalog.Ops)) error {
-	return w.app.Write(context.Background(), w.s.Tenant, func(p *runtime.Pipeline) error {
+	return w.app.Write(context.Background(), w.s.Tenant, func(p *sqlgen.Pipeline) error {
 		fn(catalog.In(p, w.s.Tenant))
 		return nil
 	})
@@ -512,7 +512,7 @@ func TestBundleWritesRelateOnlyThePartsTheyHeld(t *testing.T) {
 		return pl.Flush()
 	}
 	// bundle makes part a component of "whole" and returns the subjects the write answers
-	bundle := func(c catalog.Ops, part string) *runtime.SliceFuture[int64] {
+	bundle := func(c catalog.Ops, part string) *sqlgen.SliceFuture[int64] {
 		wrote, err := c.ImportRelations([]catalog.RelationInput{{FromSlug: part, ToSlug: "whole",
 			Relation: catalog.PartOfBundle, Quantity: ptr(int32(1))}})
 		queued(wrote, err)
@@ -537,7 +537,7 @@ func TestBundleWritesRelateOnlyThePartsTheyHeld(t *testing.T) {
 	if err := run(graph, func(c catalog.Ops) { bundle(c, "held") }); err != nil {
 		t.Fatal(err)
 	}
-	var lateWrote *runtime.SliceFuture[int64]
+	var lateWrote *sqlgen.SliceFuture[int64]
 	lateDone := inTurn(late, func(c catalog.Ops) { lateWrote = bundle(c, "new") })
 	testpg.WaitBlockedBy(t, pool, pid, 1, lateDone)
 	s.Exec(t, `INSERT INTO catalog.products (tenant_id, slug, title, category_id)
@@ -573,7 +573,7 @@ func TestBundleWritesRelateOnlyThePartsTheyHeld(t *testing.T) {
 	app, turns := d.PlatformCounting(t, platform.RoleApp)
 	for i, part := range []string{"held", "new"} { // the first warms the statement shapes
 		before := turns.Count()
-		if err := app.Write(context.Background(), s.Tenant, func(p *runtime.Pipeline) error {
+		if err := app.Write(context.Background(), s.Tenant, func(p *sqlgen.Pipeline) error {
 			bundle(catalog.In(p, s.Tenant), part)
 			return nil
 		}); err != nil {
@@ -702,7 +702,7 @@ func TestWritersOfProductsNeverDeadlock(t *testing.T) {
 					}
 				}
 			}
-			err := app.Write(context.Background(), s.Tenant, func(p *runtime.Pipeline) error {
+			err := app.Write(context.Background(), s.Tenant, func(p *sqlgen.Pipeline) error {
 				c := catalog.In(p, s.Tenant)
 				for _, w := range queue { // each in an order of its own: a writer orders its locks
 					r.Shuffle(len(set), func(i, j int) { set[i], set[j] = set[j], set[i] })
@@ -810,16 +810,16 @@ func TestDecimalAttributesAreExact(t *testing.T) {
 	slug := tn.ByCategory["laptops"][0]
 
 	set := func(value string) error {
-		return app.Write(ctx, tn.ID, func(p *runtime.Pipeline) error {
+		return app.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
 			catalog.In(p, tn.ID).SetAttributes([]catalog.AttributeValueInput{{ProductSlug: slug,
 				Key: "screen_in", Decimal: decimal(t, value)}}).AssertRows(1)
 			return nil
 		})
 	}
 	get := func() *platform.Decimal {
-		var attrs *runtime.SliceFuture[catalog.ProductAttribute]
+		var attrs *sqlgen.SliceFuture[catalog.ProductAttribute]
 		read(t, app, tn.ID, func(c catalog.Ops) {
-			attrs = c.Attributes(runtime.Val(tn.Products[slug]))
+			attrs = c.Attributes(sqlgen.Val(tn.Products[slug]))
 		})
 		for _, a := range ok(t, attrs.Get) {
 			if a.Key == "screen_in" {

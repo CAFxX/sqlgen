@@ -1,12 +1,12 @@
 package catalog
 
 import (
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
-// The catalog's public query contracts. Each returns a runtime.Query that another module composes
+// The catalog's public query contracts. Each returns a sqlgen.Query that another module composes
 // into its own SQL (a CTE or a derived table) without knowing how the catalog stores anything. A
 // query carries the tenant predicate itself; it is not an access boundary (row-level security is),
 // and its columns are a documented contract that the catalog's tests pin.
@@ -21,7 +21,7 @@ import (
 //	product_id        bigint
 //	title             text    the product's title, then the variant's colour and size in
 //	                          parentheses when it has them: what a cart or an order line shows
-func SellableVariants(tenant platform.TenantID) runtime.Query {
+func SellableVariants(tenant platform.TenantID) sqlgen.Query {
 	return catalogdb.SellableVariantsQuery(int64(tenant))
 }
 
@@ -33,7 +33,7 @@ func SellableVariants(tenant platform.TenantID) runtime.Query {
 //
 //	variant_id bigint
 //	product_id bigint
-func VariantProducts(tenant platform.TenantID) runtime.Query {
+func VariantProducts(tenant platform.TenantID) sqlgen.Query {
 	return catalogdb.VariantProductsQuery(int64(tenant))
 }
 
@@ -43,7 +43,7 @@ func VariantProducts(tenant platform.TenantID) runtime.Query {
 // Columns:
 //
 //	category_id bigint
-func CategorySubtree(tenant platform.TenantID, root platform.PublicID) runtime.Query {
+func CategorySubtree(tenant platform.TenantID, root platform.PublicID) sqlgen.Query {
 	return catalogdb.CategorySubtreeQuery(int64(tenant), root)
 }
 
@@ -69,7 +69,7 @@ type MatchFilter struct {
 //	image_url         text         the primary image; NULL when the product has none
 //	rank              float8       relevance to Text; 0 without Text
 //	created_at        timestamptz
-func Matches(tenant platform.TenantID, f MatchFilter) runtime.Query {
+func Matches(tenant platform.TenantID, f MatchFilter) sqlgen.Query {
 	var buf [4]catalogdb.ProductMatchesOption
 	opts := buf[:0]
 	if f.Text != "" {

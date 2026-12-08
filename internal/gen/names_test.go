@@ -7,6 +7,55 @@ import (
 	"github.com/CAFxX/sqlgen/internal/gen"
 )
 
+// Generated code imports sqlgen's own packages as sqlgen and genrt: a configuration may use either as its own
+// package name or as a parameter (renamed), but cannot import a type package of that name. Nothing else is taken:
+// runtime (the standard library's included) and rt are names like any other.
+func TestNamesOfTheGeneratedImports(t *testing.T) {
+	t.Parallel()
+	const stmts = `dialect: postgres
+extra_imports: ["runtime"]
+statements:
+  - name: Many
+    kind: many
+    args: positional
+    sql: SELECT id:int64 FROM t WHERE a IN (:sqlgen:[]int64) AND b = :genrt:int64 AND c = :rt:int64
+  - name: One
+    kind: one
+    args: positional
+    sql: SELECT f:runtime.Frame, g:int64 FROM t WHERE a = :runtime:string AND b = :genrt:int64
+`
+	for _, pkg := range []string{"p", "sqlgen", "genrt"} {
+		src, err := gen.GenerateFromYAML([]byte("package: " + pkg + "\n" + stmts))
+		if err != nil {
+			t.Fatalf("package %s: %v", pkg, err)
+		}
+		typeCheckGenerated(t, "generated_import_names_"+pkg, src)
+		for _, want := range []string{
+			"sqlgenParam []int64, genrtParam int64, rt int64", "runtimeParam string, genrtParam int64",
+		} {
+			if !strings.Contains(string(src), want) {
+				t.Errorf("package %s: missing %q", pkg, want)
+			}
+		}
+	}
+
+	for _, tc := range []struct{ sql, want string }{
+		{"SELECT a:sqlgen.ID FROM t", `type "sqlgen.ID": the package name "sqlgen" is taken`},
+		{"SELECT a:int64 FROM t WHERE b = :b:genrt.ID", `type "genrt.ID": the package name "genrt" is taken`},
+		{"SELECT a:int64 FROM t WHERE b IN (:b:[]sqlgen.ID)", `the package name "sqlgen" is taken`},
+		{"INSERT INTO t (a) VALUES :rows:[]Row(A:*genrt.ID) RETURNING id:int64",
+			`type "*genrt.ID": the package name "genrt" is taken`},
+		{"SELECT a:int64 FROM t WHERE b = :b:Arg[sqlgen.ID]", "Arg[sqlgen.ID] is not a forwardable type"},
+		{"SELECT a:int64 FROM t WHERE b IN (:sub:runtime.Query)", "the directives are spelled :name:sqlgen.Query"},
+		{"SELECT a:runtime.Frame FROM t", `uses package "runtime" which is not imported`},
+	} {
+		_, err := genYAML("postgres", "  - name: S\n    kind: many\n    sql: "+tc.sql+"\n")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error %v, want one containing %q", tc.sql, err, tc.want)
+		}
+	}
+}
+
 // A parameter spelled like the package of a declared type is renamed, as the other parameter names the
 // generated code needs for itself are: it would otherwise hide the package in the functions that take it.
 func TestParameterNamedLikeATypePackageIsRenamed(t *testing.T) {

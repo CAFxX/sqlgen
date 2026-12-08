@@ -9,7 +9,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 func TestBatchAndStreamBoundarySizesAllModes(t *testing.T) {
@@ -41,7 +41,7 @@ func TestBatchAndStreamBoundarySizesAllModes(t *testing.T) {
 						t.Fatalf("n=%d %s: rows affected %d", n, mode, ra)
 					}
 				case "stream":
-					res, err := q.InsertQuadBatchStream(ctx, runtime.FromSlice(rows))
+					res, err := q.InsertQuadBatchStream(ctx, sqlgen.FromSlice(rows))
 					if err != nil {
 						t.Fatalf("n=%d %s: %v", n, mode, err)
 					}
@@ -61,7 +61,7 @@ func TestBatchAndStreamBoundarySizesAllModes(t *testing.T) {
 					case "ret":
 						got, err = q.InsertUsersBatchReturning(ctx, bu)
 					case "retstream":
-						got, err = q.InsertUsersBatchReturningStream(ctx, runtime.FromSlice(bu))
+						got, err = q.InsertUsersBatchReturningStream(ctx, sqlgen.FromSlice(bu))
 					case "retbatchseq":
 						for r, e := range q.InsertUsersBatchReturningSeq(ctx, bu) {
 							if e != nil {

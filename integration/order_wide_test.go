@@ -6,18 +6,18 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // TestRealEngineWidestOrder pages a sqlgen.Order over the widest column list the generator accepts
-// (rt.MaxOrderCols), naming every column with scrambled directions, and checks the page sequence
+// (genrt.MaxOrderCols), naming every column with scrambled directions, and checks the page sequence
 // against a reference sort computed in Go. A truncated Order would reorder ties or repeat/skip rows.
 func TestRealEngineWidestOrder(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		const n = rt.MaxOrderCols
+		const n = genrt.MaxOrderCols
 		ddl := "CREATE TABLE sg_wide (id BIGINT PRIMARY KEY"
 		for i := 1; i < n; i++ {
 			ddl += fmt.Sprintf(", c%d BIGINT NOT NULL", i)

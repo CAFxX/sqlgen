@@ -6,11 +6,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog/internal/catalogdb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // race runs the first operations in a transaction that stays open, then the second's in another
@@ -27,11 +27,11 @@ func race(t *testing.T, d *testpg.DB, tenant platform.TenantID,
 func raceOn(t *testing.T, pool *sql.DB, app *platform.DB, tenant platform.TenantID,
 	first, second func(catalog.Ops)) error {
 	t.Helper()
-	return testpg.Race(t, pool, app, tenant, func(tx *sql.Tx) (*runtime.Pipeline, func() error) {
+	return testpg.Race(t, pool, app, tenant, func(tx *sql.Tx) (*sqlgen.Pipeline, func() error) {
 		pl := catalogdb.New(pool).WithTx(tx).Pipeline(context.Background())
 		return pl.Runtime(), pl.Flush
-	}, func(p *runtime.Pipeline) { first(catalog.In(p, tenant)) },
-		func(p *runtime.Pipeline) { second(catalog.In(p, tenant)) })
+	}, func(p *sqlgen.Pipeline) { first(catalog.In(p, tenant)) },
+		func(p *sqlgen.Pipeline) { second(catalog.In(p, tenant)) })
 }
 
 // A value write and a write that strands it (a move of the product's category, or of the product to
@@ -48,7 +48,7 @@ func TestValueWritesAndStrandingWritesSerialise(t *testing.T) {
 	// under y, or p to y, takes p out of the reach of k.
 	setup := func(t *testing.T) (tenant platform.TenantID, x, y int64) {
 		tenant = d.NewTenant(t)
-		if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 			c := catalog.In(p, tenant)
 			c.UpsertCategories([]catalog.CategoryInput{{Slug: "r", Name: "R"}, {Slug: "y",
 				Name: "Y"}}).AssertRows(2)
@@ -62,7 +62,7 @@ func TestValueWritesAndStrandingWritesSerialise(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		var fx, fy *runtime.RowFuture[catalog.Category]
+		var fx, fy *sqlgen.RowFuture[catalog.Category]
 		read(t, app, tenant, func(c catalog.Ops) {
 			fx, fy = c.CategoryBySlug("x"), c.CategoryBySlug("y")
 		})
@@ -111,7 +111,7 @@ func TestTreeWritesRefuseSnapshotIsolation(t *testing.T) {
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
 
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		c := catalog.In(p, tenant)
 		c.UpsertCategories([]catalog.CategoryInput{{Slug: "a", Name: "A"}, {
 			Slug: "b", Name: "B"}}).AssertRows(2)
@@ -119,7 +119,7 @@ func TestTreeWritesRefuseSnapshotIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var fs []*runtime.RowFuture[catalog.Category]
+	var fs []*sqlgen.RowFuture[catalog.Category]
 	read(t, app, tenant, func(c catalog.Ops) {
 		fs = append(fs, c.CategoryBySlug("a"), c.CategoryBySlug("b"))
 	})
@@ -296,8 +296,8 @@ func TestReadsOfACycleEnd(t *testing.T) {
 		t.Fatalf("an endless walk: %d rows (%v), want it refused", rows, err)
 	}
 
-	var refs *runtime.SliceFuture[catalog.ProductRef]
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var refs *sqlgen.SliceFuture[catalog.ProductRef]
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		c := catalog.In(p, tenant)
 		c.UpsertCategories([]catalog.CategoryInput{{Slug: "a", Name: "A"}, {Slug: "c", Name: "C"}}).
 			AssertRows(2)
@@ -315,8 +315,8 @@ func TestReadsOfACycleEnd(t *testing.T) {
 	for _, r := range ok(t, refs.Get) {
 		ids = append(ids, r.ID)
 	}
-	var live *runtime.SliceFuture[int64]
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var live *sqlgen.SliceFuture[int64]
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		live = catalog.In(p, tenant).ActivateProducts(ids)
 		return nil
 	}); err != nil {
@@ -325,7 +325,7 @@ func TestReadsOfACycleEnd(t *testing.T) {
 	if got := ok(t, live.Get); len(got) != 2 {
 		t.Fatalf("%d of the 2 products went live", len(got))
 	}
-	var fa, fb *runtime.RowFuture[catalog.Category]
+	var fa, fb *sqlgen.RowFuture[catalog.Category]
 	read(t, app, tenant, func(c catalog.Ops) {
 		fa, fb = c.CategoryBySlug("a"), c.CategoryBySlug("b")
 	})
@@ -333,7 +333,7 @@ func TestReadsOfACycleEnd(t *testing.T) {
 	closeCycle(t, op, tenant, a.ID, b.ID)
 
 	t.Run("Tree", func(t *testing.T) {
-		var tree *runtime.SliceFuture[catalog.CategoryNode]
+		var tree *sqlgen.SliceFuture[catalog.CategoryNode]
 		read(t, app, tenant, func(c catalog.Ops) { tree = c.Tree(a.ID) })
 		got := ok(t, tree.Get)
 		if len(got) != 2 || got[0].Slug != "a" || got[0].Depth != 0 || got[1].Slug != "b" ||
@@ -342,8 +342,8 @@ func TestReadsOfACycleEnd(t *testing.T) {
 		}
 	})
 	t.Run("Breadcrumb", func(t *testing.T) {
-		var crumbs *runtime.SliceFuture[catalog.CategoryCrumb]
-		read(t, app, tenant, func(c catalog.Ops) { crumbs = c.Breadcrumb(runtime.Val(b.ID)) })
+		var crumbs *sqlgen.SliceFuture[catalog.CategoryCrumb]
+		read(t, app, tenant, func(c catalog.Ops) { crumbs = c.Breadcrumb(sqlgen.Val(b.ID)) })
 		got := ok(t, crumbs.Get)
 		if len(got) != 2 || got[0].Slug != "a" || got[1].Slug != "b" {
 			t.Errorf("the path to b: %+v, want a then b", got)
@@ -351,14 +351,14 @@ func TestReadsOfACycleEnd(t *testing.T) {
 	})
 	t.Run("CategoryFacet and CategorySubtree", func(t *testing.T) {
 		pa := d.PublicID(t, "catalog.categories", a.ID)
-		var all, below *runtime.SliceFuture[catalog.CategoryCount]
+		var all, below *sqlgen.SliceFuture[catalog.CategoryCount]
 		read(t, app, tenant, func(c catalog.Ops) {
 			all = c.CategoryFacet(&pa, catalog.Matches(tenant, catalog.MatchFilter{}))
 			// the scope is the subtree of a, which is a cycle as well
 			below = c.CategoryFacet(&pa,
 				catalog.Matches(tenant, catalog.MatchFilter{Category: &pa}))
 		})
-		for name, f := range map[string]*runtime.SliceFuture[catalog.CategoryCount]{
+		for name, f := range map[string]*sqlgen.SliceFuture[catalog.CategoryCount]{
 			"the products": all, "the products below a": below} {
 			if got := ok(t, f.Get); len(got) != 1 || got[0].Slug != "b" || got[0].Products != 1 {
 				t.Errorf("%s under the children of a: %+v, want 1 under b", name, got)
@@ -380,8 +380,8 @@ func TestWritesAmidACycleEnd(t *testing.T) {
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
 
-	var refs *runtime.SliceFuture[catalog.ProductRef]
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var refs *sqlgen.SliceFuture[catalog.ProductRef]
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		c := catalog.In(p, tenant)
 		c.UpsertCategories([]catalog.CategoryInput{{Slug: "a", Name: "A"}, {Slug: "c", Name: "C"}}).
 			AssertRows(2)
@@ -400,14 +400,14 @@ func TestWritesAmidACycleEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := ok(t, refs.Get)[0].ID
-	var fa, fb, fc *runtime.RowFuture[catalog.Category]
+	var fa, fb, fc *sqlgen.RowFuture[catalog.Category]
 	read(t, app, tenant, func(c catalog.Ops) {
 		fa, fb, fc = c.CategoryBySlug("a"), c.CategoryBySlug("b"), c.CategoryBySlug("c")
 	})
 	a, b, c := ok(t, fa.Get).ID, ok(t, fb.Get).ID, ok(t, fc.Get).ID
 	closeCycle(t, op, tenant, a, b)
 
-	err := app.Write(ctx, tenant, func(pl *runtime.Pipeline) error {
+	err := app.Write(ctx, tenant, func(pl *sqlgen.Pipeline) error {
 		catalog.In(pl, tenant).SetAttributes([]catalog.AttributeValueInput{{ProductSlug: "p",
 			Key: "z", Int: ptr(int64(1))}})
 		return nil
@@ -415,9 +415,9 @@ func TestWritesAmidACycleEnd(t *testing.T) {
 	if got := catalog.Violated(err); got != catalog.RuleValuesApply {
 		t.Errorf("a value of c's attribute for a product of b: %v, want the values refusal", err)
 	}
-	var attrs *runtime.SliceFuture[catalog.AttributeDefinition]
+	var attrs *sqlgen.SliceFuture[catalog.AttributeDefinition]
 	var first *catalog.Activation
-	if err := app.Write(ctx, tenant, func(pl *runtime.Pipeline) error {
+	if err := app.Write(ctx, tenant, func(pl *sqlgen.Pipeline) error {
 		cat := catalog.In(pl, tenant)
 		attrs = cat.ApplicableAttributes(b)
 		first = cat.Activate(p) // blocked: the required attribute k has no value
@@ -433,7 +433,7 @@ func TestWritesAmidACycleEnd(t *testing.T) {
 		t.Errorf("activation before k: live %v, blockers %+v (%v), want k", live, blockers, err)
 	}
 	var second *catalog.Activation
-	if err := app.Write(ctx, tenant, func(pl *runtime.Pipeline) error {
+	if err := app.Write(ctx, tenant, func(pl *sqlgen.Pipeline) error {
 		cat := catalog.In(pl, tenant)
 		cat.SetAttributes([]catalog.AttributeValueInput{{ProductSlug: "p", Key: "k",
 			Int: ptr(int64(1))}}).AssertRows(1)

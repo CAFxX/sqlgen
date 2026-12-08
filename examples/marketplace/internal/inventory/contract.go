@@ -1,9 +1,9 @@
 package inventory
 
 import (
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory/internal/inventorydb"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // Availability is the public query contract of inventory: the stock of every (variant, seller), for
@@ -21,7 +21,7 @@ import (
 //	backorder_limit bigint  how far past the shelf units may be promised
 //	available       bigint  units on the shelf and not promised: max(on_hand - reserved, 0)
 //	promisable      bigint  units that can still be promised: on_hand + backorder_limit - reserved
-func Availability(tenant platform.TenantID) runtime.Query {
+func Availability(tenant platform.TenantID) sqlgen.Query {
 	return inventorydb.AvailabilityQuery(int64(tenant))
 }
 
@@ -34,7 +34,7 @@ func Availability(tenant platform.TenantID) runtime.Query {
 //	variant_id bigint  the variant (catalog)
 //	seller_id  bigint  the seller
 //	quantity   bigint  the units held
-func Holding(tenant platform.TenantID, holder Holder) runtime.Query {
+func Holding(tenant platform.TenantID, holder Holder) sqlgen.Query {
 	return inventorydb.HoldingQuery(int64(tenant), string(holder))
 }
 

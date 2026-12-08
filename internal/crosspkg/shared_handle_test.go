@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/a"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/b"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/d"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // An orchestrator that owns no generated package branches on the shared handle: If, ElseIf, Else and Abort
-// are methods of *runtime.Pipeline, the conditions are the futures of either package, and the arms receive
+// are methods of *sqlgen.Pipeline, the conditions are the futures of either package, and the arms receive
 // the same type, so a package's steps queue on them through its own WrapPipeline.
 func TestSharedHandleBranchesAcrossPackages(t *testing.T) {
 	t.Parallel()
@@ -21,22 +21,22 @@ func TestSharedHandleBranchesAcrossPackages(t *testing.T) {
 	qa := a.New(db)
 	ctx := context.Background()
 
-	var top, nested *runtime.IfChain[*runtime.Pipeline]
+	var top, nested *sqlgen.IfChain[*sqlgen.Pipeline]
 	err := qa.PipelineTx(ctx, nil, func(pl *a.Pipeline) error {
 		p := pl.Runtime() // the one handle the orchestrator needs
 		av, bv := a.WrapPipeline(p), b.WrapPipeline(p)
 		n, grp2 := bv.CountGrp(1).AssertFound(), bv.CountGrp(2) // 2: items 1 and 3
 		av.SetGrp(n.Arg(), 1).AssertRows(1)
-		top = p.If(n.RowsEq(0), func(arm *runtime.Pipeline) {
+		top = p.If(n.RowsEq(0), func(arm *sqlgen.Pipeline) {
 			b.WrapPipeline(arm).Touch("never", 2)
-		}).ElseIf(grp2.Found(), func(arm *runtime.Pipeline) {
+		}).ElseIf(grp2.Found(), func(arm *sqlgen.Pipeline) {
 			b.WrapPipeline(arm).Touch("elif", 2).AssertRows(1)
-			nested = arm.If(n.Found(), func(inner *runtime.Pipeline) {
+			nested = arm.If(n.Found(), func(inner *sqlgen.Pipeline) {
 				a.WrapPipeline(inner).Touch("deep", 3).AssertRows(1)
-			}).Else(func(inner *runtime.Pipeline) {
+			}).Else(func(inner *sqlgen.Pipeline) {
 				a.WrapPipeline(inner).Touch("never", 3)
 			})
-		}).Else(func(arm *runtime.Pipeline) {
+		}).Else(func(arm *sqlgen.Pipeline) {
 			a.WrapPipeline(arm).Touch("else", 2)
 		})
 		return nil
@@ -57,7 +57,7 @@ func TestSharedHandleBranchesAcrossPackages(t *testing.T) {
 	err = qa.PipelineTx(ctx, nil, func(pl *a.Pipeline) error {
 		p := pl.Runtime()
 		a.WrapPipeline(p).Touch("rolled-back", 1).AssertRows(1)
-		p.If(b.WrapPipeline(p).CountGrp(2).Found(), func(arm *runtime.Pipeline) { arm.Abort(errStop) })
+		p.If(b.WrapPipeline(p).CountGrp(2).Found(), func(arm *sqlgen.Pipeline) { arm.Abort(errStop) })
 		return nil
 	})
 	if !errors.Is(err, errStop) {
@@ -73,10 +73,10 @@ func TestSharedHandleBranchesAcrossPackages(t *testing.T) {
 		p := pl.Runtime()
 		bv := b.WrapPipeline(p)
 		c := bv.CountGrp(2)
-		p.If(c.Found().And(bv.CountGrp(1).RowsEq(1)), func(arm *runtime.Pipeline) { arm.Abort(nil) })
+		p.If(c.Found().And(bv.CountGrp(1).RowsEq(1)), func(arm *sqlgen.Pipeline) { arm.Abort(nil) })
 		return nil
 	})
-	if !errors.Is(err, runtime.ErrAssertionFailed) {
+	if !errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("Abort(nil): err = %v, want ErrAssertionFailed", err)
 	}
 }
@@ -90,47 +90,47 @@ func TestSharedHandleMisuse(t *testing.T) {
 	ctx := context.Background()
 
 	for name, tc := range map[string]struct {
-		build func(p *runtime.Pipeline)
+		build func(p *sqlgen.Pipeline)
 		want  string // a fragment of the error
 	}{
-		"an arm handle used after its closure returned": {func(p *runtime.Pipeline) {
-			var arm *runtime.Pipeline
-			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(h *runtime.Pipeline) { arm = h })
-			arm.If(b.WrapPipeline(p).CountGrp(1).Found(), func(*runtime.Pipeline) {})
+		"an arm handle used after its closure returned": {func(p *sqlgen.Pipeline) {
+			var arm *sqlgen.Pipeline
+			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(h *sqlgen.Pipeline) { arm = h })
+			arm.If(b.WrapPipeline(p).CountGrp(1).Found(), func(*sqlgen.Pipeline) {})
 		}, "closure has returned"},
-		"an arm handle queuing after its closure returned": {func(p *runtime.Pipeline) {
-			var arm *runtime.Pipeline
-			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(h *runtime.Pipeline) { arm = h })
+		"an arm handle queuing after its closure returned": {func(p *sqlgen.Pipeline) {
+			var arm *sqlgen.Pipeline
+			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(h *sqlgen.Pipeline) { arm = h })
 			arm.Abort(errors.New("late"))
 		}, "closure has returned"},
-		"the outer handle while an arm runs (If)": {func(p *runtime.Pipeline) {
-			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(*runtime.Pipeline) {
-				p.If(b.WrapPipeline(p).CountGrp(2).Found(), func(*runtime.Pipeline) {})
+		"the outer handle while an arm runs (If)": {func(p *sqlgen.Pipeline) {
+			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(*sqlgen.Pipeline) {
+				p.If(b.WrapPipeline(p).CountGrp(2).Found(), func(*sqlgen.Pipeline) {})
 			})
 		}, "outer pipeline handle"},
-		"the outer handle while an arm runs (Abort)": {func(p *runtime.Pipeline) {
-			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(*runtime.Pipeline) { p.Abort(errors.New("outer")) })
+		"the outer handle while an arm runs (Abort)": {func(p *sqlgen.Pipeline) {
+			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(*sqlgen.Pipeline) { p.Abort(errors.New("outer")) })
 		}, "outer pipeline handle"},
-		"a sibling arm's handle": {func(p *runtime.Pipeline) {
-			var first *runtime.Pipeline
-			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(h *runtime.Pipeline) { first = h }).
-				Else(func(h *runtime.Pipeline) { first.Abort(errors.New("sibling")) })
+		"a sibling arm's handle": {func(p *sqlgen.Pipeline) {
+			var first *sqlgen.Pipeline
+			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(h *sqlgen.Pipeline) { first = h }).
+				Else(func(h *sqlgen.Pipeline) { first.Abort(errors.New("sibling")) })
 		}, "closure has returned"},
-		"an ElseIf with something queued in between": {func(p *runtime.Pipeline) {
-			c := p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(*runtime.Pipeline) {})
+		"an ElseIf with something queued in between": {func(p *sqlgen.Pipeline) {
+			c := p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(*sqlgen.Pipeline) {})
 			b.WrapPipeline(p).Touch("between", 2)
-			c.ElseIf(b.WrapPipeline(p).CountGrp(2).Found(), func(*runtime.Pipeline) {})
+			c.ElseIf(b.WrapPipeline(p).CountGrp(2).Found(), func(*sqlgen.Pipeline) {})
 		}, "directly follow"},
-		"a zero condition": {func(p *runtime.Pipeline) {
-			p.If(runtime.PipelineCond{}, func(*runtime.Pipeline) {})
+		"a zero condition": {func(p *sqlgen.Pipeline) {
+			p.If(sqlgen.PipelineCond{}, func(*sqlgen.Pipeline) {})
 		}, "invalid"},
-		"a condition of another pipeline": {func(p *runtime.Pipeline) {
+		"a condition of another pipeline": {func(p *sqlgen.Pipeline) {
 			other := qa.Pipeline(ctx)
 			c := b.WrapPipeline(other.Runtime()).CountGrp(1)
-			p.If(c.Found(), func(*runtime.Pipeline) {})
+			p.If(c.Found(), func(*sqlgen.Pipeline) {})
 		}, "another pipeline"},
-		"a statement of another engine in an arm": {func(p *runtime.Pipeline) {
-			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(arm *runtime.Pipeline) { d.WrapPipeline(arm).Touch("d", 2) })
+		"a statement of another engine in an arm": {func(p *sqlgen.Pipeline) {
+			p.If(b.WrapPipeline(p).CountGrp(1).Found(), func(arm *sqlgen.Pipeline) { d.WrapPipeline(arm).Touch("d", 2) })
 		}, "generated for"},
 	} {
 		err := qa.PipelineTx(ctx, nil, func(pl *a.Pipeline) error {
@@ -138,7 +138,7 @@ func TestSharedHandleMisuse(t *testing.T) {
 			tc.build(pl.Runtime())
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), tc.want) {
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want ErrInvalidArgument containing %q", name, err, tc.want)
 		}
 	}
@@ -152,16 +152,16 @@ func TestSharedHandleMisuse(t *testing.T) {
 	if err := p.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	h.If(b.WrapPipeline(h).CountGrp(1).Found(), func(*runtime.Pipeline) {})
+	h.If(b.WrapPipeline(h).CountGrp(1).Found(), func(*sqlgen.Pipeline) {})
 	h.Abort(errors.New("late"))
-	if err := p.Flush(); !errors.Is(err, runtime.ErrPipelineRan) {
+	if err := p.Flush(); !errors.Is(err, sqlgen.ErrPipelineRan) {
 		t.Errorf("If/Abort on the handle of a pipeline that ran: Flush = %v, want ErrPipelineRan", err)
 	}
-	var kept *runtime.Pipeline
+	var kept *sqlgen.Pipeline
 	if err := qa.PipelineTx(ctx, nil, func(pl *a.Pipeline) error { kept = pl.Runtime(); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.WrapPipeline(kept).Touch("late", 1).Result(); !errors.Is(err, runtime.ErrPipelineRan) {
+	if _, err := a.WrapPipeline(kept).Touch("late", 1).Result(); !errors.Is(err, sqlgen.ErrPipelineRan) {
 		t.Errorf("a step on the handle of a finished PipelineTx: err = %v, want ErrPipelineRan", err)
 	}
 }
@@ -170,14 +170,14 @@ func TestSharedHandleMisuse(t *testing.T) {
 func TestSharedHandleNilAndZeroPanic(t *testing.T) {
 	t.Parallel()
 	cond := b.WrapPipeline(a.New(openDB(t)).Pipeline(context.Background()).Runtime()).CountGrp(1).Found()
-	for name, p := range map[string]*runtime.Pipeline{"nil": nil, "zero": new(runtime.Pipeline)} {
+	for name, p := range map[string]*sqlgen.Pipeline{"nil": nil, "zero": new(sqlgen.Pipeline)} {
 		for what, call := range map[string]func(){
-			"If":    func() { p.If(cond, func(*runtime.Pipeline) {}) },
+			"If":    func() { p.If(cond, func(*sqlgen.Pipeline) {}) },
 			"Abort": func() { p.Abort(errors.New("x")) },
 		} {
 			func() {
 				defer func() {
-					if r := recover(); r == nil || !strings.Contains(r.(string), "nil or zero *runtime.Pipeline") {
+					if r := recover(); r == nil || !strings.Contains(r.(string), "nil or zero *sqlgen.Pipeline") {
 						t.Errorf("%s handle, %s: recovered %v", name, what, r)
 					}
 				}()
@@ -199,7 +199,7 @@ func TestSharedHandleAllocationBudget(t *testing.T) {
 			p := qa.Pipeline(ctx)
 			c := b.WrapPipeline(p.Runtime()).CountGrp(1)
 			if shared {
-				p.Runtime().If(c.Found(), func(arm *runtime.Pipeline) { a.WrapPipeline(arm).Touch("n", 1) })
+				p.Runtime().If(c.Found(), func(arm *sqlgen.Pipeline) { a.WrapPipeline(arm).Touch("n", 1) })
 			} else {
 				p.If(c.Found(), func(arm *a.Pipeline) { arm.Touch("n", 1) })
 			}

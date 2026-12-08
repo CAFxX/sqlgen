@@ -23,9 +23,9 @@ import (
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/testdb"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 type family int
@@ -45,7 +45,7 @@ type engine struct {
 	env     string // DSN environment variable: SQLGEN_<NAME>_DSN (see dsnEnv)
 	driver  string
 	family  family
-	dialect rt.Dialect
+	dialect genrt.Dialect
 
 	// Set on the engine a test is given: the DSN of the test's own database (testdb.Own), and whether
 	// the pool it was given is pgxwire's (forEachFuzzEngine).
@@ -54,22 +54,22 @@ type engine struct {
 }
 
 var engines = []engine{
-	newEngine("postgres15", "pgx", famPostgres, rt.DialectDollar),
-	newEngine("postgres18", "pgx", famPostgres, rt.DialectDollar),
-	newEngine("cockroach", "pgx", famCockroach, rt.DialectDollar),
-	newEngine("mysql84", "mysql", famMySQL, rt.DialectQuestion),
-	newEngine("mysql97", "mysql", famMySQL, rt.DialectQuestion),
-	newEngine("mariadb1011", "mysql", famMariaDB, rt.DialectQuestion),
-	newEngine("mariadb123", "mysql", famMariaDB, rt.DialectQuestion),
-	newEngine("tidb", "mysql", famTiDB, rt.DialectQuestion),
-	newEngine("yugabyte", "pgx", famYugabyte, rt.DialectDollar),
+	newEngine("postgres15", "pgx", famPostgres, genrt.DialectDollar),
+	newEngine("postgres18", "pgx", famPostgres, genrt.DialectDollar),
+	newEngine("cockroach", "pgx", famCockroach, genrt.DialectDollar),
+	newEngine("mysql84", "mysql", famMySQL, genrt.DialectQuestion),
+	newEngine("mysql97", "mysql", famMySQL, genrt.DialectQuestion),
+	newEngine("mariadb1011", "mysql", famMariaDB, genrt.DialectQuestion),
+	newEngine("mariadb123", "mysql", famMariaDB, genrt.DialectQuestion),
+	newEngine("tidb", "mysql", famTiDB, genrt.DialectQuestion),
+	newEngine("yugabyte", "pgx", famYugabyte, genrt.DialectDollar),
 }
 
 // dsnEnv is the DSN environment variable of an engine id: every engine is spelled the same way in the
 // compose file, SQLGEN_ENGINES, the CI matrix and here.
 func dsnEnv(name string) string { return "SQLGEN_" + strings.ToUpper(name) + "_DSN" }
 
-func newEngine(name, driver string, f family, d rt.Dialect) engine {
+func newEngine(name, driver string, f family, d genrt.Dialect) engine {
 	return engine{name: name, env: dsnEnv(name), driver: driver, family: f, dialect: d}
 }
 

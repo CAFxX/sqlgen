@@ -16,9 +16,9 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/mysqlwire"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // openMyWire opens dsn through pgxwire (single-round-trip pipelines) or, for the sequential baseline,
@@ -77,12 +77,12 @@ type myScenario struct {
 
 var myErrStop = errors.New("myScenario abort")
 
-func myFmtSlice[T any](f *runtime.SliceFuture[T]) string {
+func myFmtSlice[T any](f *sqlgen.SliceFuture[T]) string {
 	v, err := f.Get()
 	return fmt.Sprintf("%v|%v", v, err)
 }
 
-func myFmtRow[T any](f *runtime.RowFuture[T]) string {
+func myFmtRow[T any](f *sqlgen.RowFuture[T]) string {
 	v, err := f.Get()
 	return fmt.Sprintf("%v|%v", v, err)
 }
@@ -93,7 +93,7 @@ var myWireScenarios = []myScenario{
 	{"if chain: the second arm runs", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		hit, miss := p.GetItem(1), p.GetItem(999)
 		var inner ifRes
-		var inArm *runtime.RowFuture[myq.Item]
+		var inArm *sqlgen.RowFuture[myq.Item]
 		r := p.If(miss.Found(), func(p *myq.Pipeline) {
 			inArm = p.GetItem(2)
 			p.AddScoreOne(100, 1).AssertRows(1)
@@ -113,7 +113,7 @@ var myWireScenarios = []myScenario{
 	// swallow it, or the arm that did not run writes anyway.
 	{"if arms around statements that end in a line comment", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		miss := p.GetItem(999)
-		var untaken, taken *runtime.RowFuture[int64]
+		var untaken, taken *sqlgen.RowFuture[int64]
 		r1 := p.If(miss.Found(), func(p *myq.Pipeline) {
 			p.TrailingDelete()
 			p.TrailingUpdate()
@@ -149,9 +149,9 @@ var myWireScenarios = []myScenario{
 	{"gated SELECT keeps its ORDER BY", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		p.AddScoreOne(100, 1)
 		g := p.GetItem(1)
-		var s *runtime.SliceFuture[int64]
-		var tot *runtime.SliceFuture[myq.ParityTotal]
-		var n *runtime.RowFuture[int64]
+		var s *sqlgen.SliceFuture[int64]
+		var tot *sqlgen.SliceFuture[myq.ParityTotal]
+		var n *sqlgen.RowFuture[int64]
 		r := p.If(g.Found(), func(p *myq.Pipeline) {
 			s = p.ItemsByScoreDesc(1)
 			tot = p.ScoreByParity(0)
@@ -167,8 +167,8 @@ var myWireScenarios = []myScenario{
 	}},
 	{"untaken branch: an aggregate SELECT returns nothing", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		g := p.GetItem(999)
-		var n *runtime.RowFuture[int64]
-		var tot *runtime.SliceFuture[myq.ParityTotal]
+		var n *sqlgen.RowFuture[int64]
+		var tot *sqlgen.SliceFuture[myq.ParityTotal]
 		r := p.If(g.Found(), func(p *myq.Pipeline) {
 			n = p.CountOrgItems(1)
 			tot = p.ScoreByParity(0)
@@ -286,7 +286,7 @@ var myWireScenarios = []myScenario{
 	}},
 	{"nested if", func(p *myq.Pipeline) ([]ifRes, func() string) {
 		outer := p.GetItem(1)
-		var inner *runtime.IfChain[*myq.Pipeline]
+		var inner *sqlgen.IfChain[*myq.Pipeline]
 		o := p.If(outer.Found(), func(p *myq.Pipeline) {
 			g2 := p.GetItem(12345)
 			inner = p.If(g2.Found(),
@@ -355,15 +355,15 @@ func myErrKind(err error) string {
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(err, runtime.ErrAssertionFailed):
+	case errors.Is(err, sqlgen.ErrAssertionFailed):
 		// the failing operation's position and label, the wanted and the actual row count are part of
 		// the contract on both paths
-		var ae *runtime.AssertionError
+		var ae *sqlgen.AssertionError
 		if errors.As(err, &ae) {
 			return fmt.Sprintf("ErrAssertionFailed(%s op=%d label=%q want=%d got=%d known=%v)", ae.Statement, ae.Op, ae.Label, ae.Want, ae.Got, ae.GotKnown)
 		}
 		return "ErrAssertionFailed"
-	case errors.Is(err, runtime.ErrArgUnresolved):
+	case errors.Is(err, sqlgen.ErrArgUnresolved):
 		k, _ := argErrKind(err)
 		return k
 	case errors.Is(err, myErrStop):

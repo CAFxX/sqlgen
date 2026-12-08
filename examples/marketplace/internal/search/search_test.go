@@ -10,11 +10,11 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/search"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -33,7 +33,7 @@ func run(t testing.TB, db *platform.DB, tenant platform.TenantID,
 	requests ...search.Request) []search.Results {
 	t.Helper()
 	pending := make([]*search.Pending, len(requests))
-	if err := db.Read(context.Background(), tenant, func(p *runtime.Pipeline) error {
+	if err := db.Read(context.Background(), tenant, func(p *sqlgen.Pipeline) error {
 		for i, r := range requests {
 			pending[i] = search.In(p, tenant).Search(r)
 		}

@@ -20,8 +20,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // myUserTxState renders the fixture plus the two rows the user transaction writes itself.
@@ -46,7 +46,7 @@ func myUserTxFlows() []myUserTxFlow {
 			p.AddScoreOne(5, 2).AssertRows(2) // affects one row
 			p.AddScoreOne(1000, 3)
 		}, func(err error) bool {
-			var ae *runtime.AssertionError
+			var ae *sqlgen.AssertionError
 			return errors.As(err, &ae) && ae.Statement == "AddScoreOne" && ae.Op == 1 && ae.Want == 2 && ae.Got == 1 && ae.GotKnown
 		}, myUserTxState(11, 25, 30, 40)},
 		{"failed assertion on a read", func(p *myq.Pipeline) {
@@ -82,7 +82,7 @@ func myUserTxFlows() []myUserTxFlow {
 			p.AddScoreOne(1, 1)
 			myQueue(p, myMissingDesc).AssertRows(1)
 		}, func(err error) bool {
-			return myErrNum(err) == 1146 && !errors.Is(err, runtime.ErrAssertionFailed)
+			return myErrNum(err) == 1146 && !errors.Is(err, sqlgen.ErrAssertionFailed)
 		}, myUserTxState(11, 20, 30, 40)},
 		{"syntax error", func(p *myq.Pipeline) {
 			p.AddScoreOne(1, 1).AssertRows(1)
@@ -277,7 +277,7 @@ func myObserveIsolation(t *testing.T, e engine, admin *sql.DB, q *myq.Queries, o
 	ctx := ctxT(t)
 	myReseed(t, admin)
 	lockName, parked, release := myPark(t, e, admin)
-	var first, second *runtime.SliceFuture[myq.Item]
+	var first, second *sqlgen.SliceFuture[myq.Item]
 	done := make(chan error, 1)
 	go func() {
 		done <- q.PipelineTx(ctx, opts, func(p *myq.Pipeline) error {

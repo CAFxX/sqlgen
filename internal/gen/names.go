@@ -140,7 +140,7 @@ func renamePackageShadows(stmts []*compiledStmt) {
 }
 
 // declaredType is a Go type written in the configuration, which the generated file copies verbatim. The types
-// the generator writes itself (tuple slices, <Stmt>Order, <Stmt>Seek, runtime.Query) are not among them.
+// the generator writes itself (tuple slices, <Stmt>Order, <Stmt>Seek, sqlgen.Query) are not among them.
 type declaredType struct {
 	index  int    // the statement
 	owner  string // the statement, with the condition when the type is declared in one

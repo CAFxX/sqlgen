@@ -11,16 +11,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
-	"github.com/CAFxX/sqlgen/runtime/wire"
+	"github.com/CAFxX/sqlgen/wire"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // runOps sends ops through the connection's pipeline entry points exactly as the runtime does.
-func runOps(t *testing.T, db *sql.DB, tx bool, ops []rt.PipelineOp) error {
+func runOps(t *testing.T, db *sql.DB, tx bool, ops []genrt.PipelineOp) error {
 	t.Helper()
 	ctx := ctxT(t)
 	conn, err := db.Conn(ctx)
@@ -100,10 +100,10 @@ func TestResultValuesMatchThePlainDriver(t *testing.T) {
 		want = dest
 
 		var got [][]any
-		op := rt.PipelineOp{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, len(cols))}
+		op := genrt.PipelineOp{SQL: q, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, len(cols))}
 		for _, tx := range []bool{false, true} {
 			got = nil
-			if err := runOps(t, db, tx, []rt.PipelineOp{op}); err != nil {
+			if err := runOps(t, db, tx, []genrt.PipelineOp{op}); err != nil {
 				t.Fatalf("tx=%v: %v", tx, err)
 			}
 			if len(got) != 1 {
@@ -126,13 +126,13 @@ func TestArgumentEncodings(t *testing.T) {
 		table := newTable(t, db, `CREATE TABLE %s (a INT2, b INT4, c INT8, d FLOAT4, e FLOAT8, f BOOL, g BYTEA, h TEXT,
 			i TIMESTAMPTZ, j TIMESTAMP, k DATE, l NUMERIC, m JSONB, n UUID, o TEXT, p TEXT, q INT8)`)
 		ts := time.Date(2024, 2, 29, 12, 34, 56, 789123000, time.UTC)
-		ins := rt.PipelineOp{
+		ins := genrt.PipelineOp{
 			SQL: "INSERT INTO " + table + " VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
 			Args: []any{int16(7), int32(-4), int64(1) << 40, float32(1.5), 2.25, true, []byte{1, 2, 3}, "héllo", ts, ts, ts, "12.34",
 				`{"a": 1}`, "123e4567-e89b-12d3-a456-426614174000", nil, sql.NullString{String: "nv", Valid: true}, uint32(9)},
-			Decorators: rt.OpDecorators{AssertRows: -1},
+			Decorators: genrt.OpDecorators{AssertRows: -1},
 		}
-		insOps := []rt.PipelineOp{ins}
+		insOps := []genrt.PipelineOp{ins}
 		if err := runOps(t, db, true, insOps); err != nil {
 			t.Fatal(err)
 		}
@@ -166,9 +166,9 @@ func TestResultCountsAndConditionReadBack(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
-		ops := []rt.PipelineOp{
-			{SQL: "UPDATE " + k.table + " SET v = v + 1", Decorators: rt.OpDecorators{AssertRows: -1}},
-			{SQL: "SELECT id FROM " + k.table + " WHERE id > $1", Args: []any{int64(1)}, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1},
+		ops := []genrt.PipelineOp{
+			{SQL: "UPDATE " + k.table + " SET v = v + 1", Decorators: genrt.OpDecorators{AssertRows: -1}},
+			{SQL: "SELECT id FROM " + k.table + " WHERE id > $1", Args: []any{int64(1)}, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1},
 				ScanWireRows: func(rows *sql.Rows) (int64, error) {
 					var n int64
 					for rows.Next() {
@@ -176,12 +176,12 @@ func TestResultCountsAndConditionReadBack(t *testing.T) {
 					}
 					return n, rows.Err()
 				}},
-			{SQL: "SELECT pg_catalog.set_config('sqlgen.c4', 'true', true)", HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1, ProduceCond: &rt.PipelineCond{}, CondID: 4},
+			{SQL: "SELECT pg_catalog.set_config('sqlgen.c4', 'true', true)", HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1, ProduceCond: &genrt.PipelineCond{}, CondID: 4},
 				ScanWireRows: func(rows *sql.Rows) (int64, error) { return 1, nil }},
-			{SQL: "SELECT pg_catalog.set_config('sqlgen.c5', 'false', true)", HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1, ProduceCond: &rt.PipelineCond{}, CondID: 5},
+			{SQL: "SELECT pg_catalog.set_config('sqlgen.c5', 'false', true)", HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1, ProduceCond: &genrt.PipelineCond{}, CondID: 5},
 				ScanWireRows: func(rows *sql.Rows) (int64, error) { return 1, nil }},
-			{SQL: "WITH _sqlgen_op AS (UPDATE " + k.table + " SET v = v + 1 WHERE id = 1 RETURNING 1) SELECT (SELECT COUNT(*) FROM _sqlgen_op), 1", Decorators: rt.OpDecorators{AssertRows: 1}},
-			{SQL: "SELECT 1", Decorators: rt.OpDecorators{IsAbort: true, AssertRows: -1}},
+			{SQL: "WITH _sqlgen_op AS (UPDATE " + k.table + " SET v = v + 1 WHERE id = 1 RETURNING 1) SELECT (SELECT COUNT(*) FROM _sqlgen_op), 1", Decorators: genrt.OpDecorators{AssertRows: 1}},
+			{SQL: "SELECT 1", Decorators: genrt.OpDecorators{IsAbort: true, AssertRows: -1}},
 		}
 		for _, tx := range []bool{true, false} {
 			if err := runOps(t, db, tx, ops); err != nil {
@@ -294,15 +294,15 @@ func TestResultsUnderSessionSettings(t *testing.T) {
 				}
 				before := show()
 				var got [][]any
-				ops := []rt.PipelineOp{{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, len(cols))}}
+				ops := []genrt.PipelineOp{{SQL: q, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, len(cols))}}
 				if failing {
 					ops = append(ops, failingAssertion())
 				}
 				err := execWire(t, ctx, conns[1], mode == "own transaction", ops)
-				var assert *runtime.AssertionError
+				var assert *sqlgen.AssertionError
 				switch {
 				case setting.decline:
-					if !errors.Is(err, rt.ErrWireNotApplicable) || len(got) != 0 {
+					if !errors.Is(err, genrt.ErrWireNotApplicable) || len(got) != 0 {
 						t.Errorf("%s, %s: not declined: %v, %d rows", setting.set, mode, err, len(got))
 					}
 				case failing:
@@ -335,13 +335,13 @@ func TestResultsUnderSessionSettings(t *testing.T) {
 	})
 }
 
-func failingAssertion() rt.PipelineOp {
-	return rt.PipelineOp{SQL: "WITH _sqlgen_op AS (SELECT 1), _g AS (SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE ('sqlgen:assert:' || COUNT(*)::text)::int END FROM _sqlgen_op) SELECT * FROM _g",
-		Decorators: rt.OpDecorators{AssertRows: 0}}
+func failingAssertion() genrt.PipelineOp {
+	return genrt.PipelineOp{SQL: "WITH _sqlgen_op AS (SELECT 1), _g AS (SELECT CASE WHEN COUNT(*) = 0 THEN 1 ELSE ('sqlgen:assert:' || COUNT(*)::text)::int END FROM _sqlgen_op) SELECT * FROM _g",
+		Decorators: genrt.OpDecorators{AssertRows: 0}}
 }
 
 // execWire sends ops on conn, in a transaction of their own when own is set.
-func execWire(t *testing.T, ctx context.Context, conn *sql.Conn, own bool, ops []rt.PipelineOp) (err error) {
+func execWire(t *testing.T, ctx context.Context, conn *sql.Conn, own bool, ops []genrt.PipelineOp) (err error) {
 	t.Helper()
 	if rerr := conn.Raw(func(dc any) error {
 		if own {
@@ -378,11 +378,11 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 			t.Cleanup(func() { _, _ = db.Exec("DROP FUNCTION " + hidden) })
 		}
 		var got [][]any
-		stmt := func(q string) rt.PipelineOp {
-			return rt.PipelineOp{SQL: q, Decorators: rt.OpDecorators{AssertRows: -1}}
+		stmt := func(q string) genrt.PipelineOp {
+			return genrt.PipelineOp{SQL: q, Decorators: genrt.OpDecorators{AssertRows: -1}}
 		}
-		read := func(q string) rt.PipelineOp {
-			return rt.PipelineOp{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, 1)}
+		read := func(q string) genrt.PipelineOp {
+			return genrt.PipelineOp{SQL: q, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1}, ScanWireRows: readAll(&got, 1)}
 		}
 		sum := read("SELECT (0.1::float8 + 0.2::float8)::text")
 		insert := stmt("INSERT INTO " + table + " SELECT (0.1::float8 + 0.2::float8)::text")
@@ -394,29 +394,29 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 		lock := stmt("LOCK TABLE " + table + " IN ACCESS SHARE MODE")
 		isolation := read("SELECT current_setting('transaction_isolation')")
 		changed := func(err error) bool { return strings.Contains(err.Error(), "changed a session setting") }
-		asserted := func(err error) bool { var e *runtime.AssertionError; return errors.As(err, &e) }
+		asserted := func(err error) bool { var e *sqlgen.AssertionError; return errors.As(err, &e) }
 		for _, tc := range []struct {
 			name    string
 			session string // set before
-			ops     []rt.PipelineOp
+			ops     []genrt.PipelineOp
 			own     int              // outcome on the connection by itself
 			user    int              // and in a transaction the caller began
 			row     string           // the one value read when it runs, "" for none
 			failure func(error) bool // what it fails with
 		}{
-			{"a write alone", "0", []rt.PipelineOp{insert}, runs, runs, "", nil},
-			{"a write behind a read", "0", []rt.PipelineOp{sum, insert}, declines, declines, "", nil},
-			{"SET LOCAL ahead of a read", "1", []rt.PipelineOp{stmt("SET LOCAL extra_float_digits = 0"), sum}, declines, declines, "", nil},
-			{"SET LOCAL behind a read", "1", []rt.PipelineOp{sum, stmt("SET LOCAL extra_float_digits = 2")}, declines, declines, "", nil},
-			{"a function changes it", "1", []rt.PipelineOp{insert, stmt("SELECT " + hidden + "()"), sum}, fails, fails, "", changed},
-			{"SET TRANSACTION ahead", "1", []rt.PipelineOp{stmt(" /* c */ SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
+			{"a write alone", "0", []genrt.PipelineOp{insert}, runs, runs, "", nil},
+			{"a write behind a read", "0", []genrt.PipelineOp{sum, insert}, declines, declines, "", nil},
+			{"SET LOCAL ahead of a read", "1", []genrt.PipelineOp{stmt("SET LOCAL extra_float_digits = 0"), sum}, declines, declines, "", nil},
+			{"SET LOCAL behind a read", "1", []genrt.PipelineOp{sum, stmt("SET LOCAL extra_float_digits = 2")}, declines, declines, "", nil},
+			{"a function changes it", "1", []genrt.PipelineOp{insert, stmt("SELECT " + hidden + "()"), sum}, fails, fails, "", changed},
+			{"SET TRANSACTION ahead", "1", []genrt.PipelineOp{stmt(" /* c */ SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"),
 				{SQL: "-- c\n" + lock.SQL, Decorators: lock.Decorators}, isolation}, runs, declines, "serializable", nil},
-			{"LOCK ahead, bad settings", "0", []rt.PipelineOp{lock, sum}, declines, declines, "", nil},
-			{"LOCK ahead, good settings", "1", []rt.PipelineOp{lock, sum}, runs, runs, "0.30000000000000004", nil},
-			{"SET ahead, bad settings", "0", []rt.PipelineOp{stmt("SET LOCAL application_name = 'sqlgen_ahead'"), sum}, declines, declines, "", nil},
-			{"session SET ahead, bad settings", "0", []rt.PipelineOp{stmt("SET application_name = 'sqlgen_ahead'"), sum}, declines, declines, "", nil},
-			{"SET of the transaction's mode ahead", "1", []rt.PipelineOp{stmt("SET transaction_isolation = 'serializable'"), isolation}, runs, declines, "serializable", nil},
-			{"SET ahead, good settings", "1", []rt.PipelineOp{stmt("SET LOCAL application_name = 'x'"), sum, failingAssertion()}, fails, fails, "", asserted},
+			{"LOCK ahead, bad settings", "0", []genrt.PipelineOp{lock, sum}, declines, declines, "", nil},
+			{"LOCK ahead, good settings", "1", []genrt.PipelineOp{lock, sum}, runs, runs, "0.30000000000000004", nil},
+			{"SET ahead, bad settings", "0", []genrt.PipelineOp{stmt("SET LOCAL application_name = 'sqlgen_ahead'"), sum}, declines, declines, "", nil},
+			{"session SET ahead, bad settings", "0", []genrt.PipelineOp{stmt("SET application_name = 'sqlgen_ahead'"), sum}, declines, declines, "", nil},
+			{"SET of the transaction's mode ahead", "1", []genrt.PipelineOp{stmt("SET transaction_isolation = 'serializable'"), isolation}, runs, declines, "serializable", nil},
+			{"SET ahead, good settings", "1", []genrt.PipelineOp{stmt("SET LOCAL application_name = 'x'"), sum, failingAssertion()}, fails, fails, "", asserted},
 		} {
 			if strings.HasPrefix(tc.name, "a function") && ferr != nil {
 				t.Logf("no function: %v", ferr)
@@ -426,7 +426,7 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 				if strings.HasPrefix(tc.name, "LOCK") {
 					continue
 				}
-				tc.ops = slices.DeleteFunc(slices.Clone(tc.ops), func(op rt.PipelineOp) bool { return strings.Contains(op.SQL, "LOCK TABLE") })
+				tc.ops = slices.DeleteFunc(slices.Clone(tc.ops), func(op genrt.PipelineOp) bool { return strings.Contains(op.SQL, "LOCK TABLE") })
 			}
 			for _, mode := range []string{"own transaction", "idle connection", "caller's transaction"} {
 				user := strings.HasPrefix(mode, "caller")
@@ -455,7 +455,7 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 				}
 				got = nil
 				err := execWire(t, ctx, conn, mode == "own transaction", slices.Clone(tc.ops))
-				declined := errors.Is(err, rt.ErrWireNotApplicable)
+				declined := errors.Is(err, genrt.ErrWireNotApplicable)
 				if (want == runs) != (err == nil) || (want == declines) != declined || (want != runs && len(got) != 0) ||
 					(want == fails && (err == nil || !tc.failure(err))) {
 					t.Errorf("%s, %s: want %d: %v %v", tc.name, mode, want, got, err)
@@ -489,7 +489,7 @@ func TestStatementsThatChangeSessionSettings(t *testing.T) {
 				}
 				stored := column(t, ctx, conn, "SELECT v FROM "+table)
 				wantStored := 0
-				if want == runs && !user && slices.ContainsFunc(tc.ops, func(op rt.PipelineOp) bool { return op.SQL == insert.SQL }) {
+				if want == runs && !user && slices.ContainsFunc(tc.ops, func(op genrt.PipelineOp) bool { return op.SQL == insert.SQL }) {
 					wantStored = 1
 				}
 				if len(stored) != wantStored || (wantStored == 1 && stored[0] != "0.3") { // as a plain call under these settings
@@ -535,8 +535,8 @@ func TestSessionSettingsFallback(t *testing.T) {
 		rounding := sql.OpenDB(pgxwire.Connector(cfg))
 		defer rounding.Close()
 		k := newKVTable(t, db)
-		var f *rt.RowFuture[row]
-		build := func(p *rt.Pipeline) error {
+		var f *genrt.RowFuture[row]
+		build := func(p *genrt.Pipeline) error {
 			k.Upd(p, 1, 1)
 			f = k.Get(p, 1)
 			return nil
@@ -551,7 +551,7 @@ func TestSessionSettingsFallback(t *testing.T) {
 			}
 		}
 		check("own transaction", 11, k.tx(ctx, rounding, nil, nil, build))
-		p := rt.NewPipeline(ctx, rounding, k.cache, nil, true, rt.EnginePostgres)
+		p := genrt.NewPipeline(ctx, rounding, k.cache, nil, true, genrt.EnginePostgres)
 		_ = build(p)
 		check("standalone", 12, p.Flush())
 		tx, err := rounding.BeginTx(ctx, nil)
@@ -559,21 +559,21 @@ func TestSessionSettingsFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback() }()
-		tc := rt.NewTxStmtCache(tx)
+		tc := genrt.NewTxStmtCache(tx)
 		defer tc.Close()
-		p = rt.NewPipeline(ctx, rounding, k.cache, tc, true, rt.EnginePostgres)
+		p = genrt.NewPipeline(ctx, rounding, k.cache, tc, true, genrt.EnginePostgres)
 		_ = build(p)
 		check("caller's transaction", 13, p.Flush())
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		if st := k.cache.Stats(); st.FallbackReasons[rt.FallbackSession] != 3 {
+		if st := k.cache.Stats(); st.FallbackReasons[genrt.FallbackSession] != 3 {
 			t.Fatalf("fallbacks: %v", st.FallbackReasons)
 		}
 		_ = k.cache.Close()
-		k.cache = rt.NewStmtCache(rt.WithWire(rt.WireRequired))
+		k.cache = genrt.NewStmtCache(genrt.WithWire(genrt.WireRequired))
 		err = k.tx(ctx, rounding, nil, nil, build)
-		if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "session-settings") {
+		if !errors.Is(err, genrt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "session-settings") {
 			t.Fatalf("WireRequired: %v", err)
 		}
 		sameRows(t, k.rows(t, db), []row{{1, 13}, {2, 20}, {3, 30}})
@@ -587,18 +587,18 @@ func TestSessionSettingsFallback(t *testing.T) {
 // round trip takes it. Declined over the session's settings, it runs statement by statement and reads exactly.
 func lockThenRead(t *testing.T, ctx context.Context, db *sql.DB, table string) {
 	t.Helper()
-	static := func(id uint32, name string, verb rt.StmtVerb, q string) *rt.QueryDescriptor {
-		return &rt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: q, Segments: []string{q}}
+	static := func(id uint32, name string, verb genrt.StmtVerb, q string) *genrt.QueryDescriptor {
+		return &genrt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: q, Segments: []string{q}}
 	}
-	lock := static(1, "Lock", rt.VerbOther, "LOCK TABLE "+table+" IN ACCESS SHARE MODE")
-	sum := static(2, "Sum", rt.VerbSelect, "SELECT 0.1::float8 + 0.2::float8")
-	wireOnly, fallback := rt.NewStmtCache(rt.WithWire(rt.WireRequired)), rt.NewStmtCache()
+	lock := static(1, "Lock", genrt.VerbOther, "LOCK TABLE "+table+" IN ACCESS SHARE MODE")
+	sum := static(2, "Sum", genrt.VerbSelect, "SELECT 0.1::float8 + 0.2::float8")
+	wireOnly, fallback := genrt.NewStmtCache(genrt.WithWire(genrt.WireRequired)), genrt.NewStmtCache()
 	defer wireOnly.Close()
 	defer fallback.Close()
 	for _, tc := range []struct {
 		name     string
 		digits   string // extra_float_digits in the transaction
-		cache    *rt.StmtCache
+		cache    *genrt.StmtCache
 		declined bool // and the flush fails
 	}{
 		{"good settings", "1", wireOnly, false},
@@ -613,14 +613,14 @@ func lockThenRead(t *testing.T, ctx context.Context, db *sql.DB, table string) {
 		if _, err := tx.ExecContext(ctx, "SET LOCAL extra_float_digits = "+tc.digits); err != nil {
 			t.Fatal(err)
 		}
-		stmts := rt.NewTxStmtCache(tx)
-		p := rt.NewPipeline(ctx, db, tc.cache, stmts, true, rt.EnginePostgres)
-		p.QueueExec(1, lock, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, args(), nil)
-		f := rt.QueueRow[float64](p, 2, sum, rt.RenderInput{}, rt.MakeVariantKey(2, 0, 0, 0), nil, args(), nil,
-			func(s rt.RowScanner, d *float64) error { return s.Scan(d) })
+		stmts := genrt.NewTxStmtCache(tx)
+		p := genrt.NewPipeline(ctx, db, tc.cache, stmts, true, genrt.EnginePostgres)
+		p.QueueExec(1, lock, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, args(), nil)
+		f := genrt.QueueRow[float64](p, 2, sum, genrt.RenderInput{}, genrt.MakeVariantKey(2, 0, 0, 0), nil, args(), nil,
+			func(s genrt.RowScanner, d *float64) error { return s.Scan(d) })
 		err = p.Flush()
 		if tc.declined {
-			if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "session-settings") {
+			if !errors.Is(err, genrt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "session-settings") {
 				t.Errorf("%s: %v", tc.name, err)
 			}
 		} else if got, ferr := f.Get(); err != nil || ferr != nil || got != 0.30000000000000004 {
@@ -631,7 +631,7 @@ func lockThenRead(t *testing.T, ctx context.Context, db *sql.DB, table string) {
 			t.Fatal(err)
 		}
 	}
-	if n := fallback.Stats().FallbackReasons[rt.FallbackSession]; n != 1 {
+	if n := fallback.Stats().FallbackReasons[genrt.FallbackSession]; n != 1 {
 		t.Errorf("bad settings: %d fallbacks", n)
 	}
 }

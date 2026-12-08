@@ -33,7 +33,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 type condTokKind uint8
@@ -154,13 +154,13 @@ func (f sqlFamily) lexBlock(out []condTok, blk *parsedBlock) ([]condTok, error) 
 			continue
 		}
 		switch sl := blk.Slots[i]; sl.Kind {
-		case rt.SlotScalar, rt.SlotSlice, rt.SlotTupleSlice, rt.SlotOrder, rt.SlotSelectCols:
+		case genrt.SlotScalar, genrt.SlotSlice, genrt.SlotTupleSlice, genrt.SlotOrder, genrt.SlotSelectCols:
 			out = append(out, condTok{kind: ctParam, text: "?" + strconv.Itoa(sl.ParamIdx)})
-		case rt.SlotQuery:
+		case genrt.SlotQuery:
 			out = append(out, condTok{kind: ctQuery, text: "?query"})
-		case rt.SlotSeek:
+		case genrt.SlotSeek:
 			out = append(out, condTok{kind: ctSeek, text: "?seek"})
-		case rt.SlotOptBlock:
+		case genrt.SlotOptBlock:
 			if out, err = f.lexBlock(append(out, condTok{kind: ctOpenBlk}), sl.Inner); err != nil {
 				return nil, err
 			}
@@ -202,13 +202,13 @@ func (f sqlFamily) checkBlockJoins(blk *parsedBlock, before []string) ([]string,
 			continue
 		}
 		switch sl := blk.Slots[i]; sl.Kind {
-		case rt.SlotOptBlock:
+		case genrt.SlotOptBlock:
 			inside, err := f.checkBlockJoins(sl.Inner, before)
 			if err != nil {
 				return nil, err
 			}
 			before = slices.Compact(append(slices.Clip(before), inside...))
-		case rt.SlotScalar, rt.SlotSlice, rt.SlotTupleSlice, rt.SlotQuery, rt.SlotSeek, rt.SlotOrder, rt.SlotSelectCols:
+		case genrt.SlotScalar, genrt.SlotSlice, genrt.SlotTupleSlice, genrt.SlotQuery, genrt.SlotSeek, genrt.SlotOrder, genrt.SlotSelectCols:
 			if err := add("?"); err != nil {
 				return nil, err
 			}
@@ -1007,7 +1007,7 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 	}
 	if err != nil {
 		switch {
-		case cs.StmtVerb == rt.VerbSelect && !a.f.postgres: // no dialect but PostgreSQL's writes inside a SELECT
+		case cs.StmtVerb == genrt.VerbSelect && !a.f.postgres: // no dialect but PostgreSQL's writes inside a SELECT
 			if allow {
 				return unneeded
 			}

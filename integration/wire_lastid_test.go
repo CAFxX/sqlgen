@@ -10,13 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // lastIDString renders what a future's sql.Result says about the key and the affected rows.
-func lastIDString(f *runtime.ExecFuture) string {
+func lastIDString(f *sqlgen.ExecFuture) string {
 	res, err := f.Result()
 	if err != nil {
 		return "result: " + strings.ReplaceAll(err.Error(), "\n", " ")
@@ -75,7 +75,7 @@ func TestRealEngineMySQLLastInsertIDMatchesSequential(t *testing.T) {
 			{"several INSERTs and an UPDATE", true, func(p *myq.Pipeline) func() string {
 				a := p.FwdAutoInsert(1)
 				b := p.FwdAutoInsert(2)
-				u := p.FwdSetScore(runtime.Val(int64(5)), runtime.Val(int64(1)))
+				u := p.FwdSetScore(sqlgen.Val(int64(5)), sqlgen.Val(int64(1)))
 				c := p.FwdAutoInsert(3)
 				return func() string {
 					return strings.Join([]string{lastIDString(a), lastIDString(b), lastIDString(u), lastIDString(c)}, " | ")
@@ -105,7 +105,7 @@ func TestRealEngineMySQLLastInsertIDMatchesSequential(t *testing.T) {
 			}},
 			{"inside If branches", true, func(p *myq.Pipeline) func() string {
 				g := p.GetItem(1)
-				var in, out *runtime.ExecFuture
+				var in, out *sqlgen.ExecFuture
 				p.If(g.Found(), func(p *myq.Pipeline) { in = p.FwdAutoInsert(8) }).
 					Else(func(p *myq.Pipeline) { out = p.FwdAutoInsert(9) })
 				p.If(myq.GetItemWhere(g).ScoreAbove(1000), func(p *myq.Pipeline) { p.FwdAutoInsert(10) })
@@ -114,7 +114,7 @@ func TestRealEngineMySQLLastInsertIDMatchesSequential(t *testing.T) {
 			{"with value forwarding", true, func(p *myq.Pipeline) func() string {
 				a := p.FwdAutoInsert(7).AssertRows(1)
 				id := a.LastInsertIDArg()
-				c := p.FwdInsertItem(id, "auto", runtime.Val(int64(1))).AssertRows(1)
+				c := p.FwdInsertItem(id, "auto", sqlgen.Val(int64(1))).AssertRows(1)
 				return func() string { return lastIDString(a) + " | " + lastIDString(c) }
 			}},
 			{"a statement that reads LAST_INSERT_ID() itself runs sequentially", false, func(p *myq.Pipeline) func() string {
@@ -185,7 +185,7 @@ func TestRealEnginePostgresLastInsertIDIsUnavailable(t *testing.T) {
 		for _, wire := range []bool{false, true} {
 			mustExec(t, db, "DELETE FROM sg_items")
 			q := pgq.New(openWire(t, dsn, wire))
-			var a, b *runtime.ExecFuture
+			var a, b *sqlgen.ExecFuture
 			err := q.PipelineTx(ctxT(t), nil, func(p *pgq.Pipeline) error {
 				a = p.InsertItem(1, 1, "a", 1, "new")
 				b = p.InsertItem(2, 1, "b", 1, "new")
@@ -194,13 +194,13 @@ func TestRealEnginePostgresLastInsertIDIsUnavailable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, f := range []*runtime.ExecFuture{a, b} {
+			for _, f := range []*sqlgen.ExecFuture{a, b} {
 				res, err := f.Result()
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := res.LastInsertId(); err == nil || err.Error() != runtime.ErrLastInsertIDNotAvailable.Error() {
-					t.Fatalf("wire=%v: LastInsertId error = %v, want %v", wire, err, runtime.ErrLastInsertIDNotAvailable)
+				if _, err := res.LastInsertId(); err == nil || err.Error() != sqlgen.ErrLastInsertIDNotAvailable.Error() {
+					t.Fatalf("wire=%v: LastInsertId error = %v, want %v", wire, err, sqlgen.ErrLastInsertIDNotAvailable)
 				}
 				if n, err := res.RowsAffected(); n != 1 || err != nil {
 					t.Fatalf("wire=%v: RowsAffected = %d, %v", wire, n, err)

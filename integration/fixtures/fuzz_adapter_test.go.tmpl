@@ -8,12 +8,12 @@ import (
 	"iter"
 
 	"github.com/CAFxX/sqlgen/integration/<%.Pkg%>"
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 type <%.Pkg%>API struct{ q *<%.Pkg%>.Queries }
 
-func new<%.Title%>API(db *sql.DB, opts ...runtime.CacheOption) *<%.Pkg%>API {
+func new<%.Title%>API(db *sql.DB, opts ...sqlgen.CacheOption) *<%.Pkg%>API {
 	return &<%.Pkg%>API{q: <%.Pkg%>.New(db, opts...)}
 }
 
@@ -157,19 +157,19 @@ func pageArgs<%.Title%>(s fzPageArgs) (<%.Pkg%>.FzPageSeek, <%.Pkg%>.FzPageOrder
 func (a *<%.Pkg%>API) SearchV(ctx context.Context, s fzSearchArgs) fzVar {
 	opts := searchOpts<%.Title%>(s)
 	seq := func() iter.Seq2[<%.Pkg%>.FzRow, error] { return a.q.FzSearchSeq(ctx, s.Lo, opts...) }
-	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return sqlgen.AppendTo(dst, seq()) },
 		seq(), func(fn func(<%.Pkg%>.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *<%.Pkg%>API) PageV(ctx context.Context, s fzPageArgs) fzVar {
 	after, sort, opts := pageArgs<%.Title%>(s)
 	seq := func() iter.Seq2[<%.Pkg%>.FzRow, error] { return a.q.FzPageSeq(ctx, s.Lo, after, sort, s.Limit, opts...) }
-	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return sqlgen.AppendTo(dst, seq()) },
 		seq(), func(fn func(<%.Pkg%>.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *<%.Pkg%>API) ByIDsV(ctx context.Context, ids []int64) fzVar {
-	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByIDsSeq(ctx, ids)) },
+	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return sqlgen.AppendTo(dst, a.q.FzByIDsSeq(ctx, ids)) },
 		a.q.FzByIDsSeq(ctx, ids), func(fn func(<%.Pkg%>.FzRow) error) error { return eachSeq(a.q.FzByIDsSeq(ctx, ids), fn) })
 }
 
@@ -178,7 +178,7 @@ func (a *<%.Pkg%>API) ByKeysV(ctx context.Context, keys [][2]int64) fzVar {
 	for i, k := range keys {
 		ks[i] = <%.Pkg%>.FzKey{Grp: k[0], K1: k[1]}
 	}
-	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByKeysSeq(ctx, ks)) },
+	return var<%.Title%>(func(dst []<%.Pkg%>.FzRow) ([]<%.Pkg%>.FzRow, error) { return sqlgen.AppendTo(dst, a.q.FzByKeysSeq(ctx, ks)) },
 		a.q.FzByKeysSeq(ctx, ks), func(fn func(<%.Pkg%>.FzRow) error) error { return eachSeq(a.q.FzByKeysSeq(ctx, ks), fn) })
 }
 
@@ -321,9 +321,9 @@ func (a *<%.Pkg%>API) Narrow(ctx context.Context, minID int64, byGrp bool, grp i
 	return out, err
 }
 
-func buildSub<%.Title%>(s *fzSub) runtime.Query {
+func buildSub<%.Title%>(s *fzSub) sqlgen.Query {
 	if s == nil {
-		return runtime.Query{}
+		return sqlgen.Query{}
 	}
 	if s.Note {
 		var opts []<%.Pkg%>.FzSubNoteOption
@@ -428,7 +428,7 @@ func (a *<%.Pkg%>API) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]
 	case 1:
 		return outs<%.Title%>(a.q.FzInsertRetStream(ctx, src))
 	case 2:
-		return outs<%.Title%>(runtime.AppendTo(nil, a.q.FzInsertRetStreamSeq(ctx, src)))
+		return outs<%.Title%>(sqlgen.AppendTo(nil, a.q.FzInsertRetStreamSeq(ctx, src)))
 	}
 	return outs<%.Title%>(a.q.FzInsertRet(ctx, toNews<%.Title%>(rows)))
 }

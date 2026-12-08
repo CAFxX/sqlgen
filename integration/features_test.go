@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func pgOnly(t *testing.T, e engine) {
@@ -68,7 +68,7 @@ func TestRealEngineReturningVariantsAgree(t *testing.T) {
 		variants := []variant{
 			{"Base", func(r []pgq.NewItem) ([]pgq.Written, error) { return q.UpsertItemsReturning(ctx, r) }},
 			{"AppendTo", func(r []pgq.NewItem) ([]pgq.Written, error) {
-				return runtime.AppendTo(make([]pgq.Written, 0, 4), q.UpsertItemsReturningSeq(ctx, r))
+				return sqlgen.AppendTo(make([]pgq.Written, 0, 4), q.UpsertItemsReturningSeq(ctx, r))
 			}},
 			{"Seq", func(r []pgq.NewItem) ([]pgq.Written, error) {
 				return collectSeq(t, q.UpsertItemsReturningSeq(ctx, r)), nil

@@ -34,12 +34,12 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // ---- engines, seed, rng, failure reporting ----
 
-var sqliteEngine = engine{name: "sqlite", driver: "sqlite", family: famSQLite, dialect: rt.DialectQuestion}
+var sqliteEngine = engine{name: "sqlite", driver: "sqlite", family: famSQLite, dialect: genrt.DialectQuestion}
 
 // forEachFuzzEngine runs fn on every configured server engine and on SQLite (an in-process file database, so
 // it needs no DSN and also runs in the hermetic `go test`; SQLGEN_ENGINES must name it when set). The
@@ -461,7 +461,7 @@ func (a fzSearchArgs) match(r fzRow) bool {
 }
 
 // emptySlice reports whether an enabled slice parameter is empty (the statement must then fail with
-// runtime.ErrEmptySliceParam without touching the database).
+// sqlgen.ErrEmptySliceParam without touching the database).
 func (a fzSearchArgs) emptySlice() bool {
 	return (a.ByGrps && len(a.Grps) == 0) || (a.ByTags && len(a.Tags) == 0) || (a.ByPairs && len(a.Pairs) == 0)
 }

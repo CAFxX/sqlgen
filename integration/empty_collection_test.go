@@ -3,7 +3,7 @@ package integration
 // Empty collections. An empty multi-row VALUES collection that is the row source of an INSERT is a
 // successful no-op (exec: RowsAffected 0; many: no rows; nothing is sent, no transaction is opened).
 // Every other empty collection (IN lists, tuple IN lists, a VALUES list that is not the INSERT row
-// source) stays runtime.ErrEmptySliceParam. The no-op is observed at the database/sql driver boundary
+// source) stays sqlgen.ErrEmptySliceParam. The no-op is observed at the database/sql driver boundary
 // (statements, prepares and transactions are counted) so "nothing is sent" is asserted, not inferred.
 
 import (
@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // driverOps counts what reaches the driver: executes, queries, prepares and transaction begins.
@@ -174,33 +174,33 @@ func TestRealEngineEmptyCollections(t *testing.T) {
 		}
 
 		// Every other empty collection is still an error: IN list, tuple IN list, UPDATE / DELETE ... IN.
-		if _, err := a.ByIDs(ctx, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if _, err := a.ByIDs(ctx, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("empty IN list (SELECT): err = %v, want ErrEmptySliceParam", err)
 		}
-		if _, err := a.ByKeys(ctx, [][2]int64{}); !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if _, err := a.ByKeys(ctx, [][2]int64{}); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("empty tuple IN list: err = %v, want ErrEmptySliceParam", err)
 		}
-		if _, err := a.Bump(ctx, 1, nil, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if _, err := a.Bump(ctx, 1, nil, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("empty IN list (UPDATE): err = %v, want ErrEmptySliceParam", err)
 		}
-		if _, err := a.Delete(ctx, []int64{}, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if _, err := a.Delete(ctx, []int64{}, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("empty IN list (DELETE): err = %v, want ErrEmptySliceParam", err)
 		}
 		if retID {
-			if _, err := ret.DeleteRet(ctx, nil, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+			if _, err := ret.DeleteRet(ctx, nil, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 				t.Errorf("empty IN list (DELETE RETURNING): err = %v, want ErrEmptySliceParam", err)
 			}
 		}
 		for name, v := range map[string]fzVar{"ByIDsV": a.ByIDsV(ctx, nil), "ByKeysV": a.ByKeysV(ctx, nil)} {
-			if _, err := v.Into(0, 0); !errors.Is(err, runtime.ErrEmptySliceParam) {
+			if _, err := v.Into(0, 0); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 				t.Errorf("%s AppendTo: err = %v, want ErrEmptySliceParam", name, err)
 			}
 			for _, err := range v.Seq() {
-				if !errors.Is(err, runtime.ErrEmptySliceParam) {
+				if !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 					t.Errorf("%s Seq: err = %v, want ErrEmptySliceParam", name, err)
 				}
 			}
-			if err := v.Each(func(fzRow) error { return nil }); !errors.Is(err, runtime.ErrEmptySliceParam) {
+			if err := v.Each(func(fzRow) error { return nil }); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 				t.Errorf("%s Each: err = %v, want ErrEmptySliceParam", name, err)
 			}
 		}
@@ -222,7 +222,7 @@ func TestRealEngineChunkedInsertRollsBackOnMidChunkFailure(t *testing.T) {
 	forEachFuzzEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
 		f := newFz(t, e, db, seed)
-		a, ret := newFzAPI(e, db, runtime.WithMaxBatchParams(2*fzNumCols)) // 2 rows per chunk
+		a, ret := newFzAPI(e, db, sqlgen.WithMaxBatchParams(2*fzNumCols)) // 2 rows per chunk
 		defer a.Close()
 		retID, _ := fzRetSupport(e)
 		for _, order := range []int{0, 1, 2} {

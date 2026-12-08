@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // The SelectCols row projection is available in both argument styles: a struct-style statement carries the
@@ -45,8 +45,8 @@ func TestPositionalSelectColsProjectsColumns(t *testing.T) {
 		t.Fatalf("all columns = %+v, %v; want %+v", got, err, full)
 	}
 	// Bits outside the statement's columns are an error (not silently ignored), and nothing is queried.
-	if _, err := q.GetUserByID(ctx, 2, GetUserByIDCols(1<<40)); !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Fatalf("out-of-range mask: err = %v, want runtime.ErrInvalidArgument", err)
+	if _, err := q.GetUserByID(ctx, 2, GetUserByIDCols(1<<40)); !errors.Is(err, sqlgen.ErrInvalidArgument) {
+		t.Fatalf("out-of-range mask: err = %v, want sqlgen.ErrInvalidArgument", err)
 	}
 
 	rows, err := q.ListUsersByIDs(ctx, []int64{3, 1}, ListUsersByIDsColID, ListUsersByIDsColScore)
@@ -81,7 +81,7 @@ func TestPositionalSelectColsProjectsColumns(t *testing.T) {
 	if got, err := futMany.Get(); err != nil || len(got) != 2 || got[0] != (User{Bio: "bio"}) {
 		t.Fatalf("pipeline many projected = %+v, %v", got, err)
 	}
-	if qa, qb := GetUserByIDQuery(1), GetUserByIDQuery(1, GetUserByIDColID); rt.QueryShapeTag(qa) == rt.QueryShapeTag(qb) {
+	if qa, qb := GetUserByIDQuery(1), GetUserByIDQuery(1, GetUserByIDColID); genrt.QueryShapeTag(qa) == genrt.QueryShapeTag(qb) {
 		t.Fatal("projected and default queries share a shape tag")
 	}
 }

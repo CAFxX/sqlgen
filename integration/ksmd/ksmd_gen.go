@@ -5,37 +5,37 @@ package ksmd
 import (
 	"context"
 	"database/sql"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"iter"
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = rt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV4
 
-const sqlDialect = rt.DialectQuestion
-const sqlEngine = rt.EngineMariaDB
+const sqlDialect = genrt.DialectQuestion
+const sqlEngine = genrt.EngineMariaDB
 
 // Queries executes strongly-typed SQL statements backed by a two-tier adaptive statement cache.
 type Queries struct {
 	db          *sql.DB
-	cache       *rt.StmtCache
-	txCache     *rt.TxStmtCache
+	cache       *genrt.StmtCache
+	txCache     *genrt.TxStmtCache
 	usePrepared bool
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
 // WithTx and WithPrepared share it.
-func New(db *sql.DB, opts ...runtime.CacheOption) *Queries {
+func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 	return &Queries{
 		db:          db,
-		cache:       rt.NewStmtCache(opts...),
+		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
 	}
 }
 
 // CacheStats returns aggregated telemetry across all 16 statement cache shards.
-func (q *Queries) CacheStats() runtime.CacheStats { return q.cache.Stats() }
+func (q *Queries) CacheStats() sqlgen.CacheStats { return q.cache.Stats() }
 
 // Close closes the underlying StmtCache.
 func (q *Queries) Close() error {
@@ -66,18 +66,18 @@ func (q *Queries) Tx() *sql.Tx {
 // WithTx returns a Queries view bound to tx with safe ManagedStmt reference tracking. tx must not be nil.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	cp := *q
-	cp.txCache = rt.NewTxStmtCache(tx)
+	cp.txCache = genrt.NewTxStmtCache(tx)
 	return &cp
 }
 
 // InTx executes fn inside a database transaction with optional retry policy. Called on a view that is
 // already in a transaction (WithTx, or the *Queries of an enclosing InTx) it runs fn in that transaction
 // and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.
-func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...runtime.TxOption) error {
+func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *rt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -86,21 +86,21 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 
 // Pipeline queues strongly-typed SQL operations for single-roundtrip execution or sequential fallback.
 type Pipeline struct {
-	p *rt.Pipeline
+	p *genrt.Pipeline
 	q *Queries // nil for a view made by WrapPipeline
 }
 
 // Pipeline creates a new Pipeline bound to ctx.
 func (q *Queries) Pipeline(ctx context.Context) *Pipeline {
-	return &Pipeline{p: rt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
+	return &Pipeline{p: genrt.NewPipeline(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine), q: q}
 }
 
 // PipelineTx executes a transactional pipeline batch with optional retry policy.
-func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...runtime.TxOption) error {
+func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Pipeline) error, opts ...sqlgen.TxOption) error {
 	if fn == nil {
-		return runtime.ErrNilArgument
+		return sqlgen.ErrNilArgument
 	}
-	return rt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *rt.Pipeline) error {
+	return genrt.RunPipelineTx(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine, txOpts, opts, func(p *genrt.Pipeline) error {
 		return fn(&Pipeline{p: p, q: q})
 	})
 }
@@ -108,16 +108,16 @@ func (q *Queries) PipelineTx(ctx context.Context, txOpts *sql.TxOptions, fn func
 // WrapPipeline returns this package's view of p, a pipeline (or If arm) of another generated package
 // (pass its Runtime()): the operations queued on the view join p, in queue order, in p's transaction
 // and round trip. p keeps its database, transaction, cache and lifecycle; the view cannot Flush it. An
-// operation fails the pipeline with runtime.ErrInvalidArgument when p runs on another engine.
-func WrapPipeline(p *runtime.Pipeline) *Pipeline {
-	if !rt.ValidPipeline((*rt.Pipeline)(p)) {
-		panic("sqlgen: WrapPipeline of a nil or zero *runtime.Pipeline: pass the Runtime() of a pipeline")
+// operation fails the pipeline with sqlgen.ErrInvalidArgument when p runs on another engine.
+func WrapPipeline(p *sqlgen.Pipeline) *Pipeline {
+	if !genrt.ValidPipeline((*genrt.Pipeline)(p)) {
+		panic("sqlgen: WrapPipeline of a nil or zero *sqlgen.Pipeline: pass the Runtime() of a pipeline")
 	}
-	return &Pipeline{p: (*rt.Pipeline)(p)}
+	return &Pipeline{p: (*genrt.Pipeline)(p)}
 }
 
 // Runtime returns the pipeline pl queues on, for the WrapPipeline of another generated package.
-func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }
+func (pl *Pipeline) Runtime() *sqlgen.Pipeline { return (*sqlgen.Pipeline)(pl.p) }
 
 // Abort fails the pipeline with err when the operation runs (inside an If arm: when the arm is taken);
 // the transaction rolls back, or, inside a Try block, that block does.
@@ -127,7 +127,7 @@ func (pl *Pipeline) Abort(err error) { pl.p.Abort(err) }
 // WrapPipeline cannot flush: the pipeline's owner does.
 func (pl *Pipeline) Flush() error {
 	if pl.q == nil {
-		return rt.RefuseViewFlush(pl.p)
+		return genrt.RefuseViewFlush(pl.p)
 	}
 	return pl.p.Flush()
 }
@@ -135,19 +135,19 @@ func (pl *Pipeline) Flush() error {
 // If starts an If chain on pl: fn queues the arm's operations on the handle it receives, which runs
 // them only when cond holds. That handle can queue only while fn runs, and no other handle can meanwhile.
 // Add arms with ElseIf and Else (at most one arm runs); Taken(i) reports which one ran.
-func (pl *Pipeline) If(cond runtime.PipelineCond, fn func(*Pipeline)) *runtime.IfChain[*Pipeline] {
-	return (*runtime.IfChain[*Pipeline])(rt.If(pl.p, rt.PipelineCond(cond), fn, pl.arm))
+func (pl *Pipeline) If(cond sqlgen.PipelineCond, fn func(*Pipeline)) *sqlgen.IfChain[*Pipeline] {
+	return (*sqlgen.IfChain[*Pipeline])(genrt.If(pl.p, genrt.PipelineCond(cond), fn, pl.arm))
 }
 
 // Try queues a Try block on pl: fn queues the operations of its body on the handle it receives, and their
 // writes stand only if all of them succeed. A failed assertion, an Abort or an unresolved forwarded argument
 // rolls the block back, runs the alternative added with Else, and lets the pipeline go on; any other error
 // fails the pipeline. Err says what became of the block once the pipeline ran.
-func (pl *Pipeline) Try(fn func(*Pipeline)) *runtime.Try[*Pipeline] {
-	return (*runtime.Try[*Pipeline])(rt.QueueTry(pl.p, fn, pl.arm))
+func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
+	return (*sqlgen.Try[*Pipeline])(genrt.QueueTry(pl.p, fn, pl.arm))
 }
 
-func (pl *Pipeline) arm(h *rt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
+func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
 // KsAliasRow is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
@@ -183,7 +183,7 @@ type KsQualifiedRow struct {
 
 // KsAliasCols selects output columns of KsAlias: OR the KsAliasCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type KsAliasCols uint64
 
 const (
@@ -200,8 +200,8 @@ type KsAliasOrderCol uint8
 // KsAliasOrderTerm is a sort column with a direction, accepted by KsAliasOrderOf.
 type KsAliasOrderTerm uint8
 
-func (c KsAliasOrderCol) Asc() KsAliasOrderTerm  { return KsAliasOrderTerm(rt.Asc(uint8(c))) }
-func (c KsAliasOrderCol) Desc() KsAliasOrderTerm { return KsAliasOrderTerm(rt.Desc(uint8(c))) }
+func (c KsAliasOrderCol) Asc() KsAliasOrderTerm  { return KsAliasOrderTerm(genrt.Asc(uint8(c))) }
+func (c KsAliasOrderCol) Desc() KsAliasOrderTerm { return KsAliasOrderTerm(genrt.Desc(uint8(c))) }
 
 const (
 	KsAliasOrderByScore KsAliasOrderCol = 0
@@ -212,19 +212,19 @@ const (
 
 // KsAliasOrder is the sort of KsAlias, built by KsAliasOrderOf. The zero KsAliasOrder is the order the statement lists:
 // every sort column, in that order, ascending. A cursor (KsAliasSeek) is only valid with the order it was built under.
-type KsAliasOrder struct{ o rt.Order }
+type KsAliasOrder struct{ o genrt.Order }
 
 // KsAliasOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
 // tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
+// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.
 func KsAliasOrderOf(terms ...KsAliasOrderTerm) KsAliasOrder {
-	return KsAliasOrder{rt.PackOrder(4, terms...)}
+	return KsAliasOrder{genrt.PackOrder(4, terms...)}
 }
 
 // KsAliasSeek is the keyset cursor of KsAlias: the position after one row in the sort order it was built with
 // (KsAliasSeekAfter, KsAliasSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type KsAliasSeek struct{ s rt.Seek }
+// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.
+type KsAliasSeek struct{ s genrt.Seek }
 
 // KsAliasSeekKey holds the values of the sort columns (score, label, a_id, b_id) of the row a page follows, for
 // example the values of a decoded page token. Pass it to KsAliasSeekAt.
@@ -237,13 +237,13 @@ type KsAliasSeekKey struct {
 
 // KsAliasSeekAt returns the cursor positioned after the row with the sort column values key, in order.
 func KsAliasSeekAt(order KsAliasOrder, key KsAliasSeekKey) KsAliasSeek {
-	return KsAliasSeek{rt.NewSeek(order.o, []any{key.Score, key.Label, key.AID, key.BID})}
+	return KsAliasSeek{genrt.NewSeek(order.o, []any{key.Score, key.Label, key.AID, key.BID})}
 }
 
 // KsAliasSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
 // when the rows are sorted by order. Use it with that same order as the statement's sort.
 func KsAliasSeekAfter(row KsAliasRow, order KsAliasOrder) KsAliasSeek {
-	return KsAliasSeek{rt.NewSeek(order.o, []any{row.Score, row.Label, row.AID, row.BID})}
+	return KsAliasSeek{genrt.NewSeek(order.o, []any{row.Score, row.Label, row.AID, row.BID})}
 }
 
 type KsAliasParams struct {
@@ -253,20 +253,20 @@ type KsAliasParams struct {
 	SelectCols KsAliasCols
 }
 
-var descKsAlias = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descKsAlias = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:       "KsAlias",
 	Package:    "ksmd",
-	StmtVerb:   rt.VerbSelect,
+	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(b.score)", "(a.label)", "(a.id)", "(b.id)"},
 	Segments:   []string{"SELECT ", "\n", "FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSeek},
-		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
-		{Kind: rt.SlotScalar},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSeek},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotOrder},
+		{Kind: genrt.SlotScalar},
 	},
 	SelectColExprs: []string{"b.id AS b_id", "a.id AS a_id", "b.score", "a.label"},
 	OrderCols:      []string{"score", "label", "a_id", "b_id"},
@@ -274,29 +274,29 @@ var descKsAlias = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	SeekExprs:      []string{"b.score", "a.label", "a.id", "b.id"},
 })
 
-func expandKsAliasParams(dst *[]any, dialect rt.Dialect, p KsAliasParams) error {
+func expandKsAliasParams(dst *[]any, dialect genrt.Dialect, p KsAliasParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ksmd.KsAlias", uint64(p.SelectCols), uint64(KsAliasColsAll)); err != nil {
+	if err := genrt.CheckCols("ksmd.KsAlias", uint64(p.SelectCols), uint64(KsAliasColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "ksmd.KsAlias", "After", "Sort", descKsAlias.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := genrt.AppendSeekArgs(dst, dialect, "ksmd.KsAlias", "After", "Sort", descKsAlias.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("ksmd.KsAlias", "Sort", descKsAlias.OrderCols, p.Sort.o); err != nil {
+	if err := genrt.CheckOrder("ksmd.KsAlias", "Sort", descKsAlias.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandKsAliasArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandKsAliasArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandKsAliasParams(dst, dialect, params.(KsAliasParams))
 }
 
-func computeKsAliasKey(p KsAliasParams) (rt.VariantKey, uint64, uint64, int) {
+func computeKsAliasKey(p KsAliasParams) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & KsAliasColsAll)
@@ -307,26 +307,26 @@ func computeKsAliasKey(p KsAliasParams) (rt.VariantKey, uint64, uint64, int) {
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
 	hasSeek = p.After.s.IsActive()
 	orderSpec = p.Sort.o
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descKsAlias.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descKsAlias.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// KsAliasQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func KsAliasQuery(p KsAliasParams) runtime.Query {
+// KsAliasQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func KsAliasQuery(p KsAliasParams) sqlgen.Query {
 	_, colMask, flagMask, _ := computeKsAliasKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	return rt.NewQuery(descKsAlias, in, p, expandKsAliasArgs)
+	return genrt.NewQuery(descKsAlias, in, p, expandKsAliasArgs)
 }
 
 func scanKsAliasRow(scanner interface{ Scan(...any) error }, dst *KsAliasRow, colMask uint64) error {
@@ -363,7 +363,7 @@ func scanKsAliasRow(scanner interface{ Scan(...any) error }, dst *KsAliasRow, co
 }
 
 func (q *Queries) KsAlias(ctx context.Context, p KsAliasParams) ([]KsAliasRow, error) {
-	return runtime.AppendTo(nil, q.KsAliasSeq(ctx, p))
+	return sqlgen.AppendTo(nil, q.KsAliasSeq(ctx, p))
 }
 
 func (q *Queries) KsAliasSeq(ctx context.Context, p KsAliasParams) iter.Seq2[KsAliasRow, error] {
@@ -371,29 +371,29 @@ func (q *Queries) KsAliasSeq(ctx context.Context, p KsAliasParams) iter.Seq2[KsA
 		var zero KsAliasRow
 		vk, colMask, flagMask, approxArgs := computeKsAliasKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandKsAliasParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsAlias.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsAlias, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsAlias.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsAlias, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsAliasRow
 		for sqlRows.Next() {
 			if err := scanKsAliasRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -402,32 +402,32 @@ func (q *Queries) KsAliasSeq(ctx context.Context, p KsAliasParams) iter.Seq2[KsA
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) KsAlias(p KsAliasParams) *runtime.SliceFuture[KsAliasRow] {
+func (pl *Pipeline) KsAlias(p KsAliasParams) *sqlgen.SliceFuture[KsAliasRow] {
 	vk, colMask, flagMask, approxArgs := computeKsAliasKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandKsAliasParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	fut := rt.QueueSlice(pl.p, descKsAlias.StmtID, descKsAlias, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *KsAliasRow) error { return scanKsAliasRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descKsAlias.StmtID, descKsAlias, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *KsAliasRow) error { return scanKsAliasRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[KsAliasRow])(fut)
+	return (*sqlgen.SliceFuture[KsAliasRow])(fut)
 }
 
 // KsExprCols selects output columns of KsExpr: OR the KsExprCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type KsExprCols uint64
 
 const (
@@ -443,8 +443,8 @@ type KsExprOrderCol uint8
 // KsExprOrderTerm is a sort column with a direction, accepted by KsExprOrderOf.
 type KsExprOrderTerm uint8
 
-func (c KsExprOrderCol) Asc() KsExprOrderTerm  { return KsExprOrderTerm(rt.Asc(uint8(c))) }
-func (c KsExprOrderCol) Desc() KsExprOrderTerm { return KsExprOrderTerm(rt.Desc(uint8(c))) }
+func (c KsExprOrderCol) Asc() KsExprOrderTerm  { return KsExprOrderTerm(genrt.Asc(uint8(c))) }
+func (c KsExprOrderCol) Desc() KsExprOrderTerm { return KsExprOrderTerm(genrt.Desc(uint8(c))) }
 
 const (
 	KsExprOrderByLbl KsExprOrderCol = 0
@@ -454,19 +454,19 @@ const (
 
 // KsExprOrder is the sort of KsExpr, built by KsExprOrderOf. The zero KsExprOrder is the order the statement lists:
 // every sort column, in that order, ascending. A cursor (KsExprSeek) is only valid with the order it was built under.
-type KsExprOrder struct{ o rt.Order }
+type KsExprOrder struct{ o genrt.Order }
 
 // KsExprOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
 // tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
+// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.
 func KsExprOrderOf(terms ...KsExprOrderTerm) KsExprOrder {
-	return KsExprOrder{rt.PackOrder(3, terms...)}
+	return KsExprOrder{genrt.PackOrder(3, terms...)}
 }
 
 // KsExprSeek is the keyset cursor of KsExpr: the position after one row in the sort order it was built with
 // (KsExprSeekAfter, KsExprSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type KsExprSeek struct{ s rt.Seek }
+// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.
+type KsExprSeek struct{ s genrt.Seek }
 
 // KsExprSeekKey holds the values of the sort columns (lbl, rnk, id) of the row a page follows, for
 // example the values of a decoded page token. Pass it to KsExprSeekAt.
@@ -478,13 +478,13 @@ type KsExprSeekKey struct {
 
 // KsExprSeekAt returns the cursor positioned after the row with the sort column values key, in order.
 func KsExprSeekAt(order KsExprOrder, key KsExprSeekKey) KsExprSeek {
-	return KsExprSeek{rt.NewSeek(order.o, []any{key.Lbl, key.Rnk, key.ID})}
+	return KsExprSeek{genrt.NewSeek(order.o, []any{key.Lbl, key.Rnk, key.ID})}
 }
 
 // KsExprSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
 // when the rows are sorted by order. Use it with that same order as the statement's sort.
 func KsExprSeekAfter(row KsExprRow, order KsExprOrder) KsExprSeek {
-	return KsExprSeek{rt.NewSeek(order.o, []any{row.Lbl, row.Rnk, row.ID})}
+	return KsExprSeek{genrt.NewSeek(order.o, []any{row.Lbl, row.Rnk, row.ID})}
 }
 
 type KsExprParams struct {
@@ -494,49 +494,49 @@ type KsExprParams struct {
 	SelectCols KsExprCols
 }
 
-var descKsExpr = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descKsExpr = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:       "KsExpr",
 	Package:    "ksmd",
-	StmtVerb:   rt.VerbSelect,
+	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(COALESCE(a.label, 'z'))", "((b.score * 10 + a.grp))", "(b.id)"},
 	Segments:   []string{"SELECT ", "\n", "FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSeek},
-		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
-		{Kind: rt.SlotScalar},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSeek},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotOrder},
+		{Kind: genrt.SlotScalar},
 	},
 	SelectColExprs: []string{"b.id AS id", "(b.score * 10 + a.grp) AS rnk", "COALESCE(a.label, 'z') AS lbl"},
 	OrderCols:      []string{"lbl", "rnk", "id"},
 	SeekExprs:      []string{"(COALESCE(a.label, 'z'))", "(b.score * 10 + a.grp)", "b.id"},
 })
 
-func expandKsExprParams(dst *[]any, dialect rt.Dialect, p KsExprParams) error {
+func expandKsExprParams(dst *[]any, dialect genrt.Dialect, p KsExprParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ksmd.KsExpr", uint64(p.SelectCols), uint64(KsExprColsAll)); err != nil {
+	if err := genrt.CheckCols("ksmd.KsExpr", uint64(p.SelectCols), uint64(KsExprColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "ksmd.KsExpr", "After", "Sort", descKsExpr.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := genrt.AppendSeekArgs(dst, dialect, "ksmd.KsExpr", "After", "Sort", descKsExpr.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("ksmd.KsExpr", "Sort", descKsExpr.OrderCols, p.Sort.o); err != nil {
+	if err := genrt.CheckOrder("ksmd.KsExpr", "Sort", descKsExpr.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandKsExprArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandKsExprArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandKsExprParams(dst, dialect, params.(KsExprParams))
 }
 
-func computeKsExprKey(p KsExprParams) (rt.VariantKey, uint64, uint64, int) {
+func computeKsExprKey(p KsExprParams) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & KsExprColsAll)
@@ -547,26 +547,26 @@ func computeKsExprKey(p KsExprParams) (rt.VariantKey, uint64, uint64, int) {
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
 	hasSeek = p.After.s.IsActive()
 	orderSpec = p.Sort.o
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descKsExpr.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descKsExpr.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// KsExprQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func KsExprQuery(p KsExprParams) runtime.Query {
+// KsExprQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func KsExprQuery(p KsExprParams) sqlgen.Query {
 	_, colMask, flagMask, _ := computeKsExprKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	return rt.NewQuery(descKsExpr, in, p, expandKsExprArgs)
+	return genrt.NewQuery(descKsExpr, in, p, expandKsExprArgs)
 }
 
 func scanKsExprRow(scanner interface{ Scan(...any) error }, dst *KsExprRow, colMask uint64) error {
@@ -599,7 +599,7 @@ func scanKsExprRow(scanner interface{ Scan(...any) error }, dst *KsExprRow, colM
 }
 
 func (q *Queries) KsExpr(ctx context.Context, p KsExprParams) ([]KsExprRow, error) {
-	return runtime.AppendTo(nil, q.KsExprSeq(ctx, p))
+	return sqlgen.AppendTo(nil, q.KsExprSeq(ctx, p))
 }
 
 func (q *Queries) KsExprSeq(ctx context.Context, p KsExprParams) iter.Seq2[KsExprRow, error] {
@@ -607,29 +607,29 @@ func (q *Queries) KsExprSeq(ctx context.Context, p KsExprParams) iter.Seq2[KsExp
 		var zero KsExprRow
 		vk, colMask, flagMask, approxArgs := computeKsExprKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandKsExprParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsExpr.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsExpr, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsExpr.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsExpr, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsExprRow
 		for sqlRows.Next() {
 			if err := scanKsExprRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -638,32 +638,32 @@ func (q *Queries) KsExprSeq(ctx context.Context, p KsExprParams) iter.Seq2[KsExp
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) KsExpr(p KsExprParams) *runtime.SliceFuture[KsExprRow] {
+func (pl *Pipeline) KsExpr(p KsExprParams) *sqlgen.SliceFuture[KsExprRow] {
 	vk, colMask, flagMask, approxArgs := computeKsExprKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandKsExprParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	fut := rt.QueueSlice(pl.p, descKsExpr.StmtID, descKsExpr, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *KsExprRow) error { return scanKsExprRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descKsExpr.StmtID, descKsExpr, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *KsExprRow) error { return scanKsExprRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[KsExprRow])(fut)
+	return (*sqlgen.SliceFuture[KsExprRow])(fut)
 }
 
 // KsSharedCols selects output columns of KsShared: OR the KsSharedCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type KsSharedCols uint64
 
 const (
@@ -679,8 +679,8 @@ type KsSharedOrderCol uint8
 // KsSharedOrderTerm is a sort column with a direction, accepted by KsSharedOrderOf.
 type KsSharedOrderTerm uint8
 
-func (c KsSharedOrderCol) Asc() KsSharedOrderTerm  { return KsSharedOrderTerm(rt.Asc(uint8(c))) }
-func (c KsSharedOrderCol) Desc() KsSharedOrderTerm { return KsSharedOrderTerm(rt.Desc(uint8(c))) }
+func (c KsSharedOrderCol) Asc() KsSharedOrderTerm  { return KsSharedOrderTerm(genrt.Asc(uint8(c))) }
+func (c KsSharedOrderCol) Desc() KsSharedOrderTerm { return KsSharedOrderTerm(genrt.Desc(uint8(c))) }
 
 const (
 	KsSharedOrderByGrp   KsSharedOrderCol = 0
@@ -690,19 +690,19 @@ const (
 
 // KsSharedOrder is the sort of KsShared, built by KsSharedOrderOf. The zero KsSharedOrder is the order the statement lists:
 // every sort column, in that order, ascending. A cursor (KsSharedSeek) is only valid with the order it was built under.
-type KsSharedOrder struct{ o rt.Order }
+type KsSharedOrder struct{ o genrt.Order }
 
 // KsSharedOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
 // tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
+// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.
 func KsSharedOrderOf(terms ...KsSharedOrderTerm) KsSharedOrder {
-	return KsSharedOrder{rt.PackOrder(3, terms...)}
+	return KsSharedOrder{genrt.PackOrder(3, terms...)}
 }
 
 // KsSharedSeek is the keyset cursor of KsShared: the position after one row in the sort order it was built with
 // (KsSharedSeekAfter, KsSharedSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type KsSharedSeek struct{ s rt.Seek }
+// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.
+type KsSharedSeek struct{ s genrt.Seek }
 
 // KsSharedSeekKey holds the values of the sort columns (grp, score, id) of the row a page follows, for
 // example the values of a decoded page token. Pass it to KsSharedSeekAt.
@@ -714,13 +714,13 @@ type KsSharedSeekKey struct {
 
 // KsSharedSeekAt returns the cursor positioned after the row with the sort column values key, in order.
 func KsSharedSeekAt(order KsSharedOrder, key KsSharedSeekKey) KsSharedSeek {
-	return KsSharedSeek{rt.NewSeek(order.o, []any{key.Grp, key.Score, key.ID})}
+	return KsSharedSeek{genrt.NewSeek(order.o, []any{key.Grp, key.Score, key.ID})}
 }
 
 // KsSharedSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
 // when the rows are sorted by order. Use it with that same order as the statement's sort.
 func KsSharedSeekAfter(row KsSharedRow, order KsSharedOrder) KsSharedSeek {
-	return KsSharedSeek{rt.NewSeek(order.o, []any{row.Grp, row.Score, row.ID})}
+	return KsSharedSeek{genrt.NewSeek(order.o, []any{row.Grp, row.Score, row.ID})}
 }
 
 type KsSharedParams struct {
@@ -730,20 +730,20 @@ type KsSharedParams struct {
 	SelectCols KsSharedCols
 }
 
-var descKsShared = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descKsShared = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:       "KsShared",
 	Package:    "ksmd",
-	StmtVerb:   rt.VerbSelect,
+	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(a.grp)", "(b.score)", "(b.id)"},
 	Segments:   []string{"SELECT ", "\n", "FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSeek},
-		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
-		{Kind: rt.SlotScalar},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSeek},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotOrder},
+		{Kind: genrt.SlotScalar},
 	},
 	SelectColExprs: []string{"a.grp", "b.score", "b.id"},
 	OrderCols:      []string{"grp", "score", "id"},
@@ -751,29 +751,29 @@ var descKsShared = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
 	SeekExprs:      []string{"a.grp", "b.score", "b.id"},
 })
 
-func expandKsSharedParams(dst *[]any, dialect rt.Dialect, p KsSharedParams) error {
+func expandKsSharedParams(dst *[]any, dialect genrt.Dialect, p KsSharedParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ksmd.KsShared", uint64(p.SelectCols), uint64(KsSharedColsAll)); err != nil {
+	if err := genrt.CheckCols("ksmd.KsShared", uint64(p.SelectCols), uint64(KsSharedColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "ksmd.KsShared", "After", "Sort", descKsShared.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := genrt.AppendSeekArgs(dst, dialect, "ksmd.KsShared", "After", "Sort", descKsShared.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("ksmd.KsShared", "Sort", descKsShared.OrderCols, p.Sort.o); err != nil {
+	if err := genrt.CheckOrder("ksmd.KsShared", "Sort", descKsShared.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandKsSharedArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandKsSharedArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandKsSharedParams(dst, dialect, params.(KsSharedParams))
 }
 
-func computeKsSharedKey(p KsSharedParams) (rt.VariantKey, uint64, uint64, int) {
+func computeKsSharedKey(p KsSharedParams) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & KsSharedColsAll)
@@ -784,26 +784,26 @@ func computeKsSharedKey(p KsSharedParams) (rt.VariantKey, uint64, uint64, int) {
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
 	hasSeek = p.After.s.IsActive()
 	orderSpec = p.Sort.o
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descKsShared.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descKsShared.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// KsSharedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func KsSharedQuery(p KsSharedParams) runtime.Query {
+// KsSharedQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func KsSharedQuery(p KsSharedParams) sqlgen.Query {
 	_, colMask, flagMask, _ := computeKsSharedKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	return rt.NewQuery(descKsShared, in, p, expandKsSharedArgs)
+	return genrt.NewQuery(descKsShared, in, p, expandKsSharedArgs)
 }
 
 func scanKsSharedRow(scanner interface{ Scan(...any) error }, dst *KsSharedRow, colMask uint64) error {
@@ -836,7 +836,7 @@ func scanKsSharedRow(scanner interface{ Scan(...any) error }, dst *KsSharedRow, 
 }
 
 func (q *Queries) KsShared(ctx context.Context, p KsSharedParams) ([]KsSharedRow, error) {
-	return runtime.AppendTo(nil, q.KsSharedSeq(ctx, p))
+	return sqlgen.AppendTo(nil, q.KsSharedSeq(ctx, p))
 }
 
 func (q *Queries) KsSharedSeq(ctx context.Context, p KsSharedParams) iter.Seq2[KsSharedRow, error] {
@@ -844,29 +844,29 @@ func (q *Queries) KsSharedSeq(ctx context.Context, p KsSharedParams) iter.Seq2[K
 		var zero KsSharedRow
 		vk, colMask, flagMask, approxArgs := computeKsSharedKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandKsSharedParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsShared.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsShared, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsShared.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsShared, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsSharedRow
 		for sqlRows.Next() {
 			if err := scanKsSharedRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -875,32 +875,32 @@ func (q *Queries) KsSharedSeq(ctx context.Context, p KsSharedParams) iter.Seq2[K
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) KsShared(p KsSharedParams) *runtime.SliceFuture[KsSharedRow] {
+func (pl *Pipeline) KsShared(p KsSharedParams) *sqlgen.SliceFuture[KsSharedRow] {
 	vk, colMask, flagMask, approxArgs := computeKsSharedKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandKsSharedParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	fut := rt.QueueSlice(pl.p, descKsShared.StmtID, descKsShared, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *KsSharedRow) error { return scanKsSharedRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descKsShared.StmtID, descKsShared, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *KsSharedRow) error { return scanKsSharedRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[KsSharedRow])(fut)
+	return (*sqlgen.SliceFuture[KsSharedRow])(fut)
 }
 
 // KsQualifiedCols selects output columns of KsQualified: OR the KsQualifiedCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
-// runtime.ErrInvalidArgument.
+// sqlgen.ErrInvalidArgument.
 type KsQualifiedCols uint64
 
 const (
@@ -916,10 +916,10 @@ type KsQualifiedOrderCol uint8
 type KsQualifiedOrderTerm uint8
 
 func (c KsQualifiedOrderCol) Asc() KsQualifiedOrderTerm {
-	return KsQualifiedOrderTerm(rt.Asc(uint8(c)))
+	return KsQualifiedOrderTerm(genrt.Asc(uint8(c)))
 }
 func (c KsQualifiedOrderCol) Desc() KsQualifiedOrderTerm {
-	return KsQualifiedOrderTerm(rt.Desc(uint8(c)))
+	return KsQualifiedOrderTerm(genrt.Desc(uint8(c)))
 }
 
 const (
@@ -929,19 +929,19 @@ const (
 
 // KsQualifiedOrder is the sort of KsQualified, built by KsQualifiedOrderOf. The zero KsQualifiedOrder is the order the statement lists:
 // every sort column, in that order, ascending. A cursor (KsQualifiedSeek) is only valid with the order it was built under.
-type KsQualifiedOrder struct{ o rt.Order }
+type KsQualifiedOrder struct{ o genrt.Order }
 
 // KsQualifiedOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
 // tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
-// order. A term list that repeats a column makes the statement fail with runtime.ErrInvalidArgument.
+// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.
 func KsQualifiedOrderOf(terms ...KsQualifiedOrderTerm) KsQualifiedOrder {
-	return KsQualifiedOrder{rt.PackOrder(2, terms...)}
+	return KsQualifiedOrder{genrt.PackOrder(2, terms...)}
 }
 
 // KsQualifiedSeek is the keyset cursor of KsQualified: the position after one row in the sort order it was built with
 // (KsQualifiedSeekAfter, KsQualifiedSeekAt). It is only valid with that order: any other order makes the statement
-// fail with runtime.ErrInvalidArgument. The zero value is the first page.
-type KsQualifiedSeek struct{ s rt.Seek }
+// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.
+type KsQualifiedSeek struct{ s genrt.Seek }
 
 // KsQualifiedSeekKey holds the values of the sort columns (b.score, b.id) of the row a page follows, for
 // example the values of a decoded page token. Pass it to KsQualifiedSeekAt.
@@ -952,13 +952,13 @@ type KsQualifiedSeekKey struct {
 
 // KsQualifiedSeekAt returns the cursor positioned after the row with the sort column values key, in order.
 func KsQualifiedSeekAt(order KsQualifiedOrder, key KsQualifiedSeekKey) KsQualifiedSeek {
-	return KsQualifiedSeek{rt.NewSeek(order.o, []any{key.Score, key.ID})}
+	return KsQualifiedSeek{genrt.NewSeek(order.o, []any{key.Score, key.ID})}
 }
 
 // KsQualifiedSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
 // when the rows are sorted by order. Use it with that same order as the statement's sort.
 func KsQualifiedSeekAfter(row KsQualifiedRow, order KsQualifiedOrder) KsQualifiedSeek {
-	return KsQualifiedSeek{rt.NewSeek(order.o, []any{row.Score, row.ID})}
+	return KsQualifiedSeek{genrt.NewSeek(order.o, []any{row.Score, row.ID})}
 }
 
 type KsQualifiedParams struct {
@@ -968,48 +968,48 @@ type KsQualifiedParams struct {
 	SelectCols KsQualifiedCols
 }
 
-var descKsQualified = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{
+var descKsQualified = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:       "KsQualified",
 	Package:    "ksmd",
-	StmtVerb:   rt.VerbSelect,
+	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"b.score", "b.id"},
 	Segments:   []string{"SELECT ", "\n", "FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
-	Slots: []rt.Slot{
-		{Kind: rt.SlotSelectCols},
-		{Kind: rt.SlotColPreds},
-		{Kind: rt.SlotSeek},
-		{Kind: rt.SlotSelectGuardHaving},
-		{Kind: rt.SlotOrder},
-		{Kind: rt.SlotScalar},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSeek},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotOrder},
+		{Kind: genrt.SlotScalar},
 	},
 	SelectColExprs: []string{"b.id", "b.score"},
 	OrderCols:      []string{"b.score", "b.id"},
 })
 
-func expandKsQualifiedParams(dst *[]any, dialect rt.Dialect, p KsQualifiedParams) error {
+func expandKsQualifiedParams(dst *[]any, dialect genrt.Dialect, p KsQualifiedParams) error {
 	_ = dialect
 	_ = p
-	if err := rt.CheckCols("ksmd.KsQualified", uint64(p.SelectCols), uint64(KsQualifiedColsAll)); err != nil {
+	if err := genrt.CheckCols("ksmd.KsQualified", uint64(p.SelectCols), uint64(KsQualifiedColsAll)); err != nil {
 		return err
 	}
 	if p.After.s.IsActive() {
-		if err := rt.AppendSeekArgs(dst, dialect, "ksmd.KsQualified", "After", "Sort", descKsQualified.OrderCols, p.Sort.o, p.After.s); err != nil {
+		if err := genrt.AppendSeekArgs(dst, dialect, "ksmd.KsQualified", "After", "Sort", descKsQualified.OrderCols, p.Sort.o, p.After.s); err != nil {
 			return err
 		}
 	}
-	if err := rt.CheckOrder("ksmd.KsQualified", "Sort", descKsQualified.OrderCols, p.Sort.o); err != nil {
+	if err := genrt.CheckOrder("ksmd.KsQualified", "Sort", descKsQualified.OrderCols, p.Sort.o); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandKsQualifiedArgs(dst *[]any, dialect rt.Dialect, params any) error {
+func expandKsQualifiedArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 	return expandKsQualifiedParams(dst, dialect, params.(KsQualifiedParams))
 }
 
-func computeKsQualifiedKey(p KsQualifiedParams) (rt.VariantKey, uint64, uint64, int) {
+func computeKsQualifiedKey(p KsQualifiedParams) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & KsQualifiedColsAll)
@@ -1020,26 +1020,26 @@ func computeKsQualifiedKey(p KsQualifiedParams) (rt.VariantKey, uint64, uint64, 
 		colMask = 0
 	}
 	var flagMask uint64
-	var orderSpec rt.Order
+	var orderSpec genrt.Order
 	var hasSeek bool
 	hasSeek = p.After.s.IsActive()
 	orderSpec = p.Sort.o
-	orderKey := rt.EncodeOrderKey(orderSpec, hasSeek)
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
-	vk := rt.MakeVariantKey(descKsQualified.StmtID, colMask, flagMask, orderKey)
+	vk := genrt.MakeVariantKey(descKsQualified.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-// KsQualifiedQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).
-func KsQualifiedQuery(p KsQualifiedParams) runtime.Query {
+// KsQualifiedQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func KsQualifiedQuery(p KsQualifiedParams) sqlgen.Query {
 	_, colMask, flagMask, _ := computeKsQualifiedKey(p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	return rt.NewQuery(descKsQualified, in, p, expandKsQualifiedArgs)
+	return genrt.NewQuery(descKsQualified, in, p, expandKsQualifiedArgs)
 }
 
 func scanKsQualifiedRow(scanner interface{ Scan(...any) error }, dst *KsQualifiedRow, colMask uint64) error {
@@ -1068,7 +1068,7 @@ func scanKsQualifiedRow(scanner interface{ Scan(...any) error }, dst *KsQualifie
 }
 
 func (q *Queries) KsQualified(ctx context.Context, p KsQualifiedParams) ([]KsQualifiedRow, error) {
-	return runtime.AppendTo(nil, q.KsQualifiedSeq(ctx, p))
+	return sqlgen.AppendTo(nil, q.KsQualifiedSeq(ctx, p))
 }
 
 func (q *Queries) KsQualifiedSeq(ctx context.Context, p KsQualifiedParams) iter.Seq2[KsQualifiedRow, error] {
@@ -1076,29 +1076,29 @@ func (q *Queries) KsQualifiedSeq(ctx context.Context, p KsQualifiedParams) iter.
 		var zero KsQualifiedRow
 		vk, colMask, flagMask, approxArgs := computeKsQualifiedKey(p)
 		_ = colMask
-		argBuf := rt.AcquireArgsCap(approxArgs)
-		defer rt.ReleaseArgs(argBuf)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
 		if err := expandKsQualifiedParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
-		in := rt.RenderInput{
+		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
 			OrderSpec: p.Sort.o,
 			HasSeek:   p.After.s.IsActive(),
 		}
-		defer rt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsQualified.StmtID, rt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsQualified, &in, (*argBuf)...)
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsQualified.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsQualified, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		var item KsQualifiedRow
 		for sqlRows.Next() {
 			if err := scanKsQualifiedRow(sqlRows, &item, colMask); err != nil {
-				rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 				yield(zero, err)
 				return
 			}
@@ -1107,25 +1107,25 @@ func (q *Queries) KsQualifiedSeq(ctx context.Context, p KsQualifiedParams) iter.
 			}
 		}
 		err = sqlRows.Err()
-		rt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
 		if err != nil {
 			yield(zero, err)
 		}
 	}
 }
 
-func (pl *Pipeline) KsQualified(p KsQualifiedParams) *runtime.SliceFuture[KsQualifiedRow] {
+func (pl *Pipeline) KsQualified(p KsQualifiedParams) *sqlgen.SliceFuture[KsQualifiedRow] {
 	vk, colMask, flagMask, approxArgs := computeKsQualifiedKey(p)
-	argBuf := rt.AcquireArgsCap(approxArgs)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandKsQualifiedParams(argBuf, sqlDialect, p)
-	in := rt.RenderInput{
+	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
 		OrderSpec: p.Sort.o,
 		HasSeek:   p.After.s.IsActive(),
 	}
-	fut := rt.QueueSlice(pl.p, descKsQualified.StmtID, descKsQualified, in, vk, nil, argBuf, expandErr,
-		func(rs rt.RowScanner, dst *KsQualifiedRow) error { return scanKsQualifiedRow(rs, dst, colMask) },
+	fut := genrt.QueueSlice(pl.p, descKsQualified.StmtID, descKsQualified, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *KsQualifiedRow) error { return scanKsQualifiedRow(rs, dst, colMask) },
 	)
-	return (*runtime.SliceFuture[KsQualifiedRow])(fut)
+	return (*sqlgen.SliceFuture[KsQualifiedRow])(fut)
 }

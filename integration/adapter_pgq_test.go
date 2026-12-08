@@ -9,13 +9,13 @@ import (
 	"database/sql"
 	"iter"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 type pgqAPI struct{ q *pgq.Queries }
 
-func newPgqAPI(db *sql.DB, opts ...runtime.CacheOption) api { return &pgqAPI{q: pgq.New(db, opts...)} }
+func newPgqAPI(db *sql.DB, opts ...sqlgen.CacheOption) api { return &pgqAPI{q: pgq.New(db, opts...)} }
 
 func toNewPgq(rows []item) []pgq.NewItem {
 	out := make([]pgq.NewItem, len(rows))
@@ -129,21 +129,21 @@ func (a *pgqAPI) Delete(ctx context.Context, ids []int64) (int64, error) {
 	}
 	return res.RowsAffected()
 }
-func (a *pgqAPI) Transfer(ctx context.Context, first, second, amount int64, pol runtime.TxRetryPolicy) error {
+func (a *pgqAPI) Transfer(ctx context.Context, first, second, amount int64, pol sqlgen.TxRetryPolicy) error {
 	return a.q.InTx(ctx, nil, func(q *pgq.Queries) error {
 		if _, err := q.AddScoreOne(ctx, -amount, first); err != nil {
 			return err
 		}
 		_, err := q.AddScoreOne(ctx, amount, second)
 		return err
-	}, runtime.WithTxRetry(pol))
+	}, sqlgen.WithTxRetry(pol))
 }
-func (a *pgqAPI) PipelineTransfer(ctx context.Context, from, to, amount int64, pol runtime.TxRetryPolicy) error {
+func (a *pgqAPI) PipelineTransfer(ctx context.Context, from, to, amount int64, pol sqlgen.TxRetryPolicy) error {
 	return a.q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
 		p.AddScoreOne(-amount, from).AssertRows(1)
 		p.AddScoreOne(amount, to).AssertRows(1)
 		return nil
-	}, runtime.WithTxRetry(pol))
+	}, sqlgen.WithTxRetry(pol))
 }
 func (a *pgqAPI) OrgStats(ctx context.Context, minItems int64, status string) ([]orgStat, error) {
 	rows, err := a.q.OrgStats(ctx, pgq.TopOrgsQuery(minItems), status)
@@ -164,5 +164,5 @@ func (a *pgqAPI) EachByIDs(ctx context.Context, ids []int64, fn func(item) bool)
 	}
 	return nil
 }
-func (a *pgqAPI) CacheStats() runtime.CacheStats { return a.q.CacheStats() }
-func (a *pgqAPI) Close() error                   { return a.q.Close() }
+func (a *pgqAPI) CacheStats() sqlgen.CacheStats { return a.q.CacheStats() }
+func (a *pgqAPI) Close() error                  { return a.q.Close() }

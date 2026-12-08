@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // lexCompile compiles one statement for a dialect and renders it with every optional block off, as the
@@ -15,7 +15,7 @@ func lexCompile(family string, kind QueryKind, sqlText string, conds ...CondSpec
 		return nil, "", err
 	}
 	desc := blockDescriptor(cs, &cs.Root, true)
-	return cs, rt.BuildComposedSQL(desc, &rt.RenderInput{}, engineStyle[family]), nil
+	return cs, genrt.BuildComposedSQL(desc, &genrt.RenderInput{}, engineStyle[family]), nil
 }
 
 // The statement text is read as the target server reads it (review 2026-12-03, F1, F2, F2b, F3, F7): a

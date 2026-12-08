@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // The keyset predicate (sqlgen.Seek) is a WHERE condition: it writes each sqlgen.Order column as the expression of
@@ -68,7 +68,7 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 				t.Parallel()
 				sql := c.sql + strings.Replace(tail, "%s", c.order, 1)
 				cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: sql}, stmtDialect{known: true, style: engineStyle[family], family: family})
-				if c.err != "" && engineStyle[family] != rt.DialectDollar {
+				if c.err != "" && engineStyle[family] != genrt.DialectDollar {
 					// MySQL (HAVING) and SQLite read an output alias in the predicate: the name stands
 					if err != nil {
 						t.Fatal(err)

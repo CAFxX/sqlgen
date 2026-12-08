@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/gen"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 	_ "modernc.org/sqlite"
 )
 
@@ -298,7 +298,7 @@ statements:
       SELECT id:int64 FROM fwd_orders
       WHERE total >= :Min:int64 {?OfCustomer: AND customer = :Customer:string} AND id IN (:IDs:[]int64)
 
-  # The states of a runtime.Arg (arg_states_test.go).
+  # The states of a sqlgen.Arg (arg_states_test.go).
   - name: FwdInsertNullableLine
     kind: exec
     sql: |
@@ -619,12 +619,12 @@ func TestCompileTimeValidationErrors(t *testing.T) {
 func TestPostgresSQLGeneration(t *testing.T) {
 	t.Parallel()
 	q1 := GetUserByIDQuery(42)
-	if got := rt.QuerySQL(q1, rt.DialectDollar); got != "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id = $1" {
+	if got := genrt.QuerySQL(q1, genrt.DialectDollar); got != "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id = $1" {
 		t.Fatalf("GetUserByID Postgres SQL mismatch:\ngot:  %q", got)
 	}
 
 	q2 := ListUsersByIDsQuery([]int64{10, 20, 30})
-	if got := rt.QuerySQL(q2, rt.DialectDollar); got != "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id IN ($1, $2, $3)\nORDER BY id ASC" {
+	if got := genrt.QuerySQL(q2, genrt.DialectDollar); got != "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id IN ($1, $2, $3)\nORDER BY id ASC" {
 		t.Fatalf("ListUsersByIDs Postgres SQL mismatch:\ngot:  %q", got)
 	}
 
@@ -633,7 +633,7 @@ func TestPostgresSQLGeneration(t *testing.T) {
 		SelectCols: SelectUserProfileSubsetColID | SelectUserProfileSubsetColScore,
 	}, WithExtra())
 	wantQ3 := "SELECT u.id, u.score\n , u.bio \nFROM users u\nWHERE u.org_id = $1\nORDER BY u.id ASC"
-	if got := rt.QuerySQL(q3, rt.DialectDollar); got != wantQ3 {
+	if got := genrt.QuerySQL(q3, genrt.DialectDollar); got != wantQ3 {
 		t.Fatalf("SelectUserProfileSubset Postgres SQL mismatch:\ngot:  %q\nwant: %q", got, wantQ3)
 	}
 
@@ -645,7 +645,7 @@ func TestPostgresSQLGeneration(t *testing.T) {
 	}, RoleFilter("admin"))
 	idSub := SubUserIDsByScoreQuery(30)
 	composed := UsersFromCTEAndInSubqueryQuery(cteSub, idSub)
-	gotComposed := rt.QuerySQL(composed, rt.DialectDollar)
+	gotComposed := genrt.QuerySQL(composed, genrt.DialectDollar)
 	if !strings.Contains(gotComposed, "(score, id) < ($1, $2)") {
 		t.Fatalf("expected Row-Value Constructor keyset predicate in composed Postgres SQL, got:\n%s", gotComposed)
 	}
@@ -758,7 +758,7 @@ func TestE2EFixedArityAndDualConsumption(t *testing.T) {
 		t.Fatalf("unexpected GetUserByID(3): %+v", u3)
 	}
 
-	if _, err := q.ListUsersByIDs(ctx, nil); !errors.Is(err, runtime.ErrEmptySliceParam) {
+	if _, err := q.ListUsersByIDs(ctx, nil); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 		t.Fatalf("expected ErrEmptySliceParam on empty slice, got %v", err)
 	}
 
@@ -768,7 +768,7 @@ func TestE2EFixedArityAndDualConsumption(t *testing.T) {
 	}
 
 	prealloc := make([]User, 0, 8)
-	usersInto, err := runtime.AppendTo(prealloc, q.ListUsersByIDsSeq(ctx, []int64{2, 4}))
+	usersInto, err := sqlgen.AppendTo(prealloc, q.ListUsersByIDsSeq(ctx, []int64{2, 4}))
 	if err != nil || len(usersInto) != 2 || cap(usersInto) != 8 {
 		t.Fatalf("ListUsersByIDsInto failed: len=%d cap=%d err=%v", len(usersInto), cap(usersInto), err)
 	}
@@ -816,7 +816,7 @@ func TestE2ESelectColsBitmaskSubsetting(t *testing.T) {
 		SelectCols: SelectUserProfileSubsetColID | SelectUserProfileSubsetColScore,
 	}
 
-	qBuilt := rt.QuerySQL(SelectUserProfileSubsetQuery(params, WithExtra()), rt.DialectQuestion)
+	qBuilt := genrt.QuerySQL(SelectUserProfileSubsetQuery(params, WithExtra()), genrt.DialectQuestion)
 	if !strings.HasPrefix(qBuilt, "SELECT u.id, u.score\n , u.bio \nFROM users u") {
 		t.Fatalf("expected exact 3-column SELECT list, got:\n%s", qBuilt)
 	}
@@ -1045,7 +1045,7 @@ func TestE2EAdaptiveMultiRowBatchExecution(t *testing.T) {
 	// A 256-rows-per-statement budget exercises the presorted, chunked-in-a-transaction path (12 chunks) of a
 	// decomposable UPDATE ... WHERE id IN (...) cheaply. The VALUES list feeding a CTE is not decomposable
 	// (DOCS section 3.2): above the limit it fails before sending anything instead of being chunked.
-	chunkedQ := New(db, runtime.WithMaxBatchParams(512))
+	chunkedQ := New(db, sqlgen.WithMaxBatchParams(512))
 	defer func() { _ = chunkedQ.Close() }()
 	ids := make([]int64, len(updates))
 	for i := range updates {
@@ -1059,8 +1059,8 @@ func TestE2EAdaptiveMultiRowBatchExecution(t *testing.T) {
 	if aff != 2900 {
 		t.Fatalf("expected 2900 rows updated, got %d", aff)
 	}
-	var tooLarge *runtime.CollectionTooLargeError
-	if _, err := chunkedQ.UpdateUsersBatchFromValues(ctx, updates); !errors.As(err, &tooLarge) || !errors.Is(err, runtime.ErrCollectionTooLarge) ||
+	var tooLarge *sqlgen.CollectionTooLargeError
+	if _, err := chunkedQ.UpdateUsersBatchFromValues(ctx, updates); !errors.As(err, &tooLarge) || !errors.Is(err, sqlgen.ErrCollectionTooLarge) ||
 		tooLarge.Statement != "UpdateUsersBatchFromValues" || tooLarge.Items != 2900 || tooLarge.Limit != 256 {
 		t.Fatalf("UpdateUsersBatchFromValues(2900) over a 256-row limit: err = %v, want a CollectionTooLargeError", err)
 	}
@@ -1419,17 +1419,17 @@ func TestPropertyKeysetPaginationEquivalence(t *testing.T) {
 				Limit: 10,
 			}
 			qCurried := PageQuadQuery(curriedParams)
-			pgSQL := rt.QuerySQL(qCurried, rt.DialectDollar)
-			pgArgs := rt.AcquireArgsCap(16)
+			pgSQL := genrt.QuerySQL(qCurried, genrt.DialectDollar)
+			pgArgs := genrt.AcquireArgsCap(16)
 			// A Query expands only for its own engine (SQLite here): expand the $N arguments directly.
-			if err := expandPageQuadParams(pgArgs, rt.DialectDollar, curriedParams); err != nil {
+			if err := expandPageQuadParams(pgArgs, genrt.DialectDollar, curriedParams); err != nil {
 				t.Fatalf("AppendArgs(DialectPostgres): %v", err)
 			}
 			// In Postgres, 4-column seek uses 4 args ($1..$4) + 1 Limit arg ($5) = 5 args total
 			if len(*pgArgs) != 5 || !strings.Contains(pgSQL, "$5") {
 				t.Fatalf("mask=%04b unexpected Postgres args=%d sql=%s", mask, len(*pgArgs), pgSQL)
 			}
-			rt.ReleaseArgs(pgArgs)
+			genrt.ReleaseArgs(pgArgs)
 
 			for _, pageSize := range pageSizes {
 				var collected []QuadItem
@@ -1486,8 +1486,8 @@ func TestPropertyPresortImmutabilityAndMonotonicity(t *testing.T) {
 
 		// Auto-presort via curried Query argument expansion
 		qVal := ListUsersByIDsQuery(origIDs)
-		argBuf := rt.AcquireArgsCap(n)
-		if err := rt.AppendQueryArgs(&qVal, argBuf, rt.EngineSQLite, "test.S", "q"); err != nil {
+		argBuf := genrt.AcquireArgsCap(n)
+		if err := genrt.AppendQueryArgs(&qVal, argBuf, genrt.EngineSQLite, "test.S", "q"); err != nil {
 			t.Fatalf("iter %d AppendArgs: %v", iterIdx, err)
 		}
 		// Caller's input slice MUST NOT be mutated!
@@ -1502,7 +1502,7 @@ func TestPropertyPresortImmutabilityAndMonotonicity(t *testing.T) {
 				t.Fatalf("iter %d: 1D bind args not sorted at %d: %d > %d", iterIdx, i, prev, curr)
 			}
 		}
-		rt.ReleaseArgs(argBuf)
+		genrt.ReleaseArgs(argBuf)
 
 		// 2. 2D Tuple Slice Presort (Rows:[]BatchBonusInput(ID:int64 ASC, Bonus:int64))
 		origTuples := make([]BatchBonusInput, n)
@@ -1514,8 +1514,8 @@ func TestPropertyPresortImmutabilityAndMonotonicity(t *testing.T) {
 		}
 		snapshotTuples := slices.Clone(origTuples)
 
-		argBuf2 := rt.AcquireArgsCap(n * 2)
-		if err := expandUpdateUsersBatchFromValuesParams(argBuf2, rt.DialectQuestion, paramsUpdateUsersBatchFromValues{Rows: origTuples}); err != nil {
+		argBuf2 := genrt.AcquireArgsCap(n * 2)
+		if err := expandUpdateUsersBatchFromValuesParams(argBuf2, genrt.DialectQuestion, paramsUpdateUsersBatchFromValues{Rows: origTuples}); err != nil {
 			t.Fatalf("iter %d expandUpdateUsersBatchFromValuesParams: %v", iterIdx, err)
 		}
 		if !slices.Equal(origTuples, snapshotTuples) {
@@ -1528,7 +1528,7 @@ func TestPropertyPresortImmutabilityAndMonotonicity(t *testing.T) {
 				t.Fatalf("iter %d: tuple bind args not sorted at row %d: %d > %d", iterIdx, i, prevID, currID)
 			}
 		}
-		rt.ReleaseArgs(argBuf2)
+		genrt.ReleaseArgs(argBuf2)
 	}
 }
 
@@ -1544,7 +1544,7 @@ func (c *parityWireConn) Prepare(string) (driver.Stmt, error) { return nil, driv
 func (c *parityWireConn) Close() error                        { return nil }
 func (c *parityWireConn) Begin() (driver.Tx, error)           { return &parityWireTx{}, nil }
 
-func (c *parityWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) error {
+func (c *parityWireConn) ExecPipeline(ctx context.Context, ops []genrt.PipelineOp) error {
 	// Execute the pipeline batch against the mirror SQLite connection using the exact wire contract
 	condVals := make(map[int]bool)
 	for i := range ops {
@@ -1564,12 +1564,12 @@ func (c *parityWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) 
 			continue
 		}
 		if op.Decorators.IsAbort {
-			return rt.TranslateWireError(op, errors.New("SQLSTATE 22003: integer out of range"))
+			return genrt.TranslateWireError(op, errors.New("SQLSTATE 22003: integer out of range"))
 		}
 		if op.HasResultCols {
 			// Render clean core statement for mirror SQLite execution, with its condition columns (op.Args
 			// already carries their arguments, at their placeholders' position)
-			coreSQL := rt.BuildComposedSQL(op.Desc, &rt.RenderInput{
+			coreSQL := genrt.BuildComposedSQL(op.Desc, &genrt.RenderInput{
 				ColMask:   op.Input.ColMask,
 				FlagMask:  op.Input.FlagMask,
 				OrderSpec: op.Input.OrderSpec,
@@ -1578,7 +1578,7 @@ func (c *parityWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) 
 				TupleLens: op.Input.TupleLens,
 				Subs:      op.Input.Subs,
 				ColPreds:  op.Input.ColPreds,
-			}, rt.DialectQuestion)
+			}, genrt.DialectQuestion)
 			rows, err := c.sqliteDB.QueryContext(ctx, coreSQL, op.Args...)
 			if err != nil {
 				return err
@@ -1590,7 +1590,7 @@ func (c *parityWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) 
 			}
 			op.RowCount = n
 		} else {
-			coreSQL := rt.BuildComposedSQL(op.Desc, &rt.RenderInput{
+			coreSQL := genrt.BuildComposedSQL(op.Desc, &genrt.RenderInput{
 				ColMask:   op.Input.ColMask,
 				FlagMask:  op.Input.FlagMask,
 				OrderSpec: op.Input.OrderSpec,
@@ -1598,7 +1598,7 @@ func (c *parityWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) 
 				SliceLens: op.Input.SliceLens,
 				TupleLens: op.Input.TupleLens,
 				Subs:      op.Input.Subs,
-			}, rt.DialectQuestion)
+			}, genrt.DialectQuestion)
 			res, err := c.sqliteDB.ExecContext(ctx, coreSQL, op.Args...)
 			if err != nil {
 				return err
@@ -1607,20 +1607,20 @@ func (c *parityWireConn) ExecPipeline(ctx context.Context, ops []rt.PipelineOp) 
 			op.RowCount = aff
 		}
 		if op.Decorators.AssertRows >= 0 && op.RowCount != op.Decorators.AssertRows {
-			return rt.TranslateWireError(op, errors.New("SQLSTATE 22003: numeric value out of range"))
+			return genrt.TranslateWireError(op, errors.New("SQLSTATE 22003: numeric value out of range"))
 		}
 		if op.OnDone != nil {
 			op.OnDone(op.RowCount, nil)
 		}
 		if op.Decorators.ProduceCond != nil {
-			v := rt.EvalCond(op.Decorators.ProduceCond)
+			v := genrt.EvalCond(op.Decorators.ProduceCond)
 			op.CondVal = v
 			op.CondSet = true
 			condVals[op.Decorators.CondID] = v
 		}
 		for _, ec := range op.ExtraConds {
 			if ec.Cond != nil {
-				condVals[ec.CondID] = rt.EvalCond(ec.Cond)
+				condVals[ec.CondID] = genrt.EvalCond(ec.Cond)
 			}
 		}
 	}
@@ -1646,7 +1646,7 @@ func TestPropertyPipelineWireVsSequentialParity(t *testing.T) {
 	t.Parallel()
 	seqDB, seqQ := setupE2EDB(t)
 	wireMirrorDB, _ := setupE2EDB(t)
-	wireDB := sql.OpenDB(runtime.WrapConnector(&parityWireConnector{sqliteDB: wireMirrorDB}))
+	wireDB := sql.OpenDB(sqlgen.WrapConnector(&parityWireConnector{sqliteDB: wireMirrorDB}))
 	defer func() { _ = wireDB.Close() }()
 	wireQ := New(wireDB)
 	defer func() { _ = wireQ.Close() }()
@@ -1670,8 +1670,8 @@ func TestPropertyPipelineWireVsSequentialParity(t *testing.T) {
 		triggerAbort := rng.IntN(5) == 0
 
 		runDAG := func(q *Queries) (User, error, bool, bool, error) {
-			var getFut *runtime.RowFuture[User]
-			var ifRes *runtime.IfChain[*Pipeline]
+			var getFut *sqlgen.RowFuture[User]
+			var ifRes *sqlgen.IfChain[*Pipeline]
 			err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 				getFut = p.GetUserByID(targetID)
 				cond := GetUserByIDWhere(getFut).ScoreAtLeast(minScore).And(getFut.Found())
@@ -1825,7 +1825,7 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 	if _, err := q.InsertUsersBatchReturning(ctx, batchIn); err != nil {
 		t.Fatalf("InsertUsersBatchReturning: %v", err)
 	}
-	if _, err := runtime.AppendTo(nil, q.InsertUsersBatchReturningSeq(ctx, []BatchUserInput{{ID: 3, Name: "c", Points: 30}})); err != nil {
+	if _, err := sqlgen.AppendTo(nil, q.InsertUsersBatchReturningSeq(ctx, []BatchUserInput{{ID: 3, Name: "c", Points: 30}})); err != nil {
 		t.Fatalf("InsertUsersBatchReturningInto: %v", err)
 	}
 	for _, err := range q.InsertUsersBatchReturningSeq(ctx, []BatchUserInput{{ID: 4, Name: "d", Points: 40}}) {
@@ -1837,7 +1837,7 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 	}
 	for range q.InsertUsersBatchReturningSeq(ctx, []BatchUserInput{{ID: 6, Name: "f", Points: 60}}) {
 	}
-	if _, err := q.InsertUsersBatchReturningStream(ctx, runtime.FromSlice([]BatchUserInput{{ID: 7, Name: "g", Points: 70}})); err != nil {
+	if _, err := q.InsertUsersBatchReturningStream(ctx, sqlgen.FromSlice([]BatchUserInput{{ID: 7, Name: "g", Points: 70}})); err != nil {
 		t.Fatalf("InsertUsersBatchReturningStream: %v", err)
 	}
 
@@ -1850,10 +1850,10 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 	if _, err := q.InsertQuadBatch(ctx, quadIn); err != nil {
 		t.Fatalf("InsertQuadBatch: %v", err)
 	}
-	if _, err := q.InsertQuadBatchStream(ctx, runtime.FromSlice([]QuadInput{{ID: 101, GroupKey: "g", Priority: 1, CreatedTs: 2}})); err != nil {
+	if _, err := q.InsertQuadBatchStream(ctx, sqlgen.FromSlice([]QuadInput{{ID: 101, GroupKey: "g", Priority: 1, CreatedTs: 2}})); err != nil {
 		t.Fatalf("InsertQuadBatchStream: %v", err)
 	}
-	if _, err := q.InsertQuadBatchStream(ctx, runtime.FromSlice([]QuadInput{{ID: 102, GroupKey: "g", Priority: 1, CreatedTs: 3}})); err != nil {
+	if _, err := q.InsertQuadBatchStream(ctx, sqlgen.FromSlice([]QuadInput{{ID: 102, GroupKey: "g", Priority: 1, CreatedTs: 3}})); err != nil {
 		t.Fatalf("InsertQuadBatchStream: %v", err)
 	}
 
@@ -1883,7 +1883,7 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 	}
 	for range q.PageUsersSeq(ctx, PageUsersParams{Limit: 5}) {
 	}
-	_, _ = runtime.AppendTo(nil, q.PageUsersSeq(ctx, PageUsersParams{Limit: 5}))
+	_, _ = sqlgen.AppendTo(nil, q.PageUsersSeq(ctx, PageUsersParams{Limit: 5}))
 
 	for _, err := range q.UsersFromCTEAndInSubquerySeq(ctx, PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0)) {
 		if err != nil {
@@ -1892,7 +1892,7 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 	}
 	for range q.UsersFromCTEAndInSubquerySeq(ctx, PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0)) {
 	}
-	_, _ = runtime.AppendTo(nil, q.UsersFromCTEAndInSubquerySeq(ctx, PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0)))
+	_, _ = sqlgen.AppendTo(nil, q.UsersFromCTEAndInSubquerySeq(ctx, PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0)))
 	_ = UsersFromCTEAndInSubqueryQuery(PageUsersQuery(PageUsersParams{Limit: 5}), SubUserIDsByScoreQuery(0))
 
 	for _, err := range q.PageQuadSeq(ctx, PageQuadParams{Limit: 5}) {
@@ -1902,7 +1902,7 @@ func TestGeneratorAndE2EAdditionalCoverage(t *testing.T) {
 	}
 	for range q.PageQuadSeq(ctx, PageQuadParams{Limit: 5}) {
 	}
-	_, _ = runtime.AppendTo(nil, q.PageQuadSeq(ctx, PageQuadParams{Limit: 5}))
+	_, _ = sqlgen.AppendTo(nil, q.PageQuadSeq(ctx, PageQuadParams{Limit: 5}))
 
 	// Pipeline queueing methods for all statements
 	pl := q.Pipeline(ctx)
@@ -2241,7 +2241,7 @@ func TestGeneratorHandlesTrickyButValidInputs(t *testing.T) {
 		{"shared result_type with different Order lists", "  - name: A\n    kind: many\n    result_type: M\n    sql: |\n      SELECT name:string, age:int64 FROM t WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(name, age)\n  - name: B\n    kind: many\n    result_type: M\n    sql: |\n      SELECT name:string, age:int64 FROM u WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(age, name)\n",
 			func(t *testing.T, src string) {
 				// One helper set per statement; no row-type-keyed duplicate and no ambiguous row.Seek().
-				for _, want := range []string{"func ASeekAfter(row M, order AOrder) ASeek", "return ASeek{rt.NewSeek(order.o, []any{row.Name, row.Age})}", "func ASeekAt(order AOrder, key ASeekKey) ASeek", "func BSeekAfter(row M, order BOrder) BSeek", "return BSeek{rt.NewSeek(order.o, []any{row.Age, row.Name})}", "rt.NewSeek(order.o, []any{key.Age, key.Name})", "AOrderByName", "BOrderByAge"} {
+				for _, want := range []string{"func ASeekAfter(row M, order AOrder) ASeek", "return ASeek{genrt.NewSeek(order.o, []any{row.Name, row.Age})}", "func ASeekAt(order AOrder, key ASeekKey) ASeek", "func BSeekAfter(row M, order BOrder) BSeek", "return BSeek{genrt.NewSeek(order.o, []any{row.Age, row.Name})}", "genrt.NewSeek(order.o, []any{key.Age, key.Name})", "AOrderByName", "BOrderByAge"} {
 					if !strings.Contains(src, want) {
 						t.Errorf("missing %q", want)
 					}
@@ -2369,11 +2369,11 @@ func TestOrderDirectiveColumnLimitMatchesRuntime(t *testing.T) {
 		}
 		return "  - name: Q\n    kind: many\n    sql: |\n      SELECT " + strings.Join(sel, ", ") + " FROM t WHERE :a:sqlgen.Seek ORDER BY :s:sqlgen.Order(" + strings.Join(ord, ", ") + ")\n"
 	}
-	if _, err := genYAML("postgres", stmt(rt.MaxOrderCols)); err != nil {
-		t.Fatalf("%d columns must be accepted: %v", rt.MaxOrderCols, err)
+	if _, err := genYAML("postgres", stmt(genrt.MaxOrderCols)); err != nil {
+		t.Fatalf("%d columns must be accepted: %v", genrt.MaxOrderCols, err)
 	}
-	_, err := genYAML("postgres", stmt(rt.MaxOrderCols+1))
-	want := fmt.Sprintf("supports at most %d columns (got %d)", rt.MaxOrderCols, rt.MaxOrderCols+1)
+	_, err := genYAML("postgres", stmt(genrt.MaxOrderCols+1))
+	want := fmt.Sprintf("supports at most %d columns (got %d)", genrt.MaxOrderCols, genrt.MaxOrderCols+1)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("want error containing %q, got %v", want, err)
 	}
@@ -2546,12 +2546,12 @@ statements:
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"const _ = rt.GeneratedCodeV4\n",
-		"const sqlEngine = rt.EnginePostgres\n",
-		"var descGetThing = rt.RegisterDescriptor(sqlEngine, &rt.QueryDescriptor{",
-		"func WrapPipeline(p *runtime.Pipeline) *Pipeline",
-		"func (pl *Pipeline) Runtime() *runtime.Pipeline { return (*runtime.Pipeline)(pl.p) }",
-		"return rt.NewQuery(descGetThing, in, p, expandGetThingArgs)",
+		"const _ = genrt.GeneratedCodeV4\n",
+		"const sqlEngine = genrt.EnginePostgres\n",
+		"var descGetThing = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{",
+		"func WrapPipeline(p *sqlgen.Pipeline) *Pipeline",
+		"func (pl *Pipeline) Runtime() *sqlgen.Pipeline { return (*sqlgen.Pipeline)(pl.p) }",
+		"return genrt.NewQuery(descGetThing, in, p, expandGetThingArgs)",
 		// The fast slot belongs to the Queries that made the pipeline; a view has none.
 		"\tif pl.q != nil {\n\t\tslot = &pl.q.fastSlots[",
 	} {

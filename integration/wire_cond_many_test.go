@@ -9,9 +9,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestRealEngineManyCondNeedsEveryRow(t *testing.T) {
@@ -27,7 +27,7 @@ func TestRealEngineManyCondNeedsEveryRow(t *testing.T) {
 			case e.isPG():
 				q := pgq.New(openWire(t, dsn, wire))
 				err := q.PipelineTx(ctxT(t), nil, func(p *pgq.Pipeline) error {
-					for _, c := range []runtime.PipelineCond{
+					for _, c := range []sqlgen.PipelineCond{
 						pgq.ItemsByIDsWhere(p.ItemsByIDs([]int64{98, 99})).ScoreNonNegative(),
 						pgq.ItemsByIDsWhere(p.ItemsByIDs([]int64{1, 2, 3})).ScoreAtLeast(10),
 						pgq.ItemsByIDsWhere(p.ItemsByIDs([]int64{1, 2, 3})).ScoreNot(20),
@@ -43,7 +43,7 @@ func TestRealEngineManyCondNeedsEveryRow(t *testing.T) {
 			case e.isMySQL():
 				q := myq.New(openMyWire(t, dsn, wire))
 				err := q.PipelineTx(ctxT(t), nil, func(p *myq.Pipeline) error {
-					for _, c := range []runtime.PipelineCond{
+					for _, c := range []sqlgen.PipelineCond{
 						myq.ItemsByIDsWhere(p.ItemsByIDs([]int64{98, 99})).ScoreNonNegative(),
 						myq.ItemsByIDsWhere(p.ItemsByIDs([]int64{1, 2, 3})).ScoreAtLeast(10),
 						myq.ItemsByIDsWhere(p.ItemsByIDs([]int64{1, 2, 3})).ScoreNot(20),

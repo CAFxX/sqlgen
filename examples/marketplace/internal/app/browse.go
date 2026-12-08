@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/search"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // The read side: what a shopper sees. Each page is read on one snapshot in one round trip.
@@ -29,7 +29,7 @@ const (
 
 // notFound turns the failed assertion that a page's subject exists into ErrNotFound.
 func notFound(err error) error {
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	if errors.As(err, &ae) {
 		switch ae.Label {
 		case theMarketplace, theCategory, theProduct, theCart, theOrder:
@@ -52,12 +52,12 @@ type SearchPage struct {
 func (a *App) Search(ctx context.Context, tenant platform.TenantID,
 	r search.Request) (page SearchPage, err error) {
 	var (
-		market        *runtime.RowFuture[tenants.Tenant]
-		breadcrumb    *runtime.SliceFuture[catalog.CategoryCrumb]
-		subcategories *runtime.SliceFuture[catalog.Category]
+		market        *sqlgen.RowFuture[tenants.Tenant]
+		breadcrumb    *sqlgen.SliceFuture[catalog.CategoryCrumb]
+		subcategories *sqlgen.SliceFuture[catalog.Category]
 		results       *search.Pending
 	)
-	err = a.db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+	err = a.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		cat := catalog.In(p, tenant)
 		market = tenants.In(p, tenant).Tenant().AssertFound().Label(theMarketplace)
 		if category := r.Category(); category != nil {
@@ -107,17 +107,17 @@ var shownRelations = []string{catalog.CompatibleWith, catalog.AccessoryTo, catal
 func (a *App) ProductPage(ctx context.Context, tenant platform.TenantID,
 	product platform.PublicID) (page ProductPage, err error) {
 	var (
-		market     *runtime.RowFuture[tenants.Tenant]
-		detail     *runtime.RowFuture[catalog.ProductDetail]
-		breadcrumb *runtime.SliceFuture[catalog.CategoryCrumb]
-		variants   *runtime.SliceFuture[catalog.Variant]
-		images     *runtime.SliceFuture[catalog.Image]
-		attributes *runtime.SliceFuture[catalog.ProductAttribute]
-		related    *runtime.SliceFuture[catalog.Related]
+		market     *sqlgen.RowFuture[tenants.Tenant]
+		detail     *sqlgen.RowFuture[catalog.ProductDetail]
+		breadcrumb *sqlgen.SliceFuture[catalog.CategoryCrumb]
+		variants   *sqlgen.SliceFuture[catalog.Variant]
+		images     *sqlgen.SliceFuture[catalog.Image]
+		attributes *sqlgen.SliceFuture[catalog.ProductAttribute]
+		related    *sqlgen.SliceFuture[catalog.Related]
 		contents   catalog.Contents
-		offers     *runtime.SliceFuture[sellers.ProductOffer]
+		offers     *sqlgen.SliceFuture[sellers.ProductOffer]
 	)
-	err = a.db.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+	err = a.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		cat := catalog.In(p, tenant)
 		market = tenants.In(p, tenant).Tenant().AssertFound().Label(theMarketplace)
 		id := cat.ActiveProductID(product).AssertFound().Label(theProduct)

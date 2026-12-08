@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/typq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // The type matrix: one column per server type. The domain is an int4 on CockroachDB (no domains there).
@@ -47,12 +47,12 @@ func tmParams(k string) typq.TmInsParams { return typq.TmInsParams(tmRow(k)) }
 // then it counts, with forwarded values in the WHERE clause, the rows stored so far. The real column gets
 // its value forwarded only where fwdReal: on CockroachDB that pipeline would run sequentially
 // (TestRealEngineRealColumnFromGeneratedCode).
-func tmQueue(p *typq.Pipeline, pre string, fwdReal bool) *runtime.RowFuture[int64] {
+func tmQueue(p *typq.Pipeline, pre string, fwdReal bool) *sqlgen.RowFuture[int64] {
 	p.TmIns(tmParams(pre + "plain")).AssertRows(1)
 	p.TmInsRows([]typq.TmRow{tmRow(pre + "rows1"), tmRow(pre + "rows2")}).AssertRows(2)
 	p.TmInsRowsAll([]typq.TmRowAll{typq.TmRowAll(tmRow(pre + "all1")), typq.TmRowAll(tmRow(pre + "all2"))}).AssertRows(2)
 	u, ts := p.TmSrcU().AssertFound(), p.TmSrcTS().AssertFound()
-	f4 := runtime.Val(tmValue.F4)
+	f4 := sqlgen.Val(tmValue.F4)
 	if fwdReal {
 		f4 = p.TmSrcF4().Arg()
 	}
@@ -69,7 +69,7 @@ func tmQueue(p *typq.Pipeline, pre string, fwdReal bool) *runtime.RowFuture[int6
 // tmPipeline stores the source row in every way outside an If, inside its taken arm and inside its arm
 // that is not taken, in one PipelineTx; it reports the two counts.
 func tmPipeline(ctx context.Context, q *typq.Queries, fwdReal bool) (string, error) {
-	var outside, inside *runtime.RowFuture[int64]
+	var outside, inside *sqlgen.RowFuture[int64]
 	err := q.PipelineTx(ctx, nil, func(p *typq.Pipeline) error {
 		outside = tmQueue(p, "", fwdReal)
 		p.If(outside.Found(), func(p *typq.Pipeline) {

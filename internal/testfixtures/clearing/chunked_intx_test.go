@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // A statement sqlgen runs as several (chunks, a Stream) that is still under way when the InTx callback returns
@@ -112,9 +112,9 @@ func TestInTxNeverCommitsPartOfAChunkedStatement(t *testing.T) {
 	lanes := map[string]func(db *sql.DB, q *Queries, body func(*Queries) error) error{
 		"generated InTx": func(_ *sql.DB, q *Queries, body func(*Queries) error) error { return q.InTx(ctx, nil, body) },
 		"handle InTx": func(db *sql.DB, q *Queries, body func(*Queries) error) error {
-			d := runtime.Open(db)
+			d := sqlgen.Open(db)
 			defer func() { _ = d.Close() }()
-			return d.InTx(ctx, func(tx *runtime.Tx) error {
+			return d.InTx(ctx, func(tx *sqlgen.Tx) error {
 				view := q.WithTx(tx.SQL())
 				defer func() { _ = view.Close() }()
 				return body(view)
@@ -138,7 +138,7 @@ func TestInTxNeverCommitsPartOfAChunkedStatement(t *testing.T) {
 					if _, err := db.ExecContext(ctx, SchemaDDL); err != nil {
 						t.Fatal(err)
 					}
-					q := New(db, runtime.WithMaxBatchParams(1)) // one row per statement
+					q := New(db, sqlgen.WithMaxBatchParams(1)) // one row per statement
 					t.Cleanup(func() { _ = q.Close() })
 					var finish func() error
 					err = inTx(db, q, func(q *Queries) error {
@@ -155,7 +155,7 @@ func TestInTxNeverCommitsPartOfAChunkedStatement(t *testing.T) {
 						}
 						want = 3
 					} else {
-						if !errors.Is(err, runtime.ErrTxRollbackOnly) || !errors.Is(err, sql.ErrTxDone) {
+						if !errors.Is(err, sqlgen.ErrTxRollbackOnly) || !errors.Is(err, sql.ErrTxDone) {
 							t.Errorf("InTx: %v", err)
 						}
 						// the next statement is refused; rows still being read are closed by the rollback first

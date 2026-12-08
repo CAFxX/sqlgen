@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // scopeOps are the statements of one transaction scope, whichever generated package runs it.
@@ -25,14 +25,14 @@ type scopeOps struct {
 	iterate  func(ids []int64) error // a streamed SELECT: the error ends the iteration
 }
 
-type scopeRunner func(ctx context.Context, opts *sql.TxOptions, fn func(scopeOps) error, ro ...runtime.TxOption) error
+type scopeRunner func(ctx context.Context, opts *sql.TxOptions, fn func(scopeOps) error, ro ...sqlgen.TxOption) error
 
 func newScopeRunner(t *testing.T, e engine, db *sql.DB) scopeRunner {
 	t.Helper()
 	if e.isPG() {
 		q := pgq.New(db)
 		t.Cleanup(func() { _ = q.Close() })
-		return func(ctx context.Context, opts *sql.TxOptions, fn func(scopeOps) error, ro ...runtime.TxOption) error {
+		return func(ctx context.Context, opts *sql.TxOptions, fn func(scopeOps) error, ro ...sqlgen.TxOption) error {
 			return q.InTx(ctx, opts, func(tq *pgq.Queries) error {
 				return fn(scopeOps{
 					tx:   tq.Tx(),
@@ -56,7 +56,7 @@ func newScopeRunner(t *testing.T, e engine, db *sql.DB) scopeRunner {
 	}
 	q := myq.New(db)
 	t.Cleanup(func() { _ = q.Close() })
-	return func(ctx context.Context, opts *sql.TxOptions, fn func(scopeOps) error, ro ...runtime.TxOption) error {
+	return func(ctx context.Context, opts *sql.TxOptions, fn func(scopeOps) error, ro ...sqlgen.TxOption) error {
 		return q.InTx(ctx, opts, func(tq *myq.Queries) error {
 			return fn(scopeOps{
 				tx:   tq.Tx(),
@@ -93,7 +93,7 @@ func openScopeDB(t *testing.T, e engine, plain *sql.DB, dsn string, wire bool) *
 	}
 }
 
-var scopeRetry = runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond})
+var scopeRetry = sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond})
 
 // TestRealEngineTxScope: what a transaction scope does with the errors of real servers. One table per engine
 // serves every case (DDL is what these cost on the distributed engines).
@@ -241,7 +241,7 @@ func testSwallowedConflictRetriesTheScope(t *testing.T, e engine, plain *sql.DB)
 			if first == nil {
 				t.Fatal("no conflict was provoked")
 			}
-			if !errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, first) {
+			if !errors.Is(later, sqlgen.ErrTxAborted) || !errors.Is(later, first) {
 				t.Errorf("statement after the conflict: %v, want it refused, wrapping %v", later, first)
 			}
 			if err != nil || attempts != 2 {
@@ -307,7 +307,7 @@ func testSwallowedPipelineGuardDoomsTheScope(t *testing.T, e engine, plain *sql.
 			later = o.insert(100)
 			return nil
 		}, scopeRetry)
-		if !errors.Is(first, runtime.ErrAssertionFailed) || !errors.Is(later, runtime.ErrTxRollbackOnly) || errors.Is(later, runtime.ErrTxAborted) ||
+		if !errors.Is(first, sqlgen.ErrAssertionFailed) || !errors.Is(later, sqlgen.ErrTxRollbackOnly) || errors.Is(later, sqlgen.ErrTxAborted) ||
 			!errors.Is(err, first) || attempts != 1 {
 			t.Fatalf("wire %v: guard = %v, later = %v, scope = %v after %d attempts", wire, first, later, err, attempts)
 		}
@@ -332,8 +332,8 @@ func testSwallowedStatementErrors(t *testing.T, e engine, db *sql.DB) {
 			later = o.insert(100)
 			return nil
 		}, scopeRetry)
-		var failed *runtime.TxFailedError
-		if dup == nil || !errors.Is(later, runtime.ErrTxAborted) || !errors.As(err, &failed) || !errors.Is(err, dup) || attempts != 1 {
+		var failed *sqlgen.TxFailedError
+		if dup == nil || !errors.Is(later, sqlgen.ErrTxAborted) || !errors.As(err, &failed) || !errors.Is(err, dup) || attempts != 1 {
 			t.Fatalf("duplicate = %v, later = %v, scope = %v after %d attempts", dup, later, err, attempts)
 		}
 		if s1, _, n := scoreAndCount(t, db, 100); s1 != 0 || n != 0 {
@@ -383,7 +383,7 @@ func testSwallowedStatementErrors(t *testing.T, e engine, db *sql.DB) {
 	}
 	s1, _, n := scoreAndCount(t, db, 100)
 	if wholeTx {
-		if !errors.Is(later, runtime.ErrTxAborted) || !errors.Is(err, slow) || s1 != 0 || n != 0 {
+		if !errors.Is(later, sqlgen.ErrTxAborted) || !errors.Is(err, slow) || s1 != 0 || n != 0 {
 			t.Fatalf("innodb_rollback_on_timeout: later = %v, scope = %v, score(1) = %d, late rows = %d", later, err, s1, n)
 		}
 	} else if later != nil || err != nil || attempts != 1 || s1 != 1 || n != 1 {
@@ -416,7 +416,7 @@ func testMariaDBSnapshotConflictAbortsTheScope(t *testing.T, e engine, db *sql.D
 		first, later = err, o.insert(100)
 		return nil
 	}, scopeRetry)
-	if first == nil || !errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, first) || err != nil || attempts != 2 {
+	if first == nil || !errors.Is(later, sqlgen.ErrTxAborted) || !errors.Is(later, first) || err != nil || attempts != 2 {
 		t.Fatalf("first = %v, later = %v, scope = %v after %d attempts", first, later, err, attempts)
 	}
 	if _, _, n := scoreAndCount(t, db, 100); n != 0 {

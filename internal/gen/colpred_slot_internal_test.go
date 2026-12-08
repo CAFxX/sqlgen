@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // SlotColPreds (where condition columns go) sits at the end of the statement's own output column list,
@@ -30,16 +30,16 @@ func TestColPredSlotPlacement(t *testing.T) {
 		{"SELECT id:int64 FROM t EXCEPT SELECT id FROM u", ""},
 	}
 	for _, c := range cases {
-		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: c.sql}, stmtDialect{known: true, style: rt.DialectDollar, family: "postgres"})
+		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: c.sql}, stmtDialect{known: true, style: genrt.DialectDollar, family: "postgres"})
 		if err != nil {
 			t.Fatalf("%s: %v", c.sql, err)
 		}
 		desc := buildRuntimeDescriptor(cs, &cs.Root)
-		in := rt.RenderInput{FlagMask: ^uint64(0), ColPreds: []rt.ColPred{{SQL: "x"}}}
-		got := rt.BuildComposedSQL(desc, &in, rt.DialectDollar)
+		in := genrt.RenderInput{FlagMask: ^uint64(0), ColPreds: []genrt.ColPred{{SQL: "x"}}}
+		got := genrt.BuildComposedSQL(desc, &in, genrt.DialectDollar)
 		hasSlot := false
 		for _, s := range desc.Slots {
-			hasSlot = hasSlot || s.Kind == rt.SlotColPreds
+			hasSlot = hasSlot || s.Kind == genrt.SlotColPreds
 		}
 		if c.want == "" {
 			if hasSlot || strings.Contains(got, "_sqlgen_wc") {
@@ -52,15 +52,15 @@ func TestColPredSlotPlacement(t *testing.T) {
 		}
 	}
 	// after an optional output column
-	cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: "SELECT id:int64 {?Named: , name:string} FROM t"}, stmtDialect{known: true, style: rt.DialectDollar, family: "postgres"})
+	cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: "SELECT id:int64 {?Named: , name:string} FROM t"}, stmtDialect{known: true, style: genrt.DialectDollar, family: "postgres"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var kinds []rt.SlotKind
+	var kinds []genrt.SlotKind
 	for _, s := range cs.Root.Slots {
 		kinds = append(kinds, s.Kind)
 	}
-	if len(kinds) < 2 || kinds[0] != rt.SlotOptBlock || kinds[1] != rt.SlotColPreds || !strings.HasPrefix(cs.Root.Segments[2], "FROM") {
+	if len(kinds) < 2 || kinds[0] != genrt.SlotOptBlock || kinds[1] != genrt.SlotColPreds || !strings.HasPrefix(cs.Root.Segments[2], "FROM") {
 		t.Fatalf("slots %v, segments %q", kinds, cs.Root.Segments)
 	}
 }
@@ -92,18 +92,18 @@ func TestSelectGuardPlacement(t *testing.T) {
 		{"SELECT id:int64 FROM t WHERE a = :A:int64 OFFSET 2 ROWS", "wrap"},
 	}
 	for _, c := range cases {
-		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: c.sql}, stmtDialect{known: true, style: rt.DialectQuestion, family: "mysql"})
+		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: c.sql}, stmtDialect{known: true, style: genrt.DialectQuestion, family: "mysql"})
 		if err != nil {
 			t.Fatalf("%s: %v", c.sql, err)
 		}
 		desc := buildRuntimeDescriptor(cs, &cs.Root)
-		ops := []rt.PipelineOp{{Desc: desc, HasResultCols: true, Args: []any{int64(7)},
-			Input:      rt.RenderInput{BranchGates: []rt.BranchGate{{CondID: 1, WantTrue: true}}},
-			Decorators: rt.OpDecorators{AssertRows: -1}}}
-		_, err = rt.RenderMySQLBatch(ops, rt.MySQLRenderOptions{Flavor: &rt.MySQLFlavor{}})
+		ops := []genrt.PipelineOp{{Desc: desc, HasResultCols: true, Args: []any{int64(7)},
+			Input:      genrt.RenderInput{BranchGates: []genrt.BranchGate{{CondID: 1, WantTrue: true}}},
+			Decorators: genrt.OpDecorators{AssertRows: -1}}}
+		_, err = genrt.RenderMySQLBatch(ops, genrt.MySQLRenderOptions{Flavor: &genrt.MySQLFlavor{}})
 		switch c.want {
 		case "seq":
-			if !errors.Is(err, rt.ErrWireNotApplicable) {
+			if !errors.Is(err, genrt.ErrWireNotApplicable) {
 				t.Errorf("%s: err = %v, want ErrWireNotApplicable", c.sql, err)
 			}
 			continue

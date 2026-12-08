@@ -74,17 +74,17 @@ statements:
 		"Pipeline.Bulk":         "Bulk inserts rows.\n\nIt is chunked.\n",
 		"Queries.List":          "List returns the rows with the given ids.\n",
 		"Queries.ListSeq":       "ListSeq is List returning the rows as an iterator.\n\nList returns the rows with the given ids.\n",
-		"Queries.ListStream":    "ListStream runs List over the ids rows pulled from seq, in chunks, and returns their rows in order.\nseq provides the rows of the collection parameter.\nAn empty seq is runtime.ErrEmptySliceParam, like an empty IN list.\n\nList returns the rows with the given ids.\n",
-		"Queries.ListStreamSeq": "ListStreamSeq runs List over the ids rows pulled from seq, in chunks, and yields their rows in order.\nseq provides the rows of the collection parameter.\nAn empty seq is runtime.ErrEmptySliceParam, like an empty IN list.\n\nList returns the rows with the given ids.\n",
+		"Queries.ListStream":    "ListStream runs List over the ids rows pulled from seq, in chunks, and returns their rows in order.\nseq provides the rows of the collection parameter.\nAn empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.\n\nList returns the rows with the given ids.\n",
+		"Queries.ListStreamSeq": "ListStreamSeq runs List over the ids rows pulled from seq, in chunks, and yields their rows in order.\nseq provides the rows of the collection parameter.\nAn empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.\n\nList returns the rows with the given ids.\n",
 		"Pipeline.List":         "List returns the rows with the given ids.\n",
-		"ListQuery":             "ListQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).\n\nList returns the rows with the given ids.\n",
+		"ListQuery":             "ListQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).\n\nList returns the rows with the given ids.\n",
 		"Queries.Insert":        "Insert adds rows and returns them.\n",
 		"Queries.InsertSeq":     "InsertSeq is Insert returning the rows as an iterator.\n\nInsert adds rows and returns them.\n",
 		"Pipeline.Insert":       "Insert adds rows and returns them.\n",
 		"Queries.One":           "One reads a single value.\n",
 		"Pipeline.One":          "One reads a single value.\n",
-		"OneQuery":              "OneQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).\n\nOne reads a single value.\n",
-		"PickQuery":             "PickQuery constructs a composable runtime.Query without executing it (stateless: no Queries or DB needed).\n\nPick selects ids.\n",
+		"OneQuery":              "OneQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).\n\nOne reads a single value.\n",
+		"PickQuery":             "PickQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).\n\nPick selects ids.\n",
 	} {
 		if got, ok := docs[key]; !ok || got != want {
 			t.Errorf("%s: doc comment %q, want %q", key, got, want)

@@ -1,9 +1,9 @@
 package tenants
 
 import (
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants/internal/tenantsdb"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // PartyDirectory is the module's public query contract: every party of the tenant, for another
@@ -17,7 +17,7 @@ import (
 //
 // The query carries the tenant predicate itself. It is not an access boundary: row-level security
 // is.
-func PartyDirectory(tenant platform.TenantID) runtime.Query {
+func PartyDirectory(tenant platform.TenantID) sqlgen.Query {
 	return tenantsdb.PartyDirectoryQuery(int64(tenant))
 }
 
@@ -26,6 +26,6 @@ func PartyDirectory(tenant platform.TenantID) runtime.Query {
 // Columns:
 //
 //	currency text  the ISO 4217 code (three capital letters)
-func Currency(tenant platform.TenantID) runtime.Query {
+func Currency(tenant platform.TenantID) sqlgen.Query {
 	return tenantsdb.CurrencyQuery(int64(tenant))
 }

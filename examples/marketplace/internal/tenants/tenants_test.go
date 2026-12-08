@@ -8,10 +8,10 @@ import (
 	"os"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
@@ -20,7 +20,7 @@ func ptr[T any](v T) *T { return &v }
 
 // Registering a person, their login, an organization, a role, its permissions and a membership is
 // one atomic pipeline: the person id flows from RegisterPerson into CreateUser on the server
-// (runtime.Arg), and the whole onboarding is a single network round trip once the statement shapes
+// (sqlgen.Arg), and the whole onboarding is a single network round trip once the statement shapes
 // are warm.
 func TestOnboardingIsOneAtomicRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -31,8 +31,8 @@ func TestOnboardingIsOneAtomicRoundTrip(t *testing.T) {
 
 	onboard := func(suffix string) (org int64, user int64) {
 		t.Helper()
-		var orgF, userF *runtime.RowFuture[int64]
-		if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+		var orgF, userF *sqlgen.RowFuture[int64]
+		if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 			ops := tenants.In(p, tenant)
 			person := ops.RegisterPerson("Ada", "Lovelace "+suffix, nil)
 			userF = ops.CreateUser(person.Arg(), "ada."+suffix+"@example.com")
@@ -58,9 +58,9 @@ func TestOnboardingIsOneAtomicRoundTrip(t *testing.T) {
 		t.Fatalf("onboarding took %d network round trips, want 1", got)
 	}
 
-	var members *runtime.SliceFuture[tenants.Member]
-	var perms *runtime.SliceFuture[tenants.Grant]
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	var members *sqlgen.SliceFuture[tenants.Member]
+	var perms *sqlgen.SliceFuture[tenants.Grant]
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		ops := tenants.In(p, tenant)
 		ops.AddMember(org, user, "owner_b").AssertRows(1)
 		members = ops.Members(org)
@@ -92,18 +92,18 @@ func TestOnboardingRollsBackAsOne(t *testing.T) {
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
 
-	err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		ops := tenants.In(p, tenant)
 		ops.CreateUser(ops.RegisterPerson("Grace", "Hopper", nil).Arg(), "grace@example.com")
 		ops.AddMember(1, 1, "no-such-role").AssertRows(1).Label("membership")
 		return nil
 	})
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	if !errors.As(err, &ae) || ae.Label != "membership" {
 		t.Fatalf("err = %v, want the membership assertion", err)
 	}
-	var user *runtime.RowFuture[tenants.User]
-	if err := app.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+	var user *sqlgen.RowFuture[tenants.User]
+	if err := app.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		user = tenants.In(p, tenant).UserByEmail("grace@example.com")
 		return nil
 	}); err != nil {
@@ -176,7 +176,7 @@ func TestSettingsAreJSONDocuments(t *testing.T) {
 	tenant := d.NewTenant(t)
 	ctx := context.Background()
 
-	if err := app.Write(ctx, tenant, func(p *runtime.Pipeline) error {
+	if err := app.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		ops := tenants.In(p, tenant)
 		ops.PutSetting("listing.moderation", json.RawMessage(
 			`{"mode": "post", "max_images": 8}`)).AssertRows(1)
@@ -187,9 +187,9 @@ func TestSettingsAreJSONDocuments(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var one *runtime.RowFuture[json.RawMessage]
-	var all *runtime.SliceFuture[tenants.Setting]
-	if err := app.Read(ctx, tenant, func(p *runtime.Pipeline) error {
+	var one *sqlgen.RowFuture[json.RawMessage]
+	var all *sqlgen.SliceFuture[tenants.Setting]
+	if err := app.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		ops := tenants.In(p, tenant)
 		one, all = ops.Setting("listing.moderation"), ops.Settings()
 		return nil

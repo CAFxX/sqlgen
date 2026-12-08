@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	_ "modernc.org/sqlite"
 )
 
@@ -50,7 +50,7 @@ func openRiskDB(t testing.TB, n int64) (*Queries, []RiskPositionView) {
 
 // matchingPositions composes the three levels of subqueries: the positions of the active accounts of the
 // firms, in instruments of the asset classes.
-func matchingPositions(firms []int64, classes []string, opts ...FilteredPositionsSubqueryOption) runtime.Query {
+func matchingPositions(firms []int64, classes []string, opts ...FilteredPositionsSubqueryOption) sqlgen.Query {
 	return FilteredPositionsSubqueryQuery(
 		EligibleAccountsSubqueryQuery(firms, "active"), ActiveInstrumentsSubqueryQuery(classes), opts...)
 }
@@ -165,15 +165,15 @@ func TestRiskPagesMatchTheModel(t *testing.T) {
 
 	// An empty slice is an error wherever it sits: in the statement's own block, or two subqueries down.
 	for name, bad := range map[string]struct {
-		sub  runtime.Query
+		sub  sqlgen.Query
 		opts []QueryRiskPositionsPageOption
 	}{
 		"own block":       {sub, []QueryRiskPositionsPageOption{ForAccounts(nil)}},
 		"nested subquery": {matchingPositions(nil, []string{"crypto"}), nil},
 	} {
 		seq := q.QueryRiskPositionsPageSeq(ctx, bad.sub, QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}, 5, bad.opts...)
-		if _, err := runtime.AppendTo(nil, seq); !errors.Is(err, runtime.ErrEmptySliceParam) {
-			t.Errorf("%s: err = %v, want runtime.ErrEmptySliceParam", name, err)
+		if _, err := sqlgen.AppendTo(nil, seq); !errors.Is(err, sqlgen.ErrEmptySliceParam) {
+			t.Errorf("%s: err = %v, want sqlgen.ErrEmptySliceParam", name, err)
 		}
 	}
 }
@@ -222,8 +222,8 @@ func TestInvalidOrderIsAnError(t *testing.T) {
 		"valid then unknown":  QueryRiskPositionsPageOrderOf(byID.Asc(), QueryRiskPositionsPageOrderCol(7).Desc()),
 		"valid after invalid": QueryRiskPositionsPageOrderOf(0, byID.Asc()),
 	} {
-		if err := page(order); !errors.Is(err, runtime.ErrInvalidArgument) {
-			t.Errorf("%s: err = %v, want runtime.ErrInvalidArgument", name, err)
+		if err := page(order); !errors.Is(err, sqlgen.ErrInvalidArgument) {
+			t.Errorf("%s: err = %v, want sqlgen.ErrInvalidArgument", name, err)
 		}
 	}
 }
@@ -251,8 +251,8 @@ func TestUnknownMaskBitsAreAnError(t *testing.T) {
 		QueryRiskPositionsPageColsAll + 1, QueryRiskPositionsPageColSymbol | 1<<40, 1 << 63,
 	} {
 		err := search(bad)
-		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), "QueryRiskPositionsPage") {
-			t.Errorf("mask %#x: err = %v, want runtime.ErrInvalidArgument naming the statement", uint64(bad), err)
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) || !strings.Contains(err.Error(), "QueryRiskPositionsPage") {
+			t.Errorf("mask %#x: err = %v, want sqlgen.ErrInvalidArgument naming the statement", uint64(bad), err)
 		}
 	}
 	// So it is for the other statements with a mask, whichever the call shape.
@@ -263,24 +263,24 @@ func TestUnknownMaskBitsAreAnError(t *testing.T) {
 		"CancelOrdersByIDsSeq":       drain(q.CancelOrdersByIDsSeq(ctx, 1, 1, []int64{1}, 1<<63)),
 		"ListOpenOrdersForSymbolSeq": drain(q.ListOpenOrdersForSymbolSeq(ctx, "X", "buy", 1, 1<<63)),
 	} {
-		if !errors.Is(err, runtime.ErrInvalidArgument) {
-			t.Errorf("%s: err = %v, want runtime.ErrInvalidArgument", name, err)
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) {
+			t.Errorf("%s: err = %v, want sqlgen.ErrInvalidArgument", name, err)
 		}
 	}
 	// The same error reaches the composable query and the pipeline.
 	bad := QueryRiskPositionsPageCols(1 << 40)
 	var args []any
 	composed := QueryRiskPositionsPageQuery(sub, QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}, 5, bad)
-	if err := rt.AppendQueryArgs(&composed, &args, rt.EngineSQLite, "test.S", "q"); !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Errorf("QueryRiskPositionsPageQuery: err = %v, want runtime.ErrInvalidArgument", err)
+	if err := genrt.AppendQueryArgs(&composed, &args, genrt.EngineSQLite, "test.S", "q"); !errors.Is(err, sqlgen.ErrInvalidArgument) {
+		t.Errorf("QueryRiskPositionsPageQuery: err = %v, want sqlgen.ErrInvalidArgument", err)
 	}
 	pl := q.Pipeline(ctx)
 	f := pl.QueryRiskPositionsPage(sub, QueryRiskPositionsPageSeek{}, QueryRiskPositionsPageOrder{}, 5, bad)
-	if err := pl.Flush(); !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Errorf("pipeline Flush: err = %v, want runtime.ErrInvalidArgument", err)
+	if err := pl.Flush(); !errors.Is(err, sqlgen.ErrInvalidArgument) {
+		t.Errorf("pipeline Flush: err = %v, want sqlgen.ErrInvalidArgument", err)
 	}
-	if _, err := f.Get(); !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Errorf("pipeline future: err = %v, want runtime.ErrInvalidArgument", err)
+	if _, err := f.Get(); !errors.Is(err, sqlgen.ErrInvalidArgument) {
+		t.Errorf("pipeline future: err = %v, want sqlgen.ErrInvalidArgument", err)
 	}
 }
 
@@ -322,13 +322,13 @@ func TestCursorIsBoundToItsOrder(t *testing.T) {
 		t.Errorf("zero cursor: %v, %v", ids(rows), err)
 	}
 	// The default order is another one: it sorts by notional first.
-	if _, err := page(cursor, QueryRiskPositionsPageOrder{}); !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Errorf("zero order with a cursor of the id order: err = %v, want runtime.ErrInvalidArgument", err)
+	if _, err := page(cursor, QueryRiskPositionsPageOrder{}); !errors.Is(err, sqlgen.ErrInvalidArgument) {
+		t.Errorf("zero order with a cursor of the id order: err = %v, want sqlgen.ErrInvalidArgument", err)
 	}
 	// The opposite direction: the error names the statement and both orders.
 	_, err = page(cursor, desc)
-	if !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Fatalf("cursor of an ascending order with a descending one: err = %v, want runtime.ErrInvalidArgument", err)
+	if !errors.Is(err, sqlgen.ErrInvalidArgument) {
+		t.Fatalf("cursor of an ascending order with a descending one: err = %v, want sqlgen.ErrInvalidArgument", err)
 	}
 	for _, want := range []string{"QueryRiskPositionsPage", "position_id ASC", "position_id DESC"} {
 		if !strings.Contains(err.Error(), want) {
@@ -338,10 +338,10 @@ func TestCursorIsBoundToItsOrder(t *testing.T) {
 	// The composable query and the stream report it too.
 	var args []any
 	composed := QueryRiskPositionsPageQuery(sub, cursor, desc, 2)
-	if err := rt.AppendQueryArgs(&composed, &args, rt.EngineSQLite, "test.S", "q"); !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Errorf("QueryRiskPositionsPageQuery: err = %v, want runtime.ErrInvalidArgument", err)
+	if err := genrt.AppendQueryArgs(&composed, &args, genrt.EngineSQLite, "test.S", "q"); !errors.Is(err, sqlgen.ErrInvalidArgument) {
+		t.Errorf("QueryRiskPositionsPageQuery: err = %v, want sqlgen.ErrInvalidArgument", err)
 	}
-	if _, err := runtime.AppendTo(nil, q.QueryRiskPositionsPageSeq(ctx, sub, cursor, desc, 2)); !errors.Is(err, runtime.ErrInvalidArgument) {
-		t.Errorf("QueryRiskPositionsPageSeq: err = %v, want runtime.ErrInvalidArgument", err)
+	if _, err := sqlgen.AppendTo(nil, q.QueryRiskPositionsPageSeq(ctx, sub, cursor, desc, 2)); !errors.Is(err, sqlgen.ErrInvalidArgument) {
+		t.Errorf("QueryRiskPositionsPageSeq: err = %v, want sqlgen.ErrInvalidArgument", err)
 	}
 }

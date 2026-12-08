@@ -4,7 +4,7 @@ package pgxwire_test
 //
 //	. ../scripts/engines-env.sh && go test -race ./...
 //
-// They drive rt.Pipeline directly with hand-written descriptors (the integration module covers the
+// They drive genrt.Pipeline directly with hand-written descriptors (the integration module covers the
 // generated-code path and the wire-vs-sequential differential on top of this driver).
 
 import (
@@ -28,10 +28,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
-	"github.com/CAFxX/sqlgen/runtime/wire"
+	"github.com/CAFxX/sqlgen/wire"
 )
 
 type testEngine struct {
@@ -120,37 +120,37 @@ func ctxT(t *testing.T) context.Context {
 
 type kv struct {
 	table               string
-	upd, get, ins, many *rt.QueryDescriptor
-	cache               *rt.StmtCache
+	upd, get, ins, many *genrt.QueryDescriptor
+	cache               *genrt.StmtCache
 }
 
 func newKV(table string) *kv {
-	k := &kv{table: table, cache: rt.NewStmtCache()}
-	k.upd = &rt.QueryDescriptor{
-		Name: "Upd", StmtID: 1, StmtVerb: rt.VerbUpdate,
+	k := &kv{table: table, cache: genrt.NewStmtCache()}
+	k.upd = &genrt.QueryDescriptor{
+		Name: "Upd", StmtID: 1, StmtVerb: genrt.VerbUpdate,
 		StaticSQL: "UPDATE " + table + " SET v = v + $1 WHERE id = $2",
 		Segments:  []string{"UPDATE " + table + " SET v = v + ", " WHERE ", "id = ", "", ""},
-		Slots:     []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotBranchGuardClose}},
+		Slots:     []genrt.Slot{{Kind: genrt.SlotScalar}, {Kind: genrt.SlotBranchGuardOpen}, {Kind: genrt.SlotScalar}, {Kind: genrt.SlotBranchGuardClose}},
 	}
-	k.get = &rt.QueryDescriptor{
-		Name: "Get", StmtID: 2, StmtVerb: rt.VerbSelect,
+	k.get = &genrt.QueryDescriptor{
+		Name: "Get", StmtID: 2, StmtVerb: genrt.VerbSelect,
 		StaticSQL:      "SELECT id, v FROM " + table + " WHERE id = $1",
 		Segments:       []string{"SELECT ", " FROM " + table + " WHERE id = ", ""},
-		Slots:          []rt.Slot{{Kind: rt.SlotSelectCols}, {Kind: rt.SlotScalar}},
+		Slots:          []genrt.Slot{{Kind: genrt.SlotSelectCols}, {Kind: genrt.SlotScalar}},
 		SelectColExprs: []string{"id", "v"},
 	}
-	k.ins = &rt.QueryDescriptor{
-		Name: "Ins", StmtID: 3, StmtVerb: rt.VerbInsert,
+	k.ins = &genrt.QueryDescriptor{
+		Name: "Ins", StmtID: 3, StmtVerb: genrt.VerbInsert,
 		StaticSQL: "INSERT INTO " + table + " (id, v) VALUES ($1, $2)",
 		Segments:  []string{"INSERT INTO " + table + " (id, v) ", "", ", ", "", ""},
-		Slots: []rt.Slot{{Kind: rt.SlotInsertValuesOpen}, {Kind: rt.SlotScalar},
-			{Kind: rt.SlotScalar}, {Kind: rt.SlotInsertValuesClose}},
+		Slots: []genrt.Slot{{Kind: genrt.SlotInsertValuesOpen}, {Kind: genrt.SlotScalar},
+			{Kind: genrt.SlotScalar}, {Kind: genrt.SlotInsertValuesClose}},
 	}
-	k.many = &rt.QueryDescriptor{
-		Name: "All", StmtID: 4, StmtVerb: rt.VerbSelect,
+	k.many = &genrt.QueryDescriptor{
+		Name: "All", StmtID: 4, StmtVerb: genrt.VerbSelect,
 		StaticSQL:      "SELECT id, v FROM " + table + " ORDER BY id",
 		Segments:       []string{"SELECT ", " FROM " + table + " ORDER BY id"},
-		Slots:          []rt.Slot{{Kind: rt.SlotSelectCols}},
+		Slots:          []genrt.Slot{{Kind: genrt.SlotSelectCols}},
 		SelectColExprs: []string{"id", "v"},
 	}
 	return k
@@ -159,35 +159,35 @@ func newKV(table string) *kv {
 type row struct{ ID, V int64 }
 
 func args(vs ...any) *[]any {
-	b := rt.AcquireArgsCap(len(vs))
+	b := genrt.AcquireArgsCap(len(vs))
 	*b = append(*b, vs...)
 	return b
 }
 
-func (k *kv) Upd(p *rt.Pipeline, delta, id int64) *rt.ExecFuture {
-	return p.QueueExec(1, k.upd, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, args(delta, id), nil)
+func (k *kv) Upd(p *genrt.Pipeline, delta, id int64) *genrt.ExecFuture {
+	return p.QueueExec(1, k.upd, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, args(delta, id), nil)
 }
 
-func (k *kv) Ins(p *rt.Pipeline, id, v int64) *rt.ExecFuture {
-	return p.QueueExec(3, k.ins, rt.RenderInput{}, rt.MakeVariantKey(3, 0, 0, 0), nil, args(id, v), nil)
+func (k *kv) Ins(p *genrt.Pipeline, id, v int64) *genrt.ExecFuture {
+	return p.QueueExec(3, k.ins, genrt.RenderInput{}, genrt.MakeVariantKey(3, 0, 0, 0), nil, args(id, v), nil)
 }
 
-func (k *kv) Get(p *rt.Pipeline, id int64) *rt.RowFuture[row] {
-	return rt.QueueRow[row](p, 2, k.get, rt.RenderInput{}, rt.MakeVariantKey(2, 0, 0, 0), nil, args(id), nil,
-		func(s rt.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) })
+func (k *kv) Get(p *genrt.Pipeline, id int64) *genrt.RowFuture[row] {
+	return genrt.QueueRow[row](p, 2, k.get, genrt.RenderInput{}, genrt.MakeVariantKey(2, 0, 0, 0), nil, args(id), nil,
+		func(s genrt.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) })
 }
 
-func (k *kv) All(p *rt.Pipeline) *rt.SliceFuture[row] {
-	return rt.QueueSlice[row](p, 4, k.many, rt.RenderInput{}, rt.MakeVariantKey(4, 0, 0, 0), nil, args(), nil,
-		func(s rt.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) })
+func (k *kv) All(p *genrt.Pipeline) *genrt.SliceFuture[row] {
+	return genrt.QueueSlice[row](p, 4, k.many, genrt.RenderInput{}, genrt.MakeVariantKey(4, 0, 0, 0), nil, args(), nil,
+		func(s genrt.RowScanner, d *row) error { return s.Scan(&d.ID, &d.V) })
 }
 
-func (k *kv) tx(ctx context.Context, db *sql.DB, txOpts *sql.TxOptions, opts []runtime.TxOption, build func(p *rt.Pipeline) error) error {
-	return rt.RunPipelineTx(ctx, db, k.cache, nil, true, rt.EnginePostgres, txOpts, opts, build)
+func (k *kv) tx(ctx context.Context, db *sql.DB, txOpts *sql.TxOptions, opts []sqlgen.TxOption, build func(p *genrt.Pipeline) error) error {
+	return genrt.RunPipelineTx(ctx, db, k.cache, nil, true, genrt.EnginePostgres, txOpts, opts, build)
 }
 
-func (k *kv) flush(ctx context.Context, db *sql.DB, build func(p *rt.Pipeline)) error {
-	p := rt.NewPipeline(ctx, db, k.cache, nil, true, rt.EnginePostgres)
+func (k *kv) flush(ctx context.Context, db *sql.DB, build func(p *genrt.Pipeline)) error {
+	p := genrt.NewPipeline(ctx, db, k.cache, nil, true, genrt.EnginePostgres)
 	build(p)
 	return p.Flush()
 }
@@ -247,10 +247,10 @@ func TestPipelineTxCommitsAndDeliversResults(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		var up1, up2 *rt.ExecFuture
-		var g *rt.RowFuture[row]
-		var all *rt.SliceFuture[row]
-		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
+		var up1, up2 *genrt.ExecFuture
+		var g *genrt.RowFuture[row]
+		var all *genrt.SliceFuture[row]
+		err := k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
 			up1 = k.Upd(p, -5, 1).AssertRows(1)
 			up2 = k.Upd(p, 5, 2).AssertFound()
 			g = k.Get(p, 3)
@@ -285,12 +285,12 @@ func TestIfElseAndAbortOverTheWire(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		var thenRes, elseRes *rt.IfChain[*rt.Pipeline]
-		var skipped, taken *rt.ExecFuture
-		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
+		var thenRes, elseRes *genrt.IfChain[*genrt.Pipeline]
+		var skipped, taken *genrt.ExecFuture
+		err := k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
 			hit, miss := k.Get(p, 1), k.Get(p, 99)
-			thenRes = ifp(p, hit.Found(), func(p *rt.Pipeline) { taken = k.Upd(p, 1, 1) }).Else(func(p *rt.Pipeline) { skipped = k.Upd(p, 1000, 2) })
-			elseRes = ifp(p, miss.Found(), func(p *rt.Pipeline) { k.Upd(p, 1000, 3) })
+			thenRes = ifp(p, hit.Found(), func(p *genrt.Pipeline) { taken = k.Upd(p, 1, 1) }).Else(func(p *genrt.Pipeline) { skipped = k.Upd(p, 1000, 2) })
+			elseRes = ifp(p, miss.Found(), func(p *genrt.Pipeline) { k.Upd(p, 1000, 3) })
 			return nil
 		})
 		if err != nil {
@@ -299,20 +299,20 @@ func TestIfElseAndAbortOverTheWire(t *testing.T) {
 		if !thenRes.Taken(0) || elseRes.Taken(0) {
 			t.Fatalf("taken = %v / %v", thenRes.Taken(0), elseRes.Taken(0))
 		}
-		if _, serr := skipped.Result(); !errors.Is(serr, runtime.ErrBranchNotTaken) {
+		if _, serr := skipped.Result(); !errors.Is(serr, sqlgen.ErrBranchNotTaken) {
 			t.Fatalf("untaken branch future: err = %v, want ErrBranchNotTaken", serr)
 		}
-		if _, terr := taken.Result(); errors.Is(terr, runtime.ErrBranchNotTaken) {
+		if _, terr := taken.Result(); errors.Is(terr, sqlgen.ErrBranchNotTaken) {
 			t.Fatalf("taken branch future reports ErrBranchNotTaken")
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 11}, {2, 20}, {3, 30}})
 
 		// An Abort in the taken branch fires on the server and rolls everything back.
 		stop := errors.New("stop here")
-		err = k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
+		err = k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
 			k.Upd(p, 100, 1)
 			hit := k.Get(p, 1)
-			ifp(p, hit.Found(), func(p *rt.Pipeline) { p.Abort(stop) })
+			ifp(p, hit.Found(), func(p *genrt.Pipeline) { p.Abort(stop) })
 			k.Upd(p, 100, 2)
 			return nil
 		})
@@ -330,19 +330,19 @@ func TestSeveralConditionsOverOneFuture(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
-		var first, second, third *rt.IfChain[*rt.Pipeline]
-		var skipped *rt.ExecFuture
-		err := k.tx(ctxT(t), db, nil, nil, func(p *rt.Pipeline) error {
+		var first, second, third *genrt.IfChain[*genrt.Pipeline]
+		var skipped *genrt.ExecFuture
+		err := k.tx(ctxT(t), db, nil, nil, func(p *genrt.Pipeline) error {
 			hit := k.Get(p, 1)
-			first = ifp(p, hit.Found(), func(p *rt.Pipeline) { k.Upd(p, 1, 1) })
-			second = ifp(p, hit.NotFound(), func(p *rt.Pipeline) { skipped = k.Upd(p, 1000, 2) }).Else(func(p *rt.Pipeline) { k.Upd(p, 7, 3) })
-			third = ifp(p, hit.RowsGe(1), func(p *rt.Pipeline) { k.Upd(p, 3, 2) })
+			first = ifp(p, hit.Found(), func(p *genrt.Pipeline) { k.Upd(p, 1, 1) })
+			second = ifp(p, hit.NotFound(), func(p *genrt.Pipeline) { skipped = k.Upd(p, 1000, 2) }).Else(func(p *genrt.Pipeline) { k.Upd(p, 7, 3) })
+			third = ifp(p, hit.RowsGe(1), func(p *genrt.Pipeline) { k.Upd(p, 3, 2) })
 			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, serr := skipped.Result(); !first.Taken(0) || second.Taken(0) || !third.Taken(0) || !errors.Is(serr, runtime.ErrBranchNotTaken) {
+		if _, serr := skipped.Result(); !first.Taken(0) || second.Taken(0) || !third.Taken(0) || !errors.Is(serr, sqlgen.ErrBranchNotTaken) {
 			t.Fatalf("taken = %v %v %v, skipped err = %v", first.Taken(0), second.Taken(0), third.Taken(0), serr)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 11}, {2, 23}, {3, 37}})
@@ -357,20 +357,20 @@ func TestAssertionAndServerErrorsRollBackAndKeepTheConnectionClean(t *testing.T)
 		db.SetMaxOpenConns(2)
 		before := db.Stats().OpenConnections
 
-		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
+		err := k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
 			k.Upd(p, 1, 1).AssertRows(1)
 			k.Upd(p, 1, 99).AssertRows(1) // no such row
 			k.Upd(p, 1, 2)
 			return nil
 		})
-		var ae *runtime.AssertionError
-		if !errors.Is(err, runtime.ErrAssertionFailed) || !errors.As(err, &ae) || ae.Statement != "Upd" || ae.Want != 1 {
+		var ae *sqlgen.AssertionError
+		if !errors.Is(err, sqlgen.ErrAssertionFailed) || !errors.As(err, &ae) || ae.Statement != "Upd" || ae.Want != 1 {
 			t.Fatalf("err = %v", err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 20}, {3, 30}})
 
 		// a server error in the middle of the batch (duplicate key) is reported as the server error
-		err = k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error {
+		err = k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
 			k.Upd(p, 1, 1)
 			k.Ins(p, 1, 0) // duplicate primary key
 			k.Upd(p, 1, 2)
@@ -386,7 +386,7 @@ func TestAssertionAndServerErrorsRollBackAndKeepTheConnectionClean(t *testing.T)
 		if after := db.Stats().OpenConnections; after > before+1 {
 			t.Fatalf("connections: %d -> %d", before, after)
 		}
-		if err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 7, 1).AssertFound(); return nil }); err != nil {
+		if err := k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error { k.Upd(p, 7, 1).AssertFound(); return nil }); err != nil {
 			t.Fatalf("pipeline after failures: %v", err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 17}, {2, 20}, {3, 30}})
@@ -399,11 +399,11 @@ func TestStandaloneFlushIsAtomic(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		if err := k.flush(ctx, db, func(p *rt.Pipeline) { k.Upd(p, 1, 1); k.Upd(p, 1, 2) }); err != nil {
+		if err := k.flush(ctx, db, func(p *genrt.Pipeline) { k.Upd(p, 1, 1); k.Upd(p, 1, 2) }); err != nil {
 			t.Fatal(err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 11}, {2, 21}, {3, 30}})
-		err := k.flush(ctx, db, func(p *rt.Pipeline) { k.Upd(p, 1, 1); k.Ins(p, 2, 0); k.Upd(p, 1, 3) })
+		err := k.flush(ctx, db, func(p *genrt.Pipeline) { k.Upd(p, 1, 1); k.Ins(p, 2, 0); k.Upd(p, 1, 3) })
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
 			t.Fatalf("err = %v", err)
@@ -427,20 +427,20 @@ func TestCommittedBatchWithAnUnreadableResult(t *testing.T) {
 		ctx := ctxT(t)
 		decode := errors.New("decode failed")
 		scans := 0
-		bad := func(p *rt.Pipeline) *rt.RowFuture[row] {
-			return rt.QueueRow[row](p, 2, k.get, rt.RenderInput{}, rt.MakeVariantKey(2, 0, 0, 0), nil, args(int64(1)), nil,
-				func(rt.RowScanner, *row) error { scans++; return decode })
+		bad := func(p *genrt.Pipeline) *genrt.RowFuture[row] {
+			return genrt.QueueRow[row](p, 2, k.get, genrt.RenderInput{}, genrt.MakeVariantKey(2, 0, 0, 0), nil, args(int64(1)), nil,
+				func(genrt.RowScanner, *row) error { scans++; return decode })
 		}
-		err := k.tx(ctx, db, nil, []runtime.TxOption{runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3})}, func(p *rt.Pipeline) error {
+		err := k.tx(ctx, db, nil, []sqlgen.TxOption{sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 3})}, func(p *genrt.Pipeline) error {
 			k.Upd(p, 1, 2)
 			bad(p)
 			return nil
 		})
-		if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, decode) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) || scans != 1 {
+		if !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !errors.Is(err, decode) || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) || scans != 1 {
 			t.Fatalf("PipelineTx: err = %v, %d scans", err, scans)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 21}, {3, 30}})
-		if err := k.flush(ctx, db, func(p *rt.Pipeline) { k.Upd(p, 1, 2); bad(p) }); !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, decode) {
+		if err := k.flush(ctx, db, func(p *genrt.Pipeline) { k.Upd(p, 1, 2); bad(p) }); !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !errors.Is(err, decode) {
 			t.Fatalf("Flush: err = %v", err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 22}, {3, 30}})
@@ -449,10 +449,10 @@ func TestCommittedBatchWithAnUnreadableResult(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := rt.NewPipeline(ctx, db, k.cache, rt.NewTxStmtCache(tx), true, rt.EnginePostgres)
+		p := genrt.NewPipeline(ctx, db, k.cache, genrt.NewTxStmtCache(tx), true, genrt.EnginePostgres)
 		k.Upd(p, 1, 2)
 		bad(p)
-		if err := p.Flush(); !errors.Is(err, decode) || errors.Is(err, runtime.ErrCommittedResultUnreadable) {
+		if err := p.Flush(); !errors.Is(err, decode) || errors.Is(err, sqlgen.ErrCommittedResultUnreadable) {
 			t.Fatalf("user tx: err = %v", err)
 		}
 		if err := tx.Rollback(); err != nil {
@@ -461,7 +461,7 @@ func TestCommittedBatchWithAnUnreadableResult(t *testing.T) {
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 22}, {3, 30}})
 
 		// the sequential path (plain pgx) reads the result before COMMIT: it rolls back
-		if err := k.tx(ctx, plain, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 2); bad(p); return nil }); !errors.Is(err, decode) || errors.Is(err, runtime.ErrCommittedResultUnreadable) {
+		if err := k.tx(ctx, plain, nil, nil, func(p *genrt.Pipeline) error { k.Upd(p, 1, 2); bad(p); return nil }); !errors.Is(err, decode) || errors.Is(err, sqlgen.ErrCommittedResultUnreadable) {
 			t.Fatalf("sequential: err = %v", err)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 22}, {3, 30}})
@@ -478,8 +478,8 @@ func TestUserManagedTransactionFlushesOpsInOneBatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tc := rt.NewTxStmtCache(tx)
-		p := rt.NewPipeline(ctx, db, k.cache, tc, true, rt.EnginePostgres)
+		tc := genrt.NewTxStmtCache(tx)
+		p := genrt.NewPipeline(ctx, db, k.cache, tc, true, genrt.EnginePostgres)
 		k.Upd(p, 1, 1)
 		g := k.Get(p, 1)
 		if err := p.Flush(); err != nil {
@@ -504,7 +504,7 @@ func TestUserManagedTransactionFlushesOpsInOneBatch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p = rt.NewPipeline(ctx, db, k.cache, rt.NewTxStmtCache(tx), true, rt.EnginePostgres)
+		p = genrt.NewPipeline(ctx, db, k.cache, genrt.NewTxStmtCache(tx), true, genrt.EnginePostgres)
 		k.Ins(p, 1, 0)
 		if err := p.Flush(); err == nil {
 			t.Fatal("expected a unique violation")
@@ -526,20 +526,20 @@ func TestUserManagedTransactionSurvivesAGuardFailure(t *testing.T) {
 		abortErr := errors.New("stop")
 		for _, tc := range []struct {
 			name  string
-			build func(p *rt.Pipeline)
+			build func(p *genrt.Pipeline)
 			check func(err error) bool
 			want  []row // committed state: the work before the failing operation + the caller's own update
 		}{
-			{"assertion", func(p *rt.Pipeline) {
+			{"assertion", func(p *genrt.Pipeline) {
 				k.Upd(p, 1, 1).AssertRows(1)
 				k.Upd(p, 5, 2)
 				k.Upd(p, 1, 404).AssertRows(1) // fails
 				k.Upd(p, 1000, 3)
-			}, func(err error) bool { return errors.Is(err, runtime.ErrAssertionFailed) }, []row{{1, 11}, {2, 25}, {3, 130}}},
-			{"abort", func(p *rt.Pipeline) {
+			}, func(err error) bool { return errors.Is(err, sqlgen.ErrAssertionFailed) }, []row{{1, 11}, {2, 25}, {3, 130}}},
+			{"abort", func(p *genrt.Pipeline) {
 				k.Upd(p, 1, 1).AssertRows(1)
 				g := k.Get(p, 1)
-				ifp(p, g.Found(), func(p *rt.Pipeline) { p.Abort(abortErr) })
+				ifp(p, g.Found(), func(p *genrt.Pipeline) { p.Abort(abortErr) })
 				k.Upd(p, 1000, 3)
 			}, func(err error) bool { return errors.Is(err, abortErr) }, []row{{1, 11}, {2, 20}, {3, 130}}},
 		} {
@@ -547,7 +547,7 @@ func TestUserManagedTransactionSurvivesAGuardFailure(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p := rt.NewPipeline(ctx, db, k.cache, rt.NewTxStmtCache(tx), true, rt.EnginePostgres)
+			p := genrt.NewPipeline(ctx, db, k.cache, genrt.NewTxStmtCache(tx), true, genrt.EnginePostgres)
 			tc.build(p)
 			if err := p.Flush(); !tc.check(err) {
 				t.Fatalf("%s: Flush = %v", tc.name, err)
@@ -571,7 +571,7 @@ func TestUserManagedTransactionSurvivesAGuardFailure(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := rt.NewPipeline(ctx, db, k.cache, rt.NewTxStmtCache(tx), true, rt.EnginePostgres)
+		p := genrt.NewPipeline(ctx, db, k.cache, genrt.NewTxStmtCache(tx), true, genrt.EnginePostgres)
 		k.Upd(p, 1, 1).AssertRows(1)
 		k.Ins(p, 1, 0).AssertRows(1) // unique violation raised by the caller's own statement
 		var pgErr *pgconn.PgError
@@ -608,27 +608,27 @@ func TestCommitTimeErrorsAreMarkedAndReusable(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		desc := &rt.QueryDescriptor{
-			Name: "DupInsert", StmtID: 9, StmtVerb: rt.VerbInsert,
+		desc := &genrt.QueryDescriptor{
+			Name: "DupInsert", StmtID: 9, StmtVerb: genrt.VerbInsert,
 			StaticSQL: "INSERT INTO " + table + " (id) VALUES ($1)",
 			Segments:  []string{"INSERT INTO " + table + " (id) ", "", "", ""},
-			Slots:     []rt.Slot{{Kind: rt.SlotInsertValuesOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotInsertValuesClose}},
+			Slots:     []genrt.Slot{{Kind: genrt.SlotInsertValuesOpen}, {Kind: genrt.SlotScalar}, {Kind: genrt.SlotInsertValuesClose}},
 		}
-		cache := rt.NewStmtCache()
+		cache := genrt.NewStmtCache()
 		defer cache.Close()
 		attempts := 0
-		err := rt.RunPipelineTx(ctxT(t), db, cache, nil, true, rt.EnginePostgres, nil,
-			[]runtime.TxOption{runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond})},
-			func(p *rt.Pipeline) error {
+		err := genrt.RunPipelineTx(ctxT(t), db, cache, nil, true, genrt.EnginePostgres, nil,
+			[]sqlgen.TxOption{sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond})},
+			func(p *genrt.Pipeline) error {
 				attempts++
-				p.QueueExec(9, desc, rt.RenderInput{}, rt.MakeVariantKey(9, 0, 0, 0), nil, args(int64(1)), nil)
+				p.QueueExec(9, desc, genrt.RenderInput{}, genrt.MakeVariantKey(9, 0, 0, 0), nil, args(int64(1)), nil)
 				return nil
 			})
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != wantCode {
 			t.Fatalf("err = %v, want the deferred constraint violation (%s)", err, wantCode)
 		}
-		if errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+		if errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) {
 			t.Fatalf("the server refused the COMMIT: the outcome is known, err = %v", err)
 		}
 		if attempts != 1 {
@@ -647,20 +647,20 @@ func TestTransactionOptions(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		err := k.tx(ctx, db, &sql.TxOptions{ReadOnly: true}, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 1); return nil })
+		err := k.tx(ctx, db, &sql.TxOptions{ReadOnly: true}, nil, func(p *genrt.Pipeline) error { k.Upd(p, 1, 1); return nil })
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "25006" {
 			t.Fatalf("a write in a read-only transaction: err = %v", err)
 		}
-		if err := k.tx(ctx, db, &sql.TxOptions{ReadOnly: true}, nil, func(p *rt.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
+		if err := k.tx(ctx, db, &sql.TxOptions{ReadOnly: true}, nil, func(p *genrt.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
 			t.Fatal(err)
 		}
 		for _, lvl := range []sql.IsolationLevel{sql.LevelReadUncommitted, sql.LevelReadCommitted, sql.LevelRepeatableRead, sql.LevelSnapshot, sql.LevelSerializable} {
-			if err := k.tx(ctx, db, &sql.TxOptions{Isolation: lvl}, nil, func(p *rt.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
+			if err := k.tx(ctx, db, &sql.TxOptions{Isolation: lvl}, nil, func(p *genrt.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
 				t.Fatalf("isolation %v: %v", lvl, err)
 			}
 		}
-		err = k.tx(ctx, db, &sql.TxOptions{Isolation: sql.LevelLinearizable}, nil, func(p *rt.Pipeline) error { k.Get(p, 1); return nil })
+		err = k.tx(ctx, db, &sql.TxOptions{Isolation: sql.LevelLinearizable}, nil, func(p *genrt.Pipeline) error { k.Get(p, 1); return nil })
 		if err == nil {
 			t.Fatal("an isolation level PostgreSQL does not have must be rejected")
 		}
@@ -674,7 +674,7 @@ func TestCanceledContextDiscardsTheConnection(t *testing.T) {
 		k := newKVTable(t, db)
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		err := k.tx(ctx, db, nil, nil, func(p *rt.Pipeline) error { k.Upd(p, 1, 1); return nil })
+		err := k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error { k.Upd(p, 1, 1); return nil })
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v", err)
 		}
@@ -697,14 +697,14 @@ func TestCanceledContextDiscardsTheConnection(t *testing.T) {
 		}
 		cdb := sql.OpenDB(pgxwire.Connector(cfg))
 		defer cdb.Close()
-		err = k.tx(ctx2, cdb, nil, nil, func(p *rt.Pipeline) error {
-			p.QueueExec(5, sleepDesc(), rt.RenderInput{}, rt.MakeVariantKey(5, 0, 0, 0), nil, args(), nil)
+		err = k.tx(ctx2, cdb, nil, nil, func(p *genrt.Pipeline) error {
+			p.QueueExec(5, sleepDesc(), genrt.RenderInput{}, genrt.MakeVariantKey(5, 0, 0, 0), nil, args(), nil)
 			return nil
 		})
 		if !written.Load() || !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected the in-flight batch to be canceled: written = %v, err = %v", written.Load(), err)
 		}
-		if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) {
+		if !errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) {
 			t.Fatalf("a batch carrying its COMMIT was cut off: the outcome is unknown, err = %v", err)
 		}
 		poolIdle(t, cdb)
@@ -729,9 +729,9 @@ func (c onWrite) Write(p []byte) (int, error) {
 	return n, err
 }
 
-func sleepDesc() *rt.QueryDescriptor {
-	return &rt.QueryDescriptor{
-		Name: "Sleep", StmtID: 5, StmtVerb: rt.VerbSelect,
+func sleepDesc() *genrt.QueryDescriptor {
+	return &genrt.QueryDescriptor{
+		Name: "Sleep", StmtID: 5, StmtVerb: genrt.VerbSelect,
 		StaticSQL: "SELECT pg_sleep(5)::text",
 		Segments:  []string{"SELECT pg_sleep(5)::text"},
 	}
@@ -758,10 +758,10 @@ func TestRawConnectionContract(t *testing.T) {
 				return errors.New("expected an unsupported-isolation error")
 			}
 			// an argument pgx cannot encode fails before anything is sent, in both entry points
-			ops := []rt.PipelineOp{{
+			ops := []genrt.PipelineOp{{
 				SQL:        "UPDATE " + k.table + " SET v = v + $1 WHERE id = $2",
 				Args:       []any{make(chan int), int64(1)},
-				Decorators: rt.OpDecorators{AssertRows: -1},
+				Decorators: genrt.OpDecorators{AssertRows: -1},
 			}}
 			if err := wtp.ExecTxPipeline(ctx, nil, ops); err == nil {
 				return errors.New("expected an encoding error")
@@ -808,7 +808,7 @@ func TestConnectorOptionsAndOpenDBErrors(t *testing.T) {
 	var _ driver.Connector = c
 }
 
-// ifp is the generated Pipeline.If for tests that queue on a *rt.Pipeline directly.
-func ifp(p *rt.Pipeline, cond rt.PipelineCond, fn func(*rt.Pipeline)) *rt.IfChain[*rt.Pipeline] {
-	return rt.If(p, cond, fn, func(h *rt.Pipeline) *rt.Pipeline { return h })
+// ifp is the generated Pipeline.If for tests that queue on a *genrt.Pipeline directly.
+func ifp(p *genrt.Pipeline, cond genrt.PipelineCond, fn func(*genrt.Pipeline)) *genrt.IfChain[*genrt.Pipeline] {
+	return genrt.If(p, cond, fn, func(h *genrt.Pipeline) *genrt.Pipeline { return h })
 }

@@ -49,7 +49,7 @@ res, err := q.InsertItems(ctx, newItems)    // chunked automatically; an empty s
 ```
 
 A `many` statement has two forms, `X` (a slice) and `XSeq` (an iterator: `for row, err := range q.XSeq(ctx, ...)`);
-`runtime.AppendTo(dst, seq)` appends any iterator's rows to your slice (`dst[:0]` reuses a buffer, `nil` gives a new slice).
+`sqlgen.AppendTo(dst, seq)` appends any iterator's rows to your slice (`dst[:0]` reuses a buffer, `nil` gives a new slice).
 
 Typed output columns and parameters, slices (`IN (:ids:[]int64)`), multi-row tuple inserts with automatic
 wire-limit-aware batching and streaming, optional `{?Name: ...}` blocks switched on by typed
@@ -60,7 +60,7 @@ CockroachDB or YugabyteDB, or the `mysqlwire` driver on MySQL, MariaDB or TiDB, 
 `COMMIT`) is one network round-trip, measured, with `CacheStats` counters to verify it, also when a later statement uses a
 value an earlier one produced (`:order_id:Arg[int64]` fed by `order.Arg()`, the id an `INSERT ... RETURNING` generated; on
 `pgxwire` such a statement shape costs one describe round trip the first time it is seen). Independently generated packages share one pipeline
-(`pkg.WrapPipeline(p)`; `*runtime.Pipeline` is the shared handle, with its own `If`, `Try` and `Abort`, for code that belongs to none of them). `Try`/`Else` blocks undo a part of a
+(`pkg.WrapPipeline(p)`; `*sqlgen.Pipeline` is the shared handle, with its own `If`, `Try` and `Abort`, for code that belongs to none of them). `Try`/`Else` blocks undo a part of a
 pipeline and let the rest go on, still in one round trip on `pgxwire` (a statement at a time on `mysqlwire`). A two-tier adaptive statement cache
 (rendered SQL, then prepared statements) keeps hot statements prepared without any caller bookkeeping.
 

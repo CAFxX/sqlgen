@@ -3,9 +3,9 @@ package gen
 import (
 	"strings"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/plan"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -31,7 +31,7 @@ func init() { plan.FromYAML = planFromYAML }
 type planSpec struct {
 	blocks  uint64
 	colMask uint64 // the requested projection (0: every column), before the sort columns are added
-	order   rt.Order
+	order   genrt.Order
 	terms   []string // the order terms, for the label
 	seek    bool
 }
@@ -50,7 +50,7 @@ func planFromYAML(file string, data []byte) (*plan.Plan, error) {
 	compiled := make([]*compiledStmt, len(cfg.Statements))
 	for i, spec := range cfg.Statements {
 		cs, _ := compileStatement(uint32(i+1), spec, stmtDialect{known: true, style: dialect, family: cfg.Dialect}) // Generate compiled it
-		cs.Dollar = dialect == rt.DialectDollar
+		cs.Dollar = dialect == genrt.DialectDollar
 		compiled[i] = cs
 	}
 	p := &plan.Plan{Dialect: cfg.Dialect}
@@ -100,14 +100,14 @@ func statementLines(data []byte) map[string]stmtLines {
 	return out
 }
 
-var verbNames = map[rt.StmtVerb]string{
-	rt.VerbSelect: "select",
-	rt.VerbInsert: "insert",
-	rt.VerbUpdate: "update",
-	rt.VerbDelete: "delete",
+var verbNames = map[genrt.StmtVerb]string{
+	genrt.VerbSelect: "select",
+	genrt.VerbInsert: "insert",
+	genrt.VerbUpdate: "update",
+	genrt.VerbDelete: "delete",
 }
 
-func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compiledStmt, dialect rt.Dialect) plan.Statement {
+func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compiledStmt, dialect genrt.Dialect) plan.Statement {
 	st := plan.Statement{
 		Name:      cs.Name,
 		Kind:      string(cs.Kind),
@@ -137,7 +137,7 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 	seen := map[string]bool{}
 	for _, sp := range planSpecs(cs) {
 		v := plan.Variant{Label: planLabel(cs, sp), Line: variantLine(cs, sp.blocks, rawSQL, ln.sql), Columns: variantColumns(cs, sp)}
-		in := rt.RenderInput{ColMask: effectiveColMask(cs, sp.colMask), FlagMask: sp.blocks, OrderSpec: sp.order, HasSeek: sp.seek}
+		in := genrt.RenderInput{ColMask: effectiveColMask(cs, sp.colMask), FlagMask: sp.blocks, OrderSpec: sp.order, HasSeek: sp.seek}
 		in.SliceLens = repeatInt(planSliceLen, cs.TotalSlices)
 		in.TupleLens = repeatInt(planSliceLen, cs.TotalTuples)
 		if cs.TotalSubs == 0 {
@@ -164,7 +164,7 @@ func planStatement(cs *compiledStmt, rawSQL string, ln stmtLines, all []*compile
 		cc := &cs.Conds[i]
 		sp := planSpec{}
 		v := plan.Variant{Label: "cond " + cc.Name, Line: ln.name, Columns: variantColumns(cs, sp), Hidden: 1}
-		in := rt.RenderInput{ColMask: effectiveColMask(cs, sp.colMask)}
+		in := genrt.RenderInput{ColMask: effectiveColMask(cs, sp.colMask)}
 		in.SliceLens = repeatInt(planSliceLen, cs.TotalSlices)
 		in.TupleLens = repeatInt(planSliceLen, cs.TotalTuples)
 		if cs.TotalSubs == 0 {
@@ -217,31 +217,31 @@ func planSpecs(cs *compiledStmt) []planSpec {
 	var ascT, descT, mixedT []string
 	if cs.HasOrder {
 		for i, oc := range cs.OrderCols {
-			specs = append(specs, planSpec{order: rt.PackOrder(len(cs.OrderCols), rt.Asc(uint8(i))), terms: []string{oc.RawRef + " ASC"}})
-			asc = append(asc, rt.Asc(uint8(i)))
+			specs = append(specs, planSpec{order: genrt.PackOrder(len(cs.OrderCols), genrt.Asc(uint8(i))), terms: []string{oc.RawRef + " ASC"}})
+			asc = append(asc, genrt.Asc(uint8(i)))
 			ascT = append(ascT, oc.RawRef+" ASC")
-			desc = append(desc, rt.Desc(uint8(i)))
+			desc = append(desc, genrt.Desc(uint8(i)))
 			descT = append(descT, oc.RawRef+" DESC")
 			if i%2 == 0 {
-				mixed, mixedT = append(mixed, rt.Asc(uint8(i))), append(mixedT, oc.RawRef+" ASC")
+				mixed, mixedT = append(mixed, genrt.Asc(uint8(i))), append(mixedT, oc.RawRef+" ASC")
 			} else {
-				mixed, mixedT = append(mixed, rt.Desc(uint8(i))), append(mixedT, oc.RawRef+" DESC")
+				mixed, mixedT = append(mixed, genrt.Desc(uint8(i))), append(mixedT, oc.RawRef+" DESC")
 			}
 		}
 		specs = append(specs,
-			planSpec{order: rt.PackOrder(len(cs.OrderCols), asc...), terms: ascT},
-			planSpec{order: rt.PackOrder(len(cs.OrderCols), desc...), terms: descT},
-			planSpec{order: rt.PackOrder(len(cs.OrderCols), mixed...), terms: mixedT})
+			planSpec{order: genrt.PackOrder(len(cs.OrderCols), asc...), terms: ascT},
+			planSpec{order: genrt.PackOrder(len(cs.OrderCols), desc...), terms: descT},
+			planSpec{order: genrt.PackOrder(len(cs.OrderCols), mixed...), terms: mixedT})
 	}
 	if cs.HasSeek {
 		if n := len(cs.OrderCols); n > 1 { // the tie-breaker alone: the one-column cursor
-			specs = append(specs, planSpec{seek: true, order: rt.PackOrder(n, rt.Asc(uint8(n-1))), terms: []string{cs.OrderCols[n-1].RawRef + " ASC"}})
+			specs = append(specs, planSpec{seek: true, order: genrt.PackOrder(n, genrt.Asc(uint8(n-1))), terms: []string{cs.OrderCols[n-1].RawRef + " ASC"}})
 		}
 		specs = append(specs,
 			planSpec{seek: true},
-			planSpec{seek: true, order: rt.PackOrder(len(cs.OrderCols), asc...), terms: ascT},
-			planSpec{seek: true, order: rt.PackOrder(len(cs.OrderCols), desc...), terms: descT},
-			planSpec{seek: true, order: rt.PackOrder(len(cs.OrderCols), mixed...), terms: mixedT})
+			planSpec{seek: true, order: genrt.PackOrder(len(cs.OrderCols), asc...), terms: ascT},
+			planSpec{seek: true, order: genrt.PackOrder(len(cs.OrderCols), desc...), terms: descT},
+			planSpec{seek: true, order: genrt.PackOrder(len(cs.OrderCols), mixed...), terms: mixedT})
 	}
 	if n > 0 && (cs.SelectCols || cs.HasOrder) {
 		// every dimension at once: all blocks, the narrowest projection, a mixed sort, a cursor
@@ -250,7 +250,7 @@ func planSpecs(cs *compiledStmt) []planSpec {
 			sp.colMask = 1
 		}
 		if cs.HasOrder {
-			sp.order, sp.terms = rt.PackOrder(len(cs.OrderCols), mixed...), mixedT
+			sp.order, sp.terms = genrt.PackOrder(len(cs.OrderCols), mixed...), mixedT
 		}
 		specs = append(specs, sp)
 	}
@@ -351,7 +351,7 @@ func candidates(cs *compiledStmt, all []*compiledStmt) []*compiledStmt {
 		case c == cs:
 		case c.Kind == KindSubquery:
 			subs = append(subs, c)
-		case c.Kind != KindExec && c.StmtVerb == rt.VerbSelect:
+		case c.Kind != KindExec && c.StmtVerb == genrt.VerbSelect:
 			sels = append(sels, c)
 		}
 	}
@@ -364,7 +364,7 @@ func candidates(cs *compiledStmt, all []*compiledStmt) []*compiledStmt {
 
 // composedQuery is the base query of a statement, ready to fill a sqlgen.Query slot.
 type composedQuery struct {
-	q    runtime.Query
+	q    sqlgen.Query
 	args []plan.Arg
 	name string // the statement, with what fills its own slots: "Outer(Inner)"
 }
@@ -372,8 +372,8 @@ type composedQuery struct {
 // composeBase makes the base query of c (every block off, collections of planSliceLen items). When nest is
 // set, c's own sqlgen.Query slots get the first candidate of c that has none; one without such a candidate
 // cannot be composed (ok false), and neither can a statement with slots when nest is not set.
-func composeBase(c *compiledStmt, all []*compiledStmt, dialect rt.Dialect, nest bool) (composedQuery, bool) {
-	in := rt.RenderInput{SliceLens: repeatInt(planSliceLen, c.TotalSlices), TupleLens: repeatInt(planSliceLen, c.TotalTuples)}
+func composeBase(c *compiledStmt, all []*compiledStmt, dialect genrt.Dialect, nest bool) (composedQuery, bool) {
+	in := genrt.RenderInput{SliceLens: repeatInt(planSliceLen, c.TotalSlices), TupleLens: repeatInt(planSliceLen, c.TotalTuples)}
 	cq := composedQuery{name: c.Name}
 	var innerArgs []plan.Arg
 	if c.TotalSubs > 0 {
@@ -394,14 +394,14 @@ func composeBase(c *compiledStmt, all []*compiledStmt, dialect rt.Dialect, nest 
 			return cq, false
 		}
 	}
-	cq.q = rt.NewQuery(blockDescriptor(c, &c.Root, true), in, nil, nil)
+	cq.q = genrt.NewQuery(blockDescriptor(c, &c.Root, true), in, nil, nil)
 	cq.args = planArgs(c, &c.Root, in, innerArgs, dialect)
 	return cq, true
 }
 
 // renderPlan renders cs (descriptor desc) with in, composing sub (if not nil) into every sqlgen.Query slot,
 // and lists the Go type bound to each placeholder in the order the generated code binds them.
-func renderPlan(cs *compiledStmt, desc *rt.QueryDescriptor, in rt.RenderInput, sub *composedQuery, dialect rt.Dialect, cond *compiledCond) plan.Render {
+func renderPlan(cs *compiledStmt, desc *genrt.QueryDescriptor, in genrt.RenderInput, sub *composedQuery, dialect genrt.Dialect, cond *compiledCond) plan.Render {
 	var r plan.Render
 	var subArgs []plan.Arg
 	if sub != nil {
@@ -413,22 +413,22 @@ func renderPlan(cs *compiledStmt, desc *rt.QueryDescriptor, in rt.RenderInput, s
 	}
 	r.Args = planArgs(cs, &cs.Root, in, subArgs, dialect)
 	if cond == nil {
-		r.SQL = rt.BuildComposedSQL(desc, &in, dialect)
+		r.SQL = genrt.BuildComposedSQL(desc, &in, dialect)
 		return r
 	}
 	// The condition's column and its arguments, where the sequential path puts them.
-	pred := rt.ColPred{SQL: cond.Marked}
+	pred := genrt.ColPred{SQL: cond.Marked}
 	for _, a := range cond.Args {
 		p := cond.Params[a]
 		pred.Args = append(pred.Args, plan.Arg{Name: ":" + p.RawName, GoType: p.GoType})
 	}
-	in.ColPreds = []rt.ColPred{pred}
+	in.ColPreds = []genrt.ColPred{pred}
 	own := make([]any, len(r.Args))
 	for i, a := range r.Args {
 		own[i] = a
 	}
 	var args []any
-	r.SQL, args = rt.RenderWithCondColumns(desc, &in, dialect, own)
+	r.SQL, args = genrt.RenderWithCondColumns(desc, &in, dialect, own)
 	r.Args = make([]plan.Arg, len(args))
 	for i, a := range args {
 		r.Args[i] = a.(plan.Arg)
@@ -437,28 +437,28 @@ func renderPlan(cs *compiledStmt, desc *rt.QueryDescriptor, in rt.RenderInput, s
 }
 
 // planArgs mirrors emitSlotArgExpansion: the Go type of every bound value of blk, in binding order.
-func planArgs(cs *compiledStmt, blk *parsedBlock, in rt.RenderInput, subArgs []plan.Arg, dialect rt.Dialect) []plan.Arg {
+func planArgs(cs *compiledStmt, blk *parsedBlock, in genrt.RenderInput, subArgs []plan.Arg, dialect genrt.Dialect) []plan.Arg {
 	var out []plan.Arg
 	for _, sl := range blk.Slots {
 		switch sl.Kind {
-		case rt.SlotScalar:
+		case genrt.SlotScalar:
 			p := cs.Params[sl.ParamIdx]
 			out = append(out, plan.Arg{Name: ":" + p.RawName, GoType: p.GoType})
-		case rt.SlotSlice:
+		case genrt.SlotSlice:
 			p := cs.Params[sl.ParamIdx]
 			for range planSliceLen {
 				out = append(out, plan.Arg{Name: ":" + p.RawName, GoType: p.ElemGoType})
 			}
-		case rt.SlotTupleSlice:
+		case genrt.SlotTupleSlice:
 			p := cs.Params[sl.ParamIdx]
 			for range planSliceLen {
 				for _, f := range sl.Tuple.Fields {
 					out = append(out, plan.Arg{Name: ":" + p.RawName + "." + f.FieldName, GoType: f.GoType})
 				}
 			}
-		case rt.SlotQuery:
+		case genrt.SlotQuery:
 			out = append(out, subArgs...)
-		case rt.SlotSeek:
+		case genrt.SlotSeek:
 			if in.HasSeek {
 				vals := make([]any, len(cs.OrderCols))
 				for i, oc := range cs.OrderCols {
@@ -470,14 +470,14 @@ func planArgs(cs *compiledStmt, blk *parsedBlock, in rt.RenderInput, subArgs []p
 				}
 				var dst []any
 				// The cursor is built under the order it is used with, so this cannot fail.
-				if err := rt.AppendSeekArgs(&dst, dialect, cs.Name, "seek", "order", names, in.OrderSpec, rt.NewSeek(in.OrderSpec, vals)); err != nil {
+				if err := genrt.AppendSeekArgs(&dst, dialect, cs.Name, "seek", "order", names, in.OrderSpec, genrt.NewSeek(in.OrderSpec, vals)); err != nil {
 					panic("sqlgen: internal error: " + err.Error())
 				}
 				for _, v := range dst {
 					out = append(out, v.(plan.Arg))
 				}
 			}
-		case rt.SlotOptBlock:
+		case genrt.SlotOptBlock:
 			if in.FlagMask&(1<<sl.FlagBit) != 0 {
 				out = append(out, planArgs(cs, sl.Inner, in, subArgs, dialect)...)
 			}

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 type myFuzzGen struct {
@@ -30,7 +30,7 @@ type myFuzzGen struct {
 	// conds are the futures and blocks whose conditions code queued here may use (see fuzzGen.conds)
 	conds []myCondOf
 	// avail are the forwarded values a consumer queued here may use (see fuzzGen.avail)
-	avail []runtime.Arg[int64]
+	avail []sqlgen.Arg[int64]
 	// inserted counts the rows inserts added: each has an id of its own, so that the INSERT succeeds
 	inserted int64
 }
@@ -53,10 +53,10 @@ type myCondOf struct {
 }
 
 // fwdArg returns a forwarded value in scope, or (sometimes, or when there is none) a plain one.
-func (g *myFuzzGen) fwdArg() (runtime.Arg[int64], string) {
+func (g *myFuzzGen) fwdArg() (sqlgen.Arg[int64], string) {
 	if len(g.avail) == 0 || g.rnd.IntN(4) == 0 {
 		v := int64(g.rnd.IntN(70))
-		return runtime.Val(v), fmt.Sprint(v)
+		return sqlgen.Val(v), fmt.Sprint(v)
 	}
 	k := g.rnd.IntN(len(g.avail))
 	return g.avail[k], fmt.Sprintf("v%d", k)
@@ -73,7 +73,7 @@ func (g *myFuzzGen) add(kind string, f myFut) {
 }
 
 // leaf returns a random condition over o.
-func (g *myFuzzGen) leaf(o myCondOf) runtime.PipelineCond {
+func (g *myFuzzGen) leaf(o myCondOf) sqlgen.PipelineCond {
 	if o.try != nil {
 		if g.rnd.IntN(2) == 0 {
 			return o.try.Committed()
@@ -106,7 +106,7 @@ func (g *myFuzzGen) leaf(o myCondOf) runtime.PipelineCond {
 
 // cond returns a random condition: one leaf, or two to four leaves over any earlier operations combined
 // with And / Or and optionally negated.
-func (g *myFuzzGen) cond() runtime.PipelineCond {
+func (g *myFuzzGen) cond() sqlgen.PipelineCond {
 	c := g.leaf(g.conds[g.rnd.IntN(len(g.conds))])
 	for extra := g.rnd.IntN(3); extra > 0; extra-- {
 		o := g.leaf(g.conds[g.rnd.IntN(len(g.conds))])
@@ -262,7 +262,7 @@ func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 			// (MariaDB). Generated ids (LastInsertIDArg) are TestRealEngineForwardLastInsertID's: their values
 			// depend on the AUTO_INCREMENT counter, which only a (slow) TRUNCATE per run would make repeatable.
 			var f myFut
-			var a runtime.Arg[int64]
+			var a sqlgen.Arg[int64]
 			switch x := g.rnd.IntN(4); {
 			case x == 0:
 				f, a = p.FwdScoreOf(id)
@@ -313,8 +313,8 @@ func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 			// a Try block, with an Else half of the time: what is queued in either is out of scope after it, but
 			// for the forwarded values, which an If arm on the block's outcome may use
 			marks, mark, num := len(g.conds), len(g.avail), len(g.tries)
-			var made [2][]runtime.Arg[int64] // by the body, by the Else
-			part := func(label string, n int, made *[]runtime.Arg[int64]) func(myPipe) {
+			var made [2][]sqlgen.Arg[int64] // by the body, by the Else
+			part := func(label string, n int, made *[]sqlgen.Arg[int64]) func(myPipe) {
 				return func(p myPipe) {
 					g.tr(depth, "%s#%d", label, num)
 					g.gen(p, depth+1, n)
@@ -328,7 +328,7 @@ func (g *myFuzzGen) gen(p myPipe, depth, n int) {
 			}
 			g.tries = append(g.tries, b)
 			g.conds = append(g.conds, myCondOf{try: b})
-			for i, outcome := range []runtime.PipelineCond{b.Committed(), b.RolledBack()} {
+			for i, outcome := range []sqlgen.PipelineCond{b.Committed(), b.RolledBack()} {
 				if len(made[i]) == 0 || g.rnd.IntN(2) == 0 {
 					continue
 				}
@@ -371,7 +371,7 @@ func (g *myFuzzGen) describe(err error) string {
 	for _, b := range g.tries {
 		e := b.Err()
 		fmt.Fprintf(&sb, " try[%s,rb=%v,sk=%v]", myFuzzClassify(e),
-			errors.Is(e, runtime.ErrRolledBack), errors.Is(e, runtime.ErrBranchNotTaken))
+			errors.Is(e, sqlgen.ErrRolledBack), errors.Is(e, sqlgen.ErrBranchNotTaken))
 	}
 	for i, f := range g.futs {
 		fmt.Fprintf(&sb, " %s[%s]", g.kinds[i], f.desc())
@@ -497,12 +497,12 @@ type myCondOps struct {
 
 type myCondVariant struct {
 	name string
-	mk   func(o myCondOps) runtime.PipelineCond
+	mk   func(o myCondOps) sqlgen.PipelineCond
 }
 
 // myScoreLiteral is ScoreAtLeast<n> of the future (n is 0, 10, 20, 30 or 31): the threshold is a constant of the SQL,
 // not a bound parameter like f.colPred(n).
-func myScoreLiteral(f myFut, n int64) runtime.PipelineCond {
+func myScoreLiteral(f myFut, n int64) sqlgen.PipelineCond {
 	switch n {
 	case 0:
 		return f.items.ScoreNonNegative()
@@ -520,98 +520,98 @@ func myScoreLiteral(f myFut, n int64) runtime.PipelineCond {
 
 var myCondVariants = []myCondVariant{
 	// single leaves
-	{"d.Found", func(o myCondOps) runtime.PipelineCond { return o.d.src.Found() }},
-	{"d.NotFound", func(o myCondOps) runtime.PipelineCond { return o.d.src.NotFound() }},
-	{"d.Eq0", func(o myCondOps) runtime.PipelineCond { return o.d.src.RowsEq(0) }},
-	{"d.Gt0", func(o myCondOps) runtime.PipelineCond { return o.d.src.RowsGt(0) }},
-	{"d.Ge0", func(o myCondOps) runtime.PipelineCond { return o.d.src.RowsGe(0) }},
-	{"d.Lt1", func(o myCondOps) runtime.PipelineCond { return o.d.src.RowsLt(1) }},
-	{"d.Le0", func(o myCondOps) runtime.PipelineCond { return o.d.src.RowsLe(0) }},
-	{"!d.Found", func(o myCondOps) runtime.PipelineCond { return o.d.src.Found().Not() }},
+	{"d.Found", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.Found() }},
+	{"d.NotFound", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.NotFound() }},
+	{"d.Eq0", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.RowsEq(0) }},
+	{"d.Gt0", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.RowsGt(0) }},
+	{"d.Ge0", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.RowsGe(0) }},
+	{"d.Lt1", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.RowsLt(1) }},
+	{"d.Le0", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.RowsLe(0) }},
+	{"!d.Found", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.Found().Not() }},
 	// two operations, both orders
-	{"d.NotFound&g.Found", func(o myCondOps) runtime.PipelineCond { return o.d.src.NotFound().And(o.g.src.Found()) }},
-	{"g.Found&d.NotFound", func(o myCondOps) runtime.PipelineCond { return o.g.src.Found().And(o.d.src.NotFound()) }},
-	{"get.Found&del.Eq0", func(o myCondOps) runtime.PipelineCond { return o.g.src.Found().And(o.d.src.RowsEq(0)) }},
-	{"!(d.NotFound&g.Found)", func(o myCondOps) runtime.PipelineCond {
+	{"d.NotFound&g.Found", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.NotFound().And(o.g.src.Found()) }},
+	{"g.Found&d.NotFound", func(o myCondOps) sqlgen.PipelineCond { return o.g.src.Found().And(o.d.src.NotFound()) }},
+	{"get.Found&del.Eq0", func(o myCondOps) sqlgen.PipelineCond { return o.g.src.Found().And(o.d.src.RowsEq(0)) }},
+	{"!(d.NotFound&g.Found)", func(o myCondOps) sqlgen.PipelineCond {
 		return o.d.src.NotFound().And(o.g.src.Found()).Not()
 	}},
-	{"d.Found|g.Found", func(o myCondOps) runtime.PipelineCond { return o.d.src.Found().Or(o.g.src.Found()) }},
-	{"d.Found|m.Found", func(o myCondOps) runtime.PipelineCond { return o.d.src.Found().Or(o.m.src.Found()) }},
-	{"g.Found&m.NotFound", func(o myCondOps) runtime.PipelineCond { return o.g.src.Found().And(o.m.src.NotFound()) }},
-	{"m.Found|g.NotFound", func(o myCondOps) runtime.PipelineCond { return o.m.src.Found().Or(o.g.src.NotFound()) }},
-	{"u.Eq1&s.Ge2", func(o myCondOps) runtime.PipelineCond {
+	{"d.Found|g.Found", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.Found().Or(o.g.src.Found()) }},
+	{"d.Found|m.Found", func(o myCondOps) sqlgen.PipelineCond { return o.d.src.Found().Or(o.m.src.Found()) }},
+	{"g.Found&m.NotFound", func(o myCondOps) sqlgen.PipelineCond { return o.g.src.Found().And(o.m.src.NotFound()) }},
+	{"m.Found|g.NotFound", func(o myCondOps) sqlgen.PipelineCond { return o.m.src.Found().Or(o.g.src.NotFound()) }},
+	{"u.Eq1&s.Ge2", func(o myCondOps) sqlgen.PipelineCond {
 		return o.u.src.RowsEq(1).And(o.s.src.RowsGe(2))
 	}},
-	{"s.Gt1&u.Lt1", func(o myCondOps) runtime.PipelineCond {
+	{"s.Gt1&u.Lt1", func(o myCondOps) sqlgen.PipelineCond {
 		return o.s.src.RowsGt(1).And(o.u.src.RowsLt(1))
 	}},
-	{"s.Le1|u.Le1", func(o myCondOps) runtime.PipelineCond { return o.s.src.RowsLe(1).Or(o.u.src.RowsLe(1)) }},
-	{"r.Eq2&d.Eq0", func(o myCondOps) runtime.PipelineCond {
+	{"s.Le1|u.Le1", func(o myCondOps) sqlgen.PipelineCond { return o.s.src.RowsLe(1).Or(o.u.src.RowsLe(1)) }},
+	{"r.Eq2&d.Eq0", func(o myCondOps) sqlgen.PipelineCond {
 		return o.r.src.RowsEq(2).And(o.d.src.RowsEq(0))
 	}},
-	{"r.Found&!d.Found", func(o myCondOps) runtime.PipelineCond { return o.r.src.Found().And(o.d.src.Found().Not()) }},
+	{"r.Found&!d.Found", func(o myCondOps) sqlgen.PipelineCond { return o.r.src.Found().And(o.d.src.Found().Not()) }},
 	// column predicates
-	{"g.cond(true)", func(o myCondOps) runtime.PipelineCond { return myScoreLiteral(o.g, 30) }},
-	{"g.cond(false)&d.NotFound", func(o myCondOps) runtime.PipelineCond {
+	{"g.cond(true)", func(o myCondOps) sqlgen.PipelineCond { return myScoreLiteral(o.g, 30) }},
+	{"g.cond(false)&d.NotFound", func(o myCondOps) sqlgen.PipelineCond {
 		return myScoreLiteral(o.g, 31).And(o.d.src.NotFound())
 	}},
-	{"d.NotFound&g.cond(true)", func(o myCondOps) runtime.PipelineCond {
+	{"d.NotFound&g.cond(true)", func(o myCondOps) sqlgen.PipelineCond {
 		return o.d.src.NotFound().And(myScoreLiteral(o.g, 30))
 	}},
-	{"s.cond(all)&u.Found", func(o myCondOps) runtime.PipelineCond {
+	{"s.cond(all)&u.Found", func(o myCondOps) sqlgen.PipelineCond {
 		return myScoreLiteral(o.s, 10).And(o.u.src.Found())
 	}},
-	{"!s.cond(some)|d.Found", func(o myCondOps) runtime.PipelineCond {
+	{"!s.cond(some)|d.Found", func(o myCondOps) sqlgen.PipelineCond {
 		return myScoreLiteral(o.s, 20).Not().Or(o.d.src.Found())
 	}},
-	{"m.cond&g.Found", func(o myCondOps) runtime.PipelineCond {
+	{"m.cond&g.Found", func(o myCondOps) sqlgen.PipelineCond {
 		return myScoreLiteral(o.m, 0).And(o.g.src.Found())
 	}},
 	// the server evaluates the predicate on every path: NULL is not TRUE (and its negation is), bound
 	// arguments, SQL-only functions, several columns on one future
-	{"g.cond(NULL)", func(o myCondOps) runtime.PipelineCond {
+	{"g.cond(NULL)", func(o myCondOps) sqlgen.PipelineCond {
 		return o.g.items.NullScore()
 	}},
-	{"!g.cond(NULL)&d.NotFound", func(o myCondOps) runtime.PipelineCond {
+	{"!g.cond(NULL)&d.NotFound", func(o myCondOps) sqlgen.PipelineCond {
 		return o.g.items.NullScore().Not().And(o.d.src.NotFound())
 	}},
-	{"g.cond&!g.cond(args)", func(o myCondOps) runtime.PipelineCond {
+	{"g.cond&!g.cond(args)", func(o myCondOps) sqlgen.PipelineCond {
 		return o.g.items.ScoreNameOther(30, "n3", "zz").And(o.g.colPred(31).Not())
 	}},
-	{"s.cond(fn)&g.Found", func(o myCondOps) runtime.PipelineCond {
+	{"s.cond(fn)&g.Found", func(o myCondOps) sqlgen.PipelineCond {
 		return o.s.items.NameLength(2).And(o.g.src.Found())
 	}},
 	// three operations, nested
-	{"(d.NotFound&g.Found)&s.Eq2", func(o myCondOps) runtime.PipelineCond {
+	{"(d.NotFound&g.Found)&s.Eq2", func(o myCondOps) sqlgen.PipelineCond {
 		return o.d.src.NotFound().And(o.g.src.Found()).And(o.s.src.RowsEq(2))
 	}},
-	{"d.NotFound&(g.Found|m.Found)", func(o myCondOps) runtime.PipelineCond {
+	{"d.NotFound&(g.Found|m.Found)", func(o myCondOps) sqlgen.PipelineCond {
 		return o.d.src.NotFound().And(o.g.src.Found().Or(o.m.src.Found()))
 	}},
-	{"!(m.Found|d.Found)&u.Found", func(o myCondOps) runtime.PipelineCond {
+	{"!(m.Found|d.Found)&u.Found", func(o myCondOps) sqlgen.PipelineCond {
 		return o.m.src.Found().Or(o.d.src.Found()).Not().And(o.u.src.Found())
 	}},
-	{"(g.Found&m.Found)|(d.NotFound&s.Gt1)", func(o myCondOps) runtime.PipelineCond {
+	{"(g.Found&m.Found)|(d.NotFound&s.Gt1)", func(o myCondOps) sqlgen.PipelineCond {
 		return o.g.src.Found().And(o.m.src.Found()).Or(o.d.src.NotFound().And(o.s.src.RowsGt(1)))
 	}},
-	{"!(d.Found|(g.Found&!m.Found))", func(o myCondOps) runtime.PipelineCond {
+	{"!(d.Found|(g.Found&!m.Found))", func(o myCondOps) sqlgen.PipelineCond {
 		return o.d.src.Found().Or(o.g.src.Found().And(o.m.src.Found().Not())).Not()
 	}},
-	{"same op twice", func(o myCondOps) runtime.PipelineCond {
+	{"same op twice", func(o myCondOps) sqlgen.PipelineCond {
 		return o.g.src.Found().And(o.g.src.RowsEq(1)).And(o.d.src.NotFound())
 	}},
 	// operations that never ran (their branch was not taken) count as false, also under Not
-	{"skipped.Found|d.NotFound", func(o myCondOps) runtime.PipelineCond {
+	{"skipped.Found|d.NotFound", func(o myCondOps) sqlgen.PipelineCond {
 		return o.skipped.src.Found().Or(o.d.src.NotFound())
 	}},
-	{"skipped.NotFound&g.Found", func(o myCondOps) runtime.PipelineCond {
+	{"skipped.NotFound&g.Found", func(o myCondOps) sqlgen.PipelineCond {
 		return o.skipped.src.NotFound().And(o.g.src.Found())
 	}},
-	{"!skipped.Found&g.Found", func(o myCondOps) runtime.PipelineCond {
+	{"!skipped.Found&g.Found", func(o myCondOps) sqlgen.PipelineCond {
 		return o.skipped.src.Found().Not().And(o.g.src.Found())
 	}},
-	{"skipped.NotFound", func(o myCondOps) runtime.PipelineCond { return o.skipped.src.NotFound() }},
-	{"!skipped.Found", func(o myCondOps) runtime.PipelineCond { return o.skipped.src.Found().Not() }},
+	{"skipped.NotFound", func(o myCondOps) sqlgen.PipelineCond { return o.skipped.src.NotFound() }},
+	{"!skipped.Found", func(o myCondOps) sqlgen.PipelineCond { return o.skipped.src.Found().Not() }},
 }
 
 // myCondScenarios builds one scenario per variant: the operations run, then an If on the variant picks

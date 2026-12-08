@@ -26,10 +26,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/integration/typq"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // atCase is a column type with the Go values stored in it (one row each) and the Go values it is probed with
@@ -191,9 +191,9 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 		cfg.RuntimeParams["timezone"] = "America/New_York" // timestamp and timestamptz differ
 		plain, wire := sql.OpenDB(stdlib.GetConnector(*cfg)), sql.OpenDB(pgxwire.Connector(cfg))
 		t.Cleanup(func() { _ = plain.Close(); _ = wire.Close() })
-		eng := rt.EnginePostgres
+		eng := genrt.EnginePostgres
 		if e.family == famCockroach {
-			eng = rt.EngineCockroachDB
+			eng = genrt.EngineCockroachDB
 		}
 
 		// one table (and its twin, written by pipelines) with a column per case: DDL is slow on YugabyteDB
@@ -211,19 +211,21 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 				head, tail = head+"ANY(", ")"
 			}
 			count := atDescriptor(eng, c.name+"Count", head, tail)
-			insert := rt.RegisterDescriptor(eng, &rt.QueryDescriptor{
-				Name: "AtInsert" + c.name, StmtVerb: rt.VerbInsert, Segments: []string{"INSERT INTO " + twin +
+			insert := genrt.RegisterDescriptor(eng, &genrt.QueryDescriptor{
+				Name: "AtInsert" + c.name, StmtVerb: genrt.VerbInsert, Segments: []string{"INSERT INTO " + twin +
 					" (id, " + col + ") VALUES (", ", ", ")"},
-				Slots: []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}},
+				Slots: []genrt.Slot{{Kind: genrt.SlotScalar}, {Kind: genrt.SlotScalar}},
 			})
 
 			// what is stored: the same rows (or the same refusal), whichever way they were written
 			for i, v := range c.rows {
 				_, errS := plain.ExecContext(ctx, "INSERT INTO "+table+" (id, "+col+") VALUES ($1, $2)", ci*100+i, v)
-				p := rt.NewPipeline(ctx, wire, rt.NewStmtCache(rt.WithWire(rt.WireRequired)), nil, false, eng)
-				args := rt.AcquireArgsCap(2)
+				p := genrt.NewPipeline(ctx, wire,
+					genrt.NewStmtCache(genrt.WithWire(genrt.WireRequired)), nil, false, eng)
+				args := genrt.AcquireArgsCap(2)
 				*args = append(*args, ci*100+i, v)
-				p.QueueExec(insert.StmtID, insert, rt.RenderInput{}, rt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil,
+				p.QueueExec(insert.StmtID, insert, genrt.RenderInput{},
+					genrt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil,
 					args, nil)
 				if errP := p.Flush(); (errS == nil) != (errP == nil) {
 					t.Errorf("%s: storing %T %v: the sequential path %v, a pipeline %v", c.name, v, v, errS, errP)
@@ -239,11 +241,13 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 				var sp, sw int64
 				errP := plain.QueryRowContext(ctx, q, v).Scan(&sp)
 				errW := wire.QueryRowContext(ctx, q, v).Scan(&sw)
-				p := rt.NewPipeline(ctx, wire, rt.NewStmtCache(rt.WithWire(rt.WireRequired)), nil, false, eng)
-				args := rt.AcquireArgsCap(1)
+				p := genrt.NewPipeline(ctx, wire,
+					genrt.NewStmtCache(genrt.WithWire(genrt.WireRequired)), nil, false, eng)
+				args := genrt.AcquireArgsCap(1)
 				*args = append(*args, v)
-				fut := rt.QueueSlice(p, count.StmtID, count, rt.RenderInput{}, rt.MakeVariantKey(count.StmtID, 0, 0, 0),
-					nil, args, nil, func(r rt.RowScanner, n *int64) error { return r.Scan(n) })
+				fut := genrt.QueueSlice(p, count.StmtID, count, genrt.RenderInput{},
+					genrt.MakeVariantKey(count.StmtID, 0, 0, 0),
+					nil, args, nil, func(r genrt.RowScanner, n *int64) error { return r.Scan(n) })
 				flushErr := p.Flush()
 				got, ferr := fut.Get()
 				var pipe int64
@@ -278,31 +282,32 @@ func TestRealEnginePGWireTypesAfterASchemaChangeInTheSameFlush(t *testing.T) {
 		}
 		wire := sql.OpenDB(pgxwire.Connector(cfg))
 		t.Cleanup(func() { _ = wire.Close() })
-		eng := rt.EnginePostgres
+		eng := genrt.EnginePostgres
 		if e.family == famCockroach {
-			eng = rt.EngineCockroachDB
+			eng = genrt.EngineCockroachDB
 		}
-		for _, mode := range []rt.WireMode{rt.WirePreferred, rt.WireRequired} {
+		for _, mode := range []genrt.WireMode{genrt.WirePreferred, genrt.WireRequired} {
 			name := uniqueName("sg_atddl")
 			t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS " + name) })
-			create := rt.RegisterDescriptor(eng, &rt.QueryDescriptor{Name: "AtCreate",
+			create := genrt.RegisterDescriptor(eng, &genrt.QueryDescriptor{Name: "AtCreate",
 				Segments: []string{"CREATE TABLE " + name + " (id int8, v real)"}})
-			insert := rt.RegisterDescriptor(eng, &rt.QueryDescriptor{
-				Name: "AtInsertAfterCreate", StmtVerb: rt.VerbInsert, Segments: []string{"INSERT INTO " + name +
+			insert := genrt.RegisterDescriptor(eng, &genrt.QueryDescriptor{
+				Name: "AtInsertAfterCreate", StmtVerb: genrt.VerbInsert, Segments: []string{"INSERT INTO " + name +
 					" (id, v) VALUES (", ", ", ")"},
-				Slots: []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}},
+				Slots: []genrt.Slot{{Kind: genrt.SlotScalar}, {Kind: genrt.SlotScalar}},
 			})
-			cache := rt.NewStmtCache(rt.WithWire(mode))
-			p := rt.NewPipeline(ctx, wire, cache, nil, false, eng)
-			p.QueueExec(create.StmtID, create, rt.RenderInput{}, rt.MakeVariantKey(create.StmtID, 0, 0, 0), nil,
-				rt.AcquireArgsCap(0), nil)
-			args := rt.AcquireArgsCap(2)
+			cache := genrt.NewStmtCache(genrt.WithWire(mode))
+			p := genrt.NewPipeline(ctx, wire, cache, nil, false, eng)
+			p.QueueExec(create.StmtID, create, genrt.RenderInput{}, genrt.MakeVariantKey(create.StmtID, 0, 0, 0), nil,
+				genrt.AcquireArgsCap(0), nil)
+			args := genrt.AcquireArgsCap(2)
 			*args = append(*args, int64(1), atTies[0])
-			p.QueueExec(insert.StmtID, insert, rt.RenderInput{}, rt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil, args,
+			p.QueueExec(insert.StmtID, insert, genrt.RenderInput{},
+				genrt.MakeVariantKey(insert.StmtID, 0, 0, 0), nil, args,
 				nil)
 			err := p.Flush()
 			st := cache.Stats()
-			if mode == rt.WireRequired {
+			if mode == genrt.WireRequired {
 				if err == nil || !strings.Contains(err.Error(), "AtCreate") || !strings.Contains(err.Error(),
 					"flush the schema change first") {
 					t.Errorf("wire required: %v, want an error naming the CREATE", err)
@@ -310,9 +315,9 @@ func TestRealEnginePGWireTypesAfterASchemaChangeInTheSameFlush(t *testing.T) {
 				continue
 			}
 			var stored float64
-			if err != nil || st.FallbackReasons[rt.FallbackStatement] != 1 || st.WireDescribes != 0 {
+			if err != nil || st.FallbackReasons[genrt.FallbackStatement] != 1 || st.WireDescribes != 0 {
 				t.Errorf("wire preferred: %v, %d statement fallbacks, %d describes", err,
-					st.FallbackReasons[rt.FallbackStatement], st.WireDescribes)
+					st.FallbackReasons[genrt.FallbackStatement], st.WireDescribes)
 			} else if err := db.QueryRowContext(ctx,
 				"SELECT v::float8 FROM "+name).Scan(&stored); err != nil || stored != 1 {
 				t.Errorf("wire preferred: stored %v (%v), want %v as the sequential path rounds %v", stored, err, 1,
@@ -386,11 +391,11 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 			{"a comment, CREATE TEMP TABLE", func(pl *pipe) { pl.ScCommentedCreate() }, always},
 		} {
 			changes := lead.changes == always || lead.changes == onCockroach && e.family == famCockroach
-			stored := map[runtime.WireMode]float64{}
-			for i, mode := range []runtime.WireMode{runtime.WireOff, runtime.WirePreferred, runtime.WireRequired} {
+			stored := map[sqlgen.WireMode]float64{}
+			for i, mode := range []sqlgen.WireMode{sqlgen.WireOff, sqlgen.WirePreferred, sqlgen.WireRequired} {
 				id := int64(100 + i)
-				q := typq.New(wdb, runtime.WithWire(mode))
-				var got *runtime.RowFuture[float64]
+				q := typq.New(wdb, sqlgen.WithWire(mode))
+				var got *sqlgen.RowFuture[float64]
 				err := q.PipelineTx(ctx, nil, func(pl *typq.Pipeline) error {
 					lead.queue(pl)
 					pl.ScInsFwd(id, pl.ScSrc(1).Arg())
@@ -400,7 +405,7 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 				if err == nil {
 					stored[mode], err = got.Get()
 				}
-				if mode == runtime.WireOff {
+				if mode == sqlgen.WireOff {
 					if err != nil {
 						t.Logf("%s: refused by the engine, skipped: %v", lead.name, err)
 						break
@@ -408,17 +413,17 @@ func TestRealEnginePGWireTypesAfterOtherStatementsInTheSameFlush(t *testing.T) {
 					continue
 				}
 				st := q.CacheStats()
-				fellBack := st.FallbackReasons[runtime.FallbackStatement]
+				fellBack := st.FallbackReasons[sqlgen.FallbackStatement]
 				switch {
-				case mode == runtime.WireRequired && changes:
+				case mode == sqlgen.WireRequired && changes:
 					if err == nil || !strings.Contains(err.Error(), "flush the schema change first") {
 						t.Errorf("%s, wire required: %v, want a schema change fallback error", lead.name, err)
 					}
 				case err != nil:
 					t.Errorf("%s, mode %d: %v", lead.name, mode, err)
-				case stored[mode] != stored[runtime.WireOff]:
+				case stored[mode] != stored[sqlgen.WireOff]:
 					t.Errorf("%s, mode %d: stored %v, the sequential path %v", lead.name, mode, stored[mode],
-						stored[runtime.WireOff])
+						stored[sqlgen.WireOff])
 				case changes && (fellBack != 1 || st.SequentialPipelines != 1):
 					t.Errorf("%s: %d statement fallbacks, %d sequential pipelines, want 1", lead.name, fellBack,
 						st.SequentialPipelines)
@@ -459,9 +464,9 @@ func TestRealEnginePGWireTypesAfterTransactionControl(t *testing.T) {
 		for _, tc := range []struct {
 			name       string
 			sequential uint64 // the pipelines that run on the sequential path (a statement fallback), wire preferred
-			body       func(q *typq.Queries, id int64) (*runtime.RowFuture[float64], error)
+			body       func(q *typq.Queries, id int64) (*sqlgen.RowFuture[float64], error)
 		}{
-			{"ROLLBACK TO SAVEPOINT", 1, func(q *typq.Queries, id int64) (fut *runtime.RowFuture[float64], err error) {
+			{"ROLLBACK TO SAVEPOINT", 1, func(q *typq.Queries, id int64) (fut *sqlgen.RowFuture[float64], err error) {
 				err = q.InTx(ctx, nil, func(qt *typq.Queries) error {
 					pl := qt.Pipeline(ctx)
 					pl.ScSavepoint()
@@ -477,7 +482,7 @@ func TestRealEnginePGWireTypesAfterTransactionControl(t *testing.T) {
 				})
 				return fut, err
 			}},
-			{"COMMIT", 1, func(q *typq.Queries, id int64) (*runtime.RowFuture[float64], error) {
+			{"COMMIT", 1, func(q *typq.Queries, id int64) (*sqlgen.RowFuture[float64], error) {
 				pl := q.Pipeline(ctx)
 				pl.ScCommit()
 				pl.ScInsFwd(id, pl.ScSrc(1).Arg())
@@ -485,9 +490,9 @@ func TestRealEnginePGWireTypesAfterTransactionControl(t *testing.T) {
 				return fut, pl.Flush()
 			}},
 		} {
-			stored := map[runtime.WireMode]string{}
-			for i, mode := range []runtime.WireMode{runtime.WireOff, runtime.WirePreferred} {
-				q := typq.New(wdb, runtime.WithWire(mode))
+			stored := map[sqlgen.WireMode]string{}
+			for i, mode := range []sqlgen.WireMode{sqlgen.WireOff, sqlgen.WirePreferred} {
+				q := typq.New(wdb, sqlgen.WithWire(mode))
 				fut, err := tc.body(q, int64(100+i))
 				v := 0.0
 				if err == nil {
@@ -498,26 +503,26 @@ func TestRealEnginePGWireTypesAfterTransactionControl(t *testing.T) {
 				} else {
 					stored[mode] = strconv.FormatFloat(v, 'g', -1, 64)
 				}
-				if st := q.CacheStats(); mode == runtime.WirePreferred && (st.SequentialPipelines != tc.sequential ||
-					st.FallbackReasons[runtime.FallbackStatement] != tc.sequential) {
+				if st := q.CacheStats(); mode == sqlgen.WirePreferred && (st.SequentialPipelines != tc.sequential ||
+					st.FallbackReasons[sqlgen.FallbackStatement] != tc.sequential) {
 					t.Errorf("%s: %d sequential pipelines, %d statement fallbacks, want %d", tc.name,
 						st.SequentialPipelines,
-						st.FallbackReasons[runtime.FallbackStatement], tc.sequential)
+						st.FallbackReasons[sqlgen.FallbackStatement], tc.sequential)
 				}
 			}
-			if stored[runtime.WireOff] != stored[runtime.WirePreferred] {
-				t.Errorf("%s: sequential %s, single round trip %s", tc.name, stored[runtime.WireOff],
-					stored[runtime.WirePreferred])
+			if stored[sqlgen.WireOff] != stored[sqlgen.WirePreferred] {
+				t.Errorf("%s: sequential %s, single round trip %s", tc.name, stored[sqlgen.WireOff],
+					stored[sqlgen.WirePreferred])
 			}
 		}
 	})
 }
 
 // atDescriptor registers a statement whose segments are head and tail around one scalar argument.
-func atDescriptor(eng rt.Engine, name, head, tail string) *rt.QueryDescriptor {
-	return rt.RegisterDescriptor(eng, &rt.QueryDescriptor{
-		Name: "At" + name, StmtVerb: rt.VerbSelect, Segments: []string{head, tail},
-		Slots: []rt.Slot{{Kind: rt.SlotScalar}},
+func atDescriptor(eng genrt.Engine, name, head, tail string) *genrt.QueryDescriptor {
+	return genrt.RegisterDescriptor(eng, &genrt.QueryDescriptor{
+		Name: "At" + name, StmtVerb: genrt.VerbSelect, Segments: []string{head, tail},
+		Slots: []genrt.Slot{{Kind: genrt.SlotScalar}},
 	})
 }
 
@@ -576,12 +581,12 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 		t.Cleanup(func() { _ = wdb.Close() })
 		crdb := e.family == famCockroach
 		onCockroach := map[bool]uint64{true: 1, false: 0}[crdb]
-		seq := typq.New(wdb, runtime.WithWire(runtime.WireOff))
-		q := typq.New(wdb, runtime.WithWire(runtime.WireRequired))
+		seq := typq.New(wdb, sqlgen.WithWire(sqlgen.WireOff))
+		q := typq.New(wdb, sqlgen.WithWire(sqlgen.WireRequired))
 		if _, err := seq.FrIns(ctx, []typq.FrRow{{ID: 1, V: 0.1}}); err != nil {
 			t.Fatal(err)
 		}
-		same := func(what string, want int64, wantErr error, got *runtime.RowFuture[int64], flushErr error) {
+		same := func(what string, want int64, wantErr error, got *sqlgen.RowFuture[int64], flushErr error) {
 			t.Helper()
 			n, err := got.Get()
 			if flushErr != nil {
@@ -601,10 +606,10 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 			g := pl.FrCountFwd(pl.FrSrc(1).Arg())
 			same("forwarded", want, wantErr, g, pl.Flush())
 			pl = auto.Pipeline(ctx)
-			g = pl.FrCountFwd(runtime.Val(0.1))
+			g = pl.FrCountFwd(sqlgen.Val(0.1))
 			same("Val", want, wantErr, g, pl.Flush())
 			st := auto.CacheStats()
-			if fell := st.FallbackReasons[runtime.FallbackServer]; fell != onCockroach || st.WirePipelines != 2-fell {
+			if fell := st.FallbackReasons[sqlgen.FallbackServer]; fell != onCockroach || st.WirePipelines != 2-fell {
 				t.Errorf("forwarded: %d sequential (server), %d in one round trip", fell, st.WirePipelines)
 			}
 		}
@@ -623,7 +628,7 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 			want, wantErr = seq.FrCount(ctx, 0.1)
 			pl = q.Pipeline(ctx)
 			c := pl.FrCountID(1)
-			var gated, tried *runtime.RowFuture[int64]
+			var gated, tried *sqlgen.RowFuture[int64]
 			pl.If(c.Found(), func(pl *typq.Pipeline) { gated = pl.FrCount(0.1) })
 			pl.Try(func(pl *typq.Pipeline) { tried = pl.FrCount(0.1) })
 			flushErr := pl.Flush()
@@ -633,7 +638,7 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 		// concurrent pipelines, cold, of shared and distinct shapes
 		{
 			want, _ := seq.FrCount(ctx, 0.1)
-			qc := typq.New(wdb, runtime.WithWire(runtime.WireRequired))
+			qc := typq.New(wdb, sqlgen.WithWire(sqlgen.WireRequired))
 			var wg sync.WaitGroup
 			errs := make(chan error, 16)
 			for g := range 16 {
@@ -706,7 +711,7 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 			if _, err := seq.FrIns(ctx, rows(3000)); err != nil {
 				t.Fatal(err)
 			}
-			fresh := typq.New(wdb, runtime.WithWire(runtime.WireRequired))
+			fresh := typq.New(wdb, sqlgen.WithWire(sqlgen.WireRequired))
 			pl := fresh.Pipeline(ctx)
 			c := pl.FrCountID(1)
 			pl.If(c.Found(), func(pl *typq.Pipeline) { pl.FrIns(rows(4000)) })
@@ -734,7 +739,7 @@ func TestRealEngineRealColumnFromGeneratedCode(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fresh := typq.New(wdb, runtime.WithWire(runtime.WireRequired))
+			fresh := typq.New(wdb, sqlgen.WithWire(sqlgen.WireRequired))
 			pl := fresh.Pipeline(ctx)
 			pl.FrCountID(1)
 			pl.FrCount(0.5)

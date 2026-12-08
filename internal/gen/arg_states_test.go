@@ -11,14 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // The one family of argument errors: every message is "sqlgen: invalid argument: <pkg>.<Stmt>: <field or
-// option>: <problem>", and every one matches runtime.ErrInvalidArgument.
+// option>: <problem>", and every one matches sqlgen.ErrInvalidArgument.
 
 const (
-	argUnset      = "not set (the zero runtime.Arg); write runtime.Val or runtime.Null"
+	argUnset      = "not set (the zero sqlgen.Arg); write sqlgen.Val or sqlgen.Null"
 	argEmptySlice = "slice parameter cannot be empty"
 	argZeroQuery  = "curried Query argument is uninitialized"
 )
@@ -28,7 +28,7 @@ func wantArgError(t *testing.T, err error, want string, also ...error) {
 	if err == nil || err.Error() != "sqlgen: invalid argument: gen_test."+want {
 		t.Errorf("err = %v\nwant sqlgen: invalid argument: gen_test.%s", err, want)
 	}
-	for _, target := range append(also, runtime.ErrInvalidArgument) {
+	for _, target := range append(also, sqlgen.ErrInvalidArgument) {
 		if !errors.Is(err, target) {
 			t.Errorf("errors.Is(%v, %v) = false", err, target)
 		}
@@ -47,28 +47,28 @@ func TestUnsetArgIsRefused(t *testing.T) {
 		}
 		return n
 	}
-	var unset runtime.Arg[int64]
+	var unset sqlgen.Arg[int64]
 	for _, tc := range []struct {
 		name, want string
 		queue      func(p *Pipeline)
 	}{
 		{"positional", "FwdInsertLine: OrderID", func(p *Pipeline) { p.FwdInsertLine(unset, "x", 1) }},
-		{"second of two", "FwdLineSkus: MinQty", func(p *Pipeline) { p.FwdLineSkus(runtime.Val(int64(1)), unset) }},
+		{"second of two", "FwdLineSkus: MinQty", func(p *Pipeline) { p.FwdLineSkus(sqlgen.Val(int64(1)), unset) }},
 		{"struct field left out", "FwdInsertLineStruct: SKU", func(p *Pipeline) {
-			p.FwdInsertLineStruct(FwdInsertLineStructPipelineParams{OrderID: runtime.Val(int64(1)), Qty: 1})
+			p.FwdInsertLineStruct(FwdInsertLineStructPipelineParams{OrderID: sqlgen.Val(int64(1)), Qty: 1})
 		}},
 		{"empty struct, the first field", "FwdCountLines: OrderID", func(p *Pipeline) { p.FwdCountLines(FwdCountLinesPipelineParams{}) }},
 		{"block option", "FwdSumQty: ForID", func(p *Pipeline) { p.FwdSumQty(ForOrderArg(unset)) }},
 		{"block option of a struct statement", "FwdLinesOfOrder: AtLeastQty", func(p *Pipeline) {
-			p.FwdLinesOfOrder(FwdLinesOfOrderPipelineParams{OrderID: runtime.Val(int64(1))}, AtLeastArg(unset))
+			p.FwdLinesOfOrder(FwdLinesOfOrderPipelineParams{OrderID: sqlgen.Val(int64(1))}, AtLeastArg(unset))
 		}},
-		{"nullable", "FwdInsertNullableLine: OrderID", func(p *Pipeline) { p.FwdInsertNullableLine(runtime.Arg[*int64]{}, "x", 1) }},
+		{"nullable", "FwdInsertNullableLine: OrderID", func(p *Pipeline) { p.FwdInsertNullableLine(sqlgen.Arg[*int64]{}, "x", 1) }},
 		{"Arg of a nil row future", "FwdInsertLine: OrderID", func(p *Pipeline) {
-			var f *runtime.RowFuture[int64]
+			var f *sqlgen.RowFuture[int64]
 			p.FwdInsertLine(f.Arg(), "x", 1)
 		}},
 		{"LastInsertIDArg of a nil exec future", "FwdInsertLine: OrderID", func(p *Pipeline) {
-			var f *runtime.ExecFuture
+			var f *sqlgen.ExecFuture
 			p.FwdInsertLine(f.LastInsertIDArg(), "x", 1)
 		}},
 		{"in an arm that is not taken, under a condition", "FwdInsertLine: OrderID", func(p *Pipeline) {
@@ -80,7 +80,7 @@ func TestUnsetArgIsRefused(t *testing.T) {
 		}},
 		{"empty VALUES list, nothing to insert", "FwdUpsertOrders: NewTotal", func(p *Pipeline) { p.FwdUpsertOrders(nil, unset) }},
 		{"empty VALUES list with rows returned", "FwdUpsertOrderIDs: NewTotal", func(p *Pipeline) { p.FwdUpsertOrderIDs(nil, unset) }},
-		{"empty VALUES list, an argument of an active block", "FwdUpsertOrders: Floor", func(p *Pipeline) { p.FwdUpsertOrders(nil, runtime.Val(int64(1)), KeepAboveArg(unset)) }},
+		{"empty VALUES list, an argument of an active block", "FwdUpsertOrders: Floor", func(p *Pipeline) { p.FwdUpsertOrders(nil, sqlgen.Val(int64(1)), KeepAboveArg(unset)) }},
 		{"VALUES list", "FwdUpsertOrders: NewTotal", func(p *Pipeline) { p.FwdUpsertOrders([]FwdOrderRow{{"v", 1}}, unset) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +102,7 @@ func TestUnsetArgIsRefused(t *testing.T) {
 // what it must do: fail with the first argument refused in queue order, or else write exactly its lines.
 type argProgram struct {
 	r         *rand.Rand
-	stale     runtime.Arg[int64] // forwarded from another pipeline
+	stale     sqlgen.Arg[int64] // forwarded from another pipeline
 	ops, arms int
 	arm       []int // the If arms around the code being queued
 	taken     bool  // whether those arms are all taken
@@ -115,15 +115,15 @@ type argProgram struct {
 }
 
 type argProducer struct {
-	fut *runtime.RowFuture[int64]
+	fut *sqlgen.RowFuture[int64]
 	arm []int
 	op  int
 }
 
 type argLine struct {
-	n     int64                     // the line's qty, unique within the program
-	order *int64                    // a value, or nil for NULL
-	from  *runtime.RowFuture[int64] // or the producer of a forwarded value
+	n     int64                    // the line's qty, unique within the program
+	order *int64                   // a value, or nil for NULL
+	from  *sqlgen.RowFuture[int64] // or the producer of a forwarded value
 }
 
 func (g *argProgram) refuse(stmt, field, kind, problem string) {
@@ -141,10 +141,10 @@ func (g *argProgram) unset(stmt, field string) bool {
 }
 
 // int64Arg is a random state of a parameter declared Arg[int64] of the operation about to be queued.
-func (g *argProgram) int64Arg(stmt, field string) (runtime.Arg[int64], argLine) {
+func (g *argProgram) int64Arg(stmt, field string) (sqlgen.Arg[int64], argLine) {
 	switch {
 	case g.unset(stmt, field):
-		return runtime.Arg[int64]{}, argLine{}
+		return sqlgen.Arg[int64]{}, argLine{}
 	case g.r.IntN(60) == 0:
 		g.refuse(stmt, field, "stale", fmt.Sprintf("forwards a value from another pipeline (a future of an earlier Pipeline, "+
 			"Flush or PipelineTx attempt); forward values within one pipeline only (operation %d)", g.ops))
@@ -167,21 +167,21 @@ func (g *argProgram) int64Arg(stmt, field string) (runtime.Arg[int64], argLine) 
 		}
 	}
 	v := -g.r.Int64N(3) // never an order id, and often the zero value
-	return runtime.Val(v), argLine{order: &v}
+	return sqlgen.Val(v), argLine{order: &v}
 }
 
-func (g *argProgram) nullableArg(stmt, field string) (runtime.Arg[*int64], argLine) {
+func (g *argProgram) nullableArg(stmt, field string) (sqlgen.Arg[*int64], argLine) {
 	if g.unset(stmt, field) {
-		return runtime.Arg[*int64]{}, argLine{}
+		return sqlgen.Arg[*int64]{}, argLine{}
 	}
 	switch g.r.IntN(3) {
 	case 0:
-		return runtime.Null[int64](), argLine{}
+		return sqlgen.Null[int64](), argLine{}
 	case 1:
-		return runtime.Val[*int64](nil), argLine{}
+		return sqlgen.Val[*int64](nil), argLine{}
 	}
 	v := -g.r.Int64N(3)
-	return runtime.Val(&v), argLine{order: &v}
+	return sqlgen.Val(&v), argLine{order: &v}
 }
 
 func (g *argProgram) line(l argLine) {
@@ -207,9 +207,9 @@ func (g *argProgram) queue(p *Pipeline, depth int) {
 			g.line(l)
 		case 2:
 			a, l := g.int64Arg("FwdInsertLineStruct", "OrderID")
-			sku := runtime.Val("struct")
+			sku := sqlgen.Val("struct")
 			if g.unset("FwdInsertLineStruct", "SKU") {
-				sku = runtime.Arg[string]{}
+				sku = sqlgen.Arg[string]{}
 			}
 			p.FwdInsertLineStruct(FwdInsertLineStructPipelineParams{OrderID: a, SKU: sku, Qty: n})
 			g.line(l)
@@ -253,7 +253,7 @@ func (g *argProgram) queue(p *Pipeline, depth int) {
 
 // Whatever mix of unset, NULL, plain and forwarded arguments a pipeline holds, in whatever If arms, taken or
 // not: either the first argument refused in queue order fails it and nothing is sent, or the rows written hold
-// exactly the arguments, the zero value being a value and runtime.Null or a nil pointer SQL NULL.
+// exactly the arguments, the zero value being a value and sqlgen.Null or a nil pointer SQL NULL.
 func TestArgStatesProperty(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -329,7 +329,7 @@ func TestForwardedArgErrorsNameTheParameter(t *testing.T) {
 	wantArgError(t, p.Flush(), "FwdInsertLine: OrderID: forwards a value from another pipeline (a future of an earlier Pipeline, Flush or PipelineTx attempt); forward values within one pipeline only (operation 1)")
 
 	p = q.Pipeline(ctx)
-	var inner runtime.Arg[int64]
+	var inner sqlgen.Arg[int64]
 	p.If(p.FwdOrderByCustomer("x").Found(), func(p *Pipeline) { inner = p.FwdInsertOrder("carol", 1).Arg() })
 	p.FwdInsertLine(inner, "outside", 1)
 	wantArgError(t, p.Flush(), "FwdInsertLine: OrderID: forwards the value of gen_test.FwdInsertOrder (operation 1) outside the If branch that operation was queued in; queue the consumer in the same branch as its producer or in one nested in it (operation 2)")
@@ -363,32 +363,32 @@ func TestArgumentErrorsNameStatementAndParameter(t *testing.T) {
 		is         error
 		run        func() error
 	}{
-		{"IN list", "ListUsersByIDs: IDs: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error { _, err := q.ListUsersByIDs(ctx, nil); return err }},
-		{"IN list, iterator", "ListUsersByIDs: IDs: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error { return firstErr(q.ListUsersByIDsSeq(ctx, nil)) }},
-		{"IN list, pipeline", "ListUsersByIDs: IDs: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error { return flush(func(p *Pipeline) { p.ListUsersByIDs(nil) }) }},
-		{"chunked exec", "BumpUsersByIDs: IDs: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error { _, err := q.BumpUsersByIDs(ctx, 1, nil); return err }},
-		{"chunked exec, stream", "DeleteQuadsByKeys: Keys: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error {
+		{"IN list", "ListUsersByIDs: IDs: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error { _, err := q.ListUsersByIDs(ctx, nil); return err }},
+		{"IN list, iterator", "ListUsersByIDs: IDs: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error { return firstErr(q.ListUsersByIDsSeq(ctx, nil)) }},
+		{"IN list, pipeline", "ListUsersByIDs: IDs: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error { return flush(func(p *Pipeline) { p.ListUsersByIDs(nil) }) }},
+		{"chunked exec", "BumpUsersByIDs: IDs: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error { _, err := q.BumpUsersByIDs(ctx, 1, nil); return err }},
+		{"chunked exec, stream", "DeleteQuadsByKeys: Keys: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error {
 			_, err := q.DeleteQuadsByKeysStream(ctx, emptySeq[QuadDelKey]())
 			return err
 		}},
-		{"chunked many", "QuadIDsByKeys: Keys: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error { _, err := q.QuadIDsByKeys(ctx, QuadIDsByKeysParams{}); return err }},
-		{"chunked many, iterator", "QuadIDsByKeys: Keys: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error { return firstErr(q.QuadIDsByKeysSeq(ctx, QuadIDsByKeysParams{})) }},
-		{"chunked many, stream", "QuadIDsByKeys: Keys: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error {
+		{"chunked many", "QuadIDsByKeys: Keys: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error { _, err := q.QuadIDsByKeys(ctx, QuadIDsByKeysParams{}); return err }},
+		{"chunked many, iterator", "QuadIDsByKeys: Keys: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error { return firstErr(q.QuadIDsByKeysSeq(ctx, QuadIDsByKeysParams{})) }},
+		{"chunked many, stream", "QuadIDsByKeys: Keys: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error {
 			_, err := q.QuadIDsByKeysStream(ctx, QuadIDsByKeysParams{}, emptySeq[QuadKey]())
 			return err
 		}},
-		{"never chunked", "UserRoleCountsIn: IDs: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error { _, err := q.UserRoleCountsIn(ctx, nil); return err }},
-		{"in a composed query", "ListUsersByIDs: IDs: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error {
+		{"never chunked", "UserRoleCountsIn: IDs: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error { _, err := q.UserRoleCountsIn(ctx, nil); return err }},
+		{"in a composed query", "ListUsersByIDs: IDs: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error {
 			_, err := q.UsersFromCTEAndInSubquery(ctx, ListUsersByIDsQuery(nil), sub)
 			return err
 		}},
-		{"in a block", "SearchUsersCoupled: Roles: " + argEmptySlice, runtime.ErrEmptySliceParam, func() error { _, err := q.SearchUsersCoupled(ctx, WithRoles(nil)); return err }},
-		{"zero Query", "UsersFromCTEAndInSubquery: Ctesub: " + argZeroQuery, runtime.ErrUninitializedQuery, func() error {
-			_, err := q.UsersFromCTEAndInSubquery(ctx, runtime.Query{}, sub)
+		{"in a block", "SearchUsersCoupled: Roles: " + argEmptySlice, sqlgen.ErrEmptySliceParam, func() error { _, err := q.SearchUsersCoupled(ctx, WithRoles(nil)); return err }},
+		{"zero Query", "UsersFromCTEAndInSubquery: Ctesub: " + argZeroQuery, sqlgen.ErrUninitializedQuery, func() error {
+			_, err := q.UsersFromCTEAndInSubquery(ctx, sqlgen.Query{}, sub)
 			return err
 		}},
-		{"zero Query, pipeline", "UsersFromCTEAndInSubquery: Idsub: " + argZeroQuery, runtime.ErrUninitializedQuery, func() error {
-			return flush(func(p *Pipeline) { p.UsersFromCTEAndInSubquery(cte, runtime.Query{}) })
+		{"zero Query, pipeline", "UsersFromCTEAndInSubquery: Idsub: " + argZeroQuery, sqlgen.ErrUninitializedQuery, func() error {
+			return flush(func(p *Pipeline) { p.UsersFromCTEAndInSubquery(cte, sqlgen.Query{}) })
 		}},
 		{"option twice", "SearchUsersCoupled: WithRoles: option passed twice", nil, func() error {
 			_, err := q.SearchUsersCoupled(ctx, WithRoles([]string{"a"}), WithRoles([]string{"b"}))

@@ -10,20 +10,20 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // staleOps is what the schema-change test needs from a generated package.
 type staleOps struct {
 	get      func(ctx context.Context, id int64) error
-	inTx     func(ctx context.Context, opts ...runtime.TxOption) error
-	pipeline func(ctx context.Context, opts ...runtime.TxOption) error
+	inTx     func(ctx context.Context, opts ...sqlgen.TxOption) error
+	pipeline func(ctx context.Context, opts ...sqlgen.TxOption) error
 	userTx   func(ctx context.Context) error // runs the statement in a transaction the caller owns
 	holdView func(ctx context.Context) error // like userTx, but the view is never closed
-	stats    func() runtime.CacheStats
+	stats    func() sqlgen.CacheStats
 }
 
 func pgStaleOps(t *testing.T, db *sql.DB) staleOps {
@@ -51,11 +51,11 @@ func pgStaleOps(t *testing.T, db *sql.DB) staleOps {
 	}
 	return staleOps{
 		get: func(ctx context.Context, _ int64) error { return get(q, ctx) },
-		inTx: func(ctx context.Context, opts ...runtime.TxOption) error {
+		inTx: func(ctx context.Context, opts ...sqlgen.TxOption) error {
 			return q.InTx(ctx, nil, func(q *pgq.Queries) error { return get(q, ctx) }, opts...)
 		},
-		pipeline: func(ctx context.Context, opts ...runtime.TxOption) error {
-			var f *runtime.RowFuture[pgq.Item]
+		pipeline: func(ctx context.Context, opts ...sqlgen.TxOption) error {
+			var f *sqlgen.RowFuture[pgq.Item]
 			if err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { f = p.GetItem(1); return nil }, opts...); err != nil {
 				return err
 			}
@@ -93,11 +93,11 @@ func myStaleOps(t *testing.T, db *sql.DB) staleOps {
 	}
 	return staleOps{
 		get: func(ctx context.Context, _ int64) error { return get(q, ctx) },
-		inTx: func(ctx context.Context, opts ...runtime.TxOption) error {
+		inTx: func(ctx context.Context, opts ...sqlgen.TxOption) error {
 			return q.InTx(ctx, nil, func(q *myq.Queries) error { return get(q, ctx) }, opts...)
 		},
-		pipeline: func(ctx context.Context, opts ...runtime.TxOption) error {
-			var f *runtime.RowFuture[myq.Item]
+		pipeline: func(ctx context.Context, opts ...sqlgen.TxOption) error {
+			var f *sqlgen.RowFuture[myq.Item]
 			if err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { f = p.GetItem(1); return nil }, opts...); err != nil {
 				return err
 			}
@@ -237,7 +237,7 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 		mustExec(t, db, "INSERT INTO sg_items VALUES (1, 1, 'a', 10, 'new'), (2, 1, 'b', 10, 'two')")
 		wdb := openWire(t, e.dsn, true)
 		ctx := ctxT(t)
-		retry := runtime.WithTxRetry(runtime.DefaultRetryPolicy())
+		retry := sqlgen.WithTxRetry(sqlgen.DefaultRetryPolicy())
 		copyScore := func(p *pgq.Pipeline) { p.FwdSetScore(p.FwdScoreOf(1).Arg(), p.FwdIDsByStatus("two").Arg()) }
 		queue := func(p *pgq.Pipeline) error { copyScore(p); return nil }
 		inPipeline := func(q *pgq.Queries) error {
@@ -270,7 +270,7 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 			}},
 		}
 		fresh := func() *pgq.Queries {
-			q := pgq.New(wdb, runtime.WithWire(runtime.WireRequired))
+			q := pgq.New(wdb, sqlgen.WithWire(sqlgen.WireRequired))
 			t.Cleanup(func() { _ = q.Close() })
 			return q
 		}
@@ -362,7 +362,7 @@ func TestRealEngineWireParamTypesSurviveASchemaChange(t *testing.T) {
 		for _, b := range besides {
 			err := b.run(b.q, func(p *pgq.Pipeline) {
 				copyScore(p)
-				p.FwdInsertItem(runtime.Val(int64(50)), "x", runtime.Val(int64(1)))
+				p.FwdInsertItem(sqlgen.Val(int64(50)), "x", sqlgen.Val(int64(1)))
 			})
 			if !errors.As(err, &st) || st.SQLState() != "22012" {
 				t.Fatalf("%s: a statement beside the copy under the constraint: %v", b.name, err)
@@ -398,11 +398,11 @@ func TestRealEngineProcedureFailingAfterCommitRunsOnce(t *testing.T) {
 			mustExec(t, db, "CREATE PROCEDURE sg_once_p() LANGUAGE plpgsql AS $$ BEGIN "+
 				"IF (SELECT fail FROM sg_once_fail) THEN INSERT INTO sg_once VALUES (1); COMMIT; RAISE EXCEPTION USING "+raise+"; END IF; END $$")
 			// without arguments pgx runs an unprepared call in the simple protocol, which CockroachDB lets commit
-			cache := rt.NewStmtCache()
-			desc := &rt.QueryDescriptor{StmtID: 990, StmtVerb: rt.VerbOther, StaticSQL: "CALL sg_once_p()", Segments: []string{"CALL sg_once_p()"}}
+			cache := genrt.NewStmtCache()
+			desc := &genrt.QueryDescriptor{StmtID: 990, StmtVerb: genrt.VerbOther, StaticSQL: "CALL sg_once_p()", Segments: []string{"CALL sg_once_p()"}}
 			for _, prepared := range []bool{false, true} {
 				call := func() error {
-					_, err := cache.Exec(ctx, db, nil, prepared, rt.MakeVariantKey(990, 0, 0, 0), 990, 0, 0, nil, rt.DialectDollar, desc, &rt.RenderInput{})
+					_, err := cache.Exec(ctx, db, nil, prepared, genrt.MakeVariantKey(990, 0, 0, 0), 990, 0, 0, nil, genrt.DialectDollar, desc, &genrt.RenderInput{})
 					return err
 				}
 				mustExec(t, db, "UPDATE sg_once_fail SET fail = false")

@@ -22,9 +22,9 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/pgxwire"
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
 )
 
 // commitFault is how the scripted backend fails at the end of a transaction.
@@ -195,7 +195,7 @@ func (f *fakeBackend) start(t *testing.T) *pgx.ConnConfig {
 }
 
 // pool starts the backend and returns a pool on it, through pgxwire or plain pgx, with a statement cache.
-func (f *fakeBackend) pool(t *testing.T, wire bool) (*sql.DB, *rt.StmtCache) {
+func (f *fakeBackend) pool(t *testing.T, wire bool) (*sql.DB, *genrt.StmtCache) {
 	t.Helper()
 	cfg := f.start(t)
 	connector := stdlib.GetConnector(*cfg)
@@ -204,12 +204,12 @@ func (f *fakeBackend) pool(t *testing.T, wire bool) (*sql.DB, *rt.StmtCache) {
 	}
 	db := sql.OpenDB(connector)
 	t.Cleanup(func() { _ = db.Close() })
-	cache := rt.NewStmtCache(runtime.WithPrepared(false))
+	cache := genrt.NewStmtCache(sqlgen.WithPrepared(false))
 	t.Cleanup(func() { _ = cache.Close() })
 	return db, cache
 }
 
-var insertOne = &rt.QueryDescriptor{Name: "Ins", StmtID: 1, StmtVerb: rt.VerbInsert, StaticSQL: "INSERT INTO t VALUES (1)", Segments: []string{"INSERT INTO t VALUES (1)"}}
+var insertOne = &genrt.QueryDescriptor{Name: "Ins", StmtID: 1, StmtVerb: genrt.VerbInsert, StaticSQL: "INSERT INTO t VALUES (1)", Segments: []string{"INSERT INTO t VALUES (1)"}}
 
 // commitLanes are the ways sqlgen commits a transaction of one insert: in a single round trip through the wire
 // driver, and statement by statement, where database/sql does not say whether the server answered the COMMIT.
@@ -217,35 +217,36 @@ var commitLanes = []struct {
 	name string
 	wire bool
 	// run runs the transaction on db, under retry where the entry point takes it, counting the attempts.
-	run     func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error
+	run     func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error
 	retries bool
 }{
 	{"PipelineTx in one round trip", true, runPipelineTx, true},
-	{"standalone pipeline in one round trip", true, func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error {
+	{"standalone pipeline in one round trip", true, func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
 		*attempts++
-		p := rt.NewPipeline(ctx, db, cache, nil, false, rt.EnginePostgres)
+		p := genrt.NewPipeline(ctx, db, cache, nil, false, genrt.EnginePostgres)
 		queueInsert(p)
 		return p.Flush()
 	}, false},
 	{"sequential PipelineTx", false, runPipelineTx, true},
-	{"sequential InTx", false, func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error {
-		return rt.RunTxWithRetry(ctx, db, nil, nil, []runtime.TxOption{commitRetry}, func(tc *rt.TxStmtCache) error {
-			*attempts++
-			p := rt.NewPipeline(ctx, db, cache, tc, false, rt.EnginePostgres)
-			queueInsert(p)
-			return p.Flush()
-		})
+	{"sequential InTx", false, func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
+		return genrt.RunTxWithRetry(ctx, db, nil, nil, []sqlgen.TxOption{commitRetry},
+			func(tc *genrt.TxStmtCache) error {
+				*attempts++
+				p := genrt.NewPipeline(ctx, db, cache, tc, false, genrt.EnginePostgres)
+				queueInsert(p)
+				return p.Flush()
+			})
 	}, true},
 }
 
-var commitRetry = runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: time.Microsecond})
+var commitRetry = sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: time.Microsecond})
 
-func queueInsert(p *rt.Pipeline) {
-	p.QueueExec(1, insertOne, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
+func queueInsert(p *genrt.Pipeline) {
+	p.QueueExec(1, insertOne, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
 }
 
-func runPipelineTx(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error {
-	return rt.RunPipelineTx(ctx, db, cache, nil, false, rt.EnginePostgres, nil, []runtime.TxOption{commitRetry}, func(p *rt.Pipeline) error {
+func runPipelineTx(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
+	return genrt.RunPipelineTx(ctx, db, cache, nil, false, genrt.EnginePostgres, nil, []sqlgen.TxOption{commitRetry}, func(p *genrt.Pipeline) error {
 		*attempts++
 		queueInsert(p)
 		return nil
@@ -263,21 +264,23 @@ func (v failingValuer) Value() (driver.Value, error) { return nil, v.err }
 func TestArgumentConversionFailureIsNeverRetried(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("invalid connection")
-	queueBad := func(p *rt.Pipeline) {
-		p.QueueExec(1, insertOne, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, args(failingValuer{cause}), nil)
+	queueBad := func(p *genrt.Pipeline) {
+		p.QueueExec(1, insertOne, genrt.RenderInput{},
+			genrt.MakeVariantKey(1, 0, 0, 0), nil, args(failingValuer{cause}), nil)
 	}
-	for name, run := range map[string]func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error{
-		"PipelineTx": func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error {
-			return rt.RunPipelineTx(ctx, db, cache, nil, false, rt.EnginePostgres, nil, []runtime.TxOption{commitRetry}, func(p *rt.Pipeline) error {
+	for name, run := range map[string]func(ctx context.Context,
+		db *sql.DB, cache *genrt.StmtCache, attempts *int) error{
+		"PipelineTx": func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
+			return genrt.RunPipelineTx(ctx, db, cache, nil, false, genrt.EnginePostgres, nil, []sqlgen.TxOption{commitRetry}, func(p *genrt.Pipeline) error {
 				*attempts++
 				queueBad(p)
 				return nil
 			})
 		},
-		"a run of an InTx": func(ctx context.Context, db *sql.DB, cache *rt.StmtCache, attempts *int) error {
-			return rt.RunTxWithRetry(ctx, db, nil, nil, []runtime.TxOption{commitRetry}, func(tc *rt.TxStmtCache) error {
+		"a run of an InTx": func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
+			return genrt.RunTxWithRetry(ctx, db, nil, nil, []sqlgen.TxOption{commitRetry}, func(tc *genrt.TxStmtCache) error {
 				*attempts++
-				p := rt.NewPipeline(ctx, db, cache, tc, false, rt.EnginePostgres)
+				p := genrt.NewPipeline(ctx, db, cache, tc, false, genrt.EnginePostgres)
 				queueBad(p)
 				return p.Flush()
 			})
@@ -289,7 +292,7 @@ func TestArgumentConversionFailureIsNeverRetried(t *testing.T) {
 			db, cache := backend.pool(t, true)
 			attempts := 0
 			err := run(ctxT(t), db, cache, &attempts)
-			if attempts != 1 || !errors.Is(err, cause) || !errors.Is(err, runtime.ErrInvalidArgument) || backend.commits.Load() != 0 {
+			if attempts != 1 || !errors.Is(err, cause) || !errors.Is(err, sqlgen.ErrInvalidArgument) || backend.commits.Load() != 0 {
 				t.Fatalf("%d attempts, %d commits, err = %v", attempts, backend.commits.Load(), err)
 			}
 		})
@@ -344,13 +347,14 @@ func TestFailureAroundTheCommit(t *testing.T) {
 				if lane.retries && !fault.answered && transient {
 					runs = 3
 				}
-				if err == nil || errors.Is(err, runtime.ErrCommittedResultUnreadable) != confirmed || errors.Is(err, runtime.ErrCommitOutcomeUnknown) != unknown {
+				if err == nil || errors.Is(err, sqlgen.ErrCommittedResultUnreadable) != confirmed || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) != unknown {
 					t.Fatalf("err = %v: want committed %v, outcome unknown %v", err, confirmed, unknown)
 				}
 				if attempts != runs {
 					t.Fatalf("%d attempts, want %d (%v)", attempts, runs, err)
 				}
-				if (confirmed || unknown) && (rt.IsRetryableTxError(err, false) || rt.IsRetryableTxError(err, true)) {
+				if (confirmed || unknown) && (genrt.IsRetryableTxError(err, false) ||
+					genrt.IsRetryableTxError(err, true)) {
 					t.Fatalf("retryable: %v", err)
 				}
 				var committed int64
@@ -388,7 +392,7 @@ func TestCommitAnsweredWithAnotherTag(t *testing.T) {
 					attempts := 0
 					err := lane.run(ctxT(t), db, cache, &attempts)
 					rolledBack := tag == "ROLLBACK"
-					if err == nil || errors.Is(err, runtime.ErrCommittedResultUnreadable) || errors.Is(err, runtime.ErrCommitOutcomeUnknown) == rolledBack ||
+					if err == nil || errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) == rolledBack ||
 						errors.Is(err, pgx.ErrTxCommitRollback) != rolledBack {
 						t.Fatalf("err = %v", err)
 					}

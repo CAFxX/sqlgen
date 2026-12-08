@@ -19,8 +19,8 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // ---- scripted rows ----
@@ -244,18 +244,18 @@ func isMySQL(err error, n uint16) bool {
 }
 
 func isCommitError(err error) bool {
-	var ce *rt.CommitError
+	var ce *genrt.CommitError
 	return errors.As(err, &ce)
 }
 
 // A batch of ops [select, update with an assertion]: its result sets are the select's rows and the summary
 // row (@sqlgen_f, @sqlgen_n1).
-func selUpdOps(scanErr error, scanned *int64) []rt.PipelineOp {
-	sel := &rt.QueryDescriptor{Name: "Sel", StmtVerb: rt.VerbSelect, Segments: []string{"SELECT id, v FROM t WHERE id = ", ""}, Slots: []rt.Slot{{Kind: rt.SlotScalar}}}
-	upd := &rt.QueryDescriptor{Name: "Upd", StmtVerb: rt.VerbUpdate, Segments: []string{"UPDATE t SET v = ", " WHERE id = ", ""}, Slots: []rt.Slot{{Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}}}
-	return []rt.PipelineOp{
-		{Desc: sel, Args: []any{int64(1)}, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(scanErr, scanned)},
-		{Desc: upd, Args: []any{int64(5), int64(1)}, Decorators: rt.OpDecorators{AssertRows: 1}},
+func selUpdOps(scanErr error, scanned *int64) []genrt.PipelineOp {
+	sel := &genrt.QueryDescriptor{Name: "Sel", StmtVerb: genrt.VerbSelect, Segments: []string{"SELECT id, v FROM t WHERE id = ", ""}, Slots: []genrt.Slot{{Kind: genrt.SlotScalar}}}
+	upd := &genrt.QueryDescriptor{Name: "Upd", StmtVerb: genrt.VerbUpdate, Segments: []string{"UPDATE t SET v = ", " WHERE id = ", ""}, Slots: []genrt.Slot{{Kind: genrt.SlotScalar}, {Kind: genrt.SlotScalar}}}
+	return []genrt.PipelineOp{
+		{Desc: sel, Args: []any{int64(1)}, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(scanErr, scanned)},
+		{Desc: upd, Args: []any{int64(5), int64(1)}, Decorators: genrt.OpDecorators{AssertRows: 1}},
 	}
 }
 
@@ -350,7 +350,7 @@ func TestSummaryIntAndAsString(t *testing.T) {
 
 func TestWireFlavorAndErrorTypes(t *testing.T) {
 	t.Parallel()
-	if (&userConn{}).WireFlavor() != rt.WireFlavorMySQL {
+	if (&userConn{}).WireFlavor() != genrt.WireFlavorMySQL {
 		t.Error("WireFlavor")
 	}
 	se := &answerError{err: errTransport}
@@ -815,13 +815,13 @@ func TestPipelineWhileProbingFallsBack(t *testing.T) {
 	} {
 		c.loc = time.UTC
 		db := sql.OpenDB(fakeConnector{conn: &userConn{Conn: &minConn{}, c: c}})
-		cache := rt.NewStmtCache(rt.WithWire(rt.WireRequired))
-		err := rt.RunPipelineTx(context.Background(), db, cache, nil, false, rt.EngineMySQL, nil, nil, func(p *rt.Pipeline) error {
-			p.QueueExec(1, tryDesc, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
+		cache := genrt.NewStmtCache(genrt.WithWire(genrt.WireRequired))
+		err := genrt.RunPipelineTx(context.Background(), db, cache, nil, false, genrt.EngineMySQL, nil, nil, func(p *genrt.Pipeline) error {
+			p.QueueExec(1, tryDesc, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
 			return nil
 		})
-		var wre *rt.WireRequiredError
-		if !errors.As(err, &wre) || wre.Reason != rt.FallbackProbing {
+		var wre *genrt.WireRequiredError
+		if !errors.As(err, &wre) || wre.Reason != genrt.FallbackProbing {
 			t.Errorf("%s: %v", name, err)
 		}
 		_ = cache.Close()
@@ -976,7 +976,7 @@ func (c *validConn) IsValid() bool { return c.valid && c.minConn.IsValid() }
 func TestUserConnPipelines(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	ops := func() []rt.PipelineOp { return selUpdOps(nil, nil) }
+	ops := func() []genrt.PipelineOp { return selUpdOps(nil, nil) }
 	facts := func() resp { return resp{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))} }
 	// a later companion: the connector has probed already, init reads the session facts only
 	next := func(batches ...resp) *validConn {
@@ -1016,7 +1016,7 @@ func TestUserConnPipelines(t *testing.T) {
 	third.script = []resp{{err: driver.ErrBadConn}}
 	fourth := next(resp{err: driver.ErrBadConn})
 	multi.conns = []driver.Conn{fourth}
-	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, rt.ErrWireNotApplicable) || !errors.Is(err, driver.ErrBadConn) || isCommitError(err) || u.pipe != nil {
+	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) || !errors.Is(err, driver.ErrBadConn) || isCommitError(err) || u.pipe != nil {
 		t.Fatalf("err = %v", err)
 	}
 	// a batch that breaks the companion (the driver marks it invalid) drops it
@@ -1033,7 +1033,7 @@ func TestUserConnPipelines(t *testing.T) {
 		t.Fatalf("err = %v, companion kept = %v", err, u.pipe != nil)
 	}
 	// a companion that cannot be opened: the sequential path
-	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, rt.ErrWireNotApplicable) || !errors.Is(err, errTransport) || u.pipe != nil {
+	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) || !errors.Is(err, errTransport) || u.pipe != nil {
 		t.Fatalf("no companion can be opened: err = %v", err)
 	}
 	// closing the pooled connection closes its companion
@@ -1054,7 +1054,7 @@ func TestUserConnPipelines(t *testing.T) {
 	multi = &seqConnector{conns: []driver.Conn{refusing}}
 	u = &userConn{Conn: &minConn{}, c: &connector{loc: time.UTC, multi: multi}}
 	for i := 0; i < 2; i++ {
-		if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, rt.ErrWireNotApplicable) {
+		if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) {
 			t.Fatalf("not capable, pipeline %d: %v", i, err)
 		}
 	}
@@ -1128,22 +1128,22 @@ func TestForwardingToADriverConnWithEveryInterface(t *testing.T) {
 func TestExecGuards(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	ops := func() []rt.PipelineOp { return selUpdOps(nil, nil) }
+	ops := func() []genrt.PipelineOp { return selUpdOps(nil, nil) }
 
 	// render errors pass through, nothing is sent
 	mc := &minConn{}
 	cn := newConn(mc)
 	bad := ops()
 	bad[1].Args = []any{make(chan int), int64(1)}
-	if err := cn.exec(ctx, nil, bad); !errors.Is(err, rt.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, nil, bad); !errors.Is(err, genrt.ErrWireNotApplicable) {
 		t.Fatalf("render error: %v", err)
 	}
-	if err := cn.exec(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, ops()); !errors.Is(err, rt.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) {
 		t.Fatalf("isolation: %v", err)
 	}
 	// oversized batch
 	cn.maxPacket = 64
-	if err := cn.exec(ctx, nil, ops()); !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "max_allowed_packet") {
+	if err := cn.exec(ctx, nil, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "max_allowed_packet") {
 		t.Fatalf("oversized: %v", err)
 	}
 	if len(mc.log()) != 0 {
@@ -1183,7 +1183,7 @@ func TestSendAssertionFailure(t *testing.T) {
 	mc := &minConn{script: []resp{{rows: failing()}}}
 	ops := selUpdOps(nil, nil)
 	err := newConn(mc).exec(ctx, nil, ops)
-	var ae *runtime.AssertionError
+	var ae *sqlgen.AssertionError
 	if !errors.As(err, &ae) || ae.Statement != "Upd" || ae.Want != 1 || ae.Got != 0 || !ae.GotKnown || ops[1].Err != err {
 		t.Fatalf("err = %v (%+v)", err, ae)
 	}
@@ -1199,9 +1199,9 @@ func TestSendAbort(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	stop := errors.New("stop")
-	abortOp := rt.PipelineOp{Desc: &rt.QueryDescriptor{Name: "Abort"}, Decorators: rt.OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: stop}
+	abortOp := genrt.PipelineOp{Desc: &genrt.QueryDescriptor{Name: "Abort"}, Decorators: genrt.OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: stop}
 	mc := &minConn{script: []resp{{rows: rowsOf(sumSet(int64(0)))}}}
-	ops := []rt.PipelineOp{abortOp}
+	ops := []genrt.PipelineOp{abortOp}
 	err := newConn(mc).exec(ctx, nil, ops)
 	if err != stop || ops[0].Err != stop {
 		t.Fatalf("err = %v", err)
@@ -1244,8 +1244,8 @@ func TestSendProtocolAnomalies(t *testing.T) {
 func TestFailureBehindTheEndOfABatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	guarded := func() []rt.PipelineOp { return selUpdOps(nil, nil) }
-	plain := func() []rt.PipelineOp {
+	guarded := func() []genrt.PipelineOp { return selUpdOps(nil, nil) }
+	plain := func() []genrt.PipelineOp {
 		ops := selUpdOps(nil, nil)
 		ops[1].Decorators.AssertRows = -1
 		return ops
@@ -1253,13 +1253,13 @@ func TestFailureBehindTheEndOfABatch(t *testing.T) {
 	type outcome uint8
 	const (
 		committed  outcome = iota // ErrCommittedResultUnreadable
-		unknown                   // a *rt.CommitError that the runtime cannot take for a rollback
+		unknown                   // a *genrt.CommitError that the runtime cannot take for a rollback
 		rolledBack                // a failed guard: nothing was committed
 	)
 	for _, cause := range []error{errTransport, context.Canceled, myErr(1317), myErr(1213), myErr(1205)} {
 		for _, c := range []struct {
 			name string
-			ops  func() []rt.PipelineOp
+			ops  func() []genrt.PipelineOp
 			rows func() *frows
 			want outcome
 		}{
@@ -1293,22 +1293,22 @@ func TestFailureBehindTheEndOfABatch(t *testing.T) {
 				// a server error makes fail ask where the batch was: at its COMMIT
 				mc := &minConn{script: []resp{{rows: c.rows()}, {rows: rowsOf(one(int64(2)))}}}
 				err := newConn(mc).exec(ctx, nil, c.ops())
-				if got := errors.Is(err, runtime.ErrCommittedResultUnreadable); got != (c.want == committed) {
+				if got := errors.Is(err, sqlgen.ErrCommittedResultUnreadable); got != (c.want == committed) {
 					t.Fatalf("err = %v: reported committed %v", err, got)
 				}
 				switch c.want {
 				case committed:
-					if !errors.Is(err, cause) || isCommitError(err) || rt.IsRetryableTxError(err, false) {
+					if !errors.Is(err, cause) || isCommitError(err) || genrt.IsRetryableTxError(err, false) {
 						t.Fatalf("err = %v (commit error %v)", err, isCommitError(err))
 					}
 					if len(mc.log()) != 1 {
 						t.Fatalf("a committed batch needs no recovery turn: %q", mc.log())
 					}
 				case unknown:
-					// the runtime marks a *rt.CommitError unknown unless its cause proves a rollback: a cause that
+					// the runtime marks a *genrt.CommitError unknown unless its cause proves a rollback: a cause that
 					// would has to come marked already
-					var ce *rt.CommitError
-					if !errors.As(err, &ce) || !errors.Is(err, cause) || rt.IsRetryableTxError(ce.Err, true) {
+					var ce *genrt.CommitError
+					if !errors.As(err, &ce) || !errors.Is(err, cause) || genrt.IsRetryableTxError(ce.Err, true) {
 						t.Fatalf("err = %v (commit error %v)", err, isCommitError(err))
 					}
 				case rolledBack:
@@ -1342,7 +1342,7 @@ func TestUnreadableSummaryBehindAPlainCommit(t *testing.T) {
 			ops[1].Decorators.AssertRows = -1
 			mc := &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(1)}), c.summary)}}}
 			err := newConn(mc).exec(context.Background(), nil, ops)
-			if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !strings.Contains(err.Error(), c.want) || isCommitError(err) {
+			if !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !strings.Contains(err.Error(), c.want) || isCommitError(err) {
 				t.Fatalf("err = %v", err)
 			}
 		})
@@ -1362,8 +1362,8 @@ func TestReplyWithoutAnyResultSet(t *testing.T) {
 			mc := &minConn{script: []resp{{rows: rowsOf(fset{})}, {rows: rowsOf(one(int64(0)))}}}
 			err := newConn(mc).exec(context.Background(), nil, ops)
 			log := mc.log()
-			if !errors.Is(err, runtime.ErrCommitOutcomeUnknown) || errors.Is(err, runtime.ErrCommittedResultUnreadable) ||
-				!strings.Contains(err.Error(), "no summary row") || rt.IsRetryableTxError(err, false) ||
+			if !errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) || errors.Is(err, sqlgen.ErrCommittedResultUnreadable) ||
+				!strings.Contains(err.Error(), "no summary row") || genrt.IsRetryableTxError(err, false) ||
 				len(log) != 2 || !strings.HasPrefix(log[1], "ROLLBACK;") || mc.closed {
 				t.Fatalf("err = %v after %q (closed %v)", err, log, mc.closed)
 			}
@@ -1377,7 +1377,7 @@ func TestReplyWithoutAnyResultSet(t *testing.T) {
 // again.
 func TestLostConnectionBehindASentBatchIsNotResent(t *testing.T) {
 	t.Parallel()
-	insert := &rt.QueryDescriptor{Name: "Ins", StmtID: 1, StmtVerb: rt.VerbInsert, StaticSQL: "INSERT INTO t VALUES (1)", Segments: []string{"INSERT INTO t VALUES (1)"}}
+	insert := &genrt.QueryDescriptor{Name: "Ins", StmtID: 1, StmtVerb: genrt.VerbInsert, StaticSQL: "INSERT INTO t VALUES (1)", Segments: []string{"INSERT INTO t VALUES (1)"}}
 	summary := func() fset { return sumSet(int64(-1), int64(1)) }
 	faults := map[string]struct {
 		script    func(lost error) []resp
@@ -1415,17 +1415,17 @@ func TestLostConnectionBehindASentBatchIsNotResent(t *testing.T) {
 				user := &minConn{}
 				db := sql.OpenDB(fakeConnector{conn: &userConn{Conn: user, c: &connector{loc: time.UTC, multi: multi}}})
 				t.Cleanup(func() { _ = db.Close() })
-				cache := rt.NewStmtCache()
+				cache := genrt.NewStmtCache()
 				t.Cleanup(func() { _ = cache.Close() })
 				attempts := 0
-				retry := runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: time.Microsecond})
-				err := rt.RunPipelineTx(context.Background(), db, cache, nil, false, rt.EngineMySQL, nil, []runtime.TxOption{retry}, func(p *rt.Pipeline) error {
+				retry := sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: time.Microsecond})
+				err := genrt.RunPipelineTx(context.Background(), db, cache, nil, false, genrt.EngineMySQL, nil, []sqlgen.TxOption{retry}, func(p *genrt.Pipeline) error {
 					attempts++
-					p.QueueExec(1, insert, rt.RenderInput{}, rt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
+					p.QueueExec(1, insert, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
 					return nil
 				})
 				if errors.Is(err, lost) == fault.answered || isMySQL(err, 1105) != fault.answered ||
-					errors.Is(err, runtime.ErrCommittedResultUnreadable) != fault.committed || errors.Is(err, runtime.ErrCommitOutcomeUnknown) == fault.committed {
+					errors.Is(err, sqlgen.ErrCommittedResultUnreadable) != fault.committed || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) == fault.committed {
 					t.Fatalf("err = %v, want committed %v, else unknown", err, fault.committed)
 				}
 				batches, recoveries := 0, 0
@@ -1461,7 +1461,7 @@ func TestSendScanErrorIsNotACommitError(t *testing.T) {
 	var scanned int64
 	mc := &minConn{script: []resp{{rows: okSets()}}}
 	err := newConn(mc).exec(ctx, nil, selUpdOps(scanErr, &scanned))
-	if !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
+	if !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
 		t.Fatalf("committed: err = %v", err)
 	}
 	if len(mc.log()) != 1 {
@@ -1481,11 +1481,11 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 	ctx := context.Background()
 	scanErr := errors.New("fake: scan")
 	var second int64
-	sel := &rt.QueryDescriptor{Name: "Sel", StmtVerb: rt.VerbSelect, Segments: []string{"SELECT id, v FROM t WHERE id = ", ""}, Slots: []rt.Slot{{Kind: rt.SlotScalar}}}
-	mk := func() []rt.PipelineOp {
-		return []rt.PipelineOp{
-			{Desc: sel, Args: []any{int64(1)}, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(scanErr, nil)},
-			{Desc: sel, Args: []any{int64(2)}, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(nil, &second)},
+	sel := &genrt.QueryDescriptor{Name: "Sel", StmtVerb: genrt.VerbSelect, Segments: []string{"SELECT id, v FROM t WHERE id = ", ""}, Slots: []genrt.Slot{{Kind: genrt.SlotScalar}}}
+	mk := func() []genrt.PipelineOp {
+		return []genrt.PipelineOp{
+			{Desc: sel, Args: []any{int64(1)}, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(scanErr, nil)},
+			{Desc: sel, Args: []any{int64(2)}, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1}, ScanWireRows: scanFn(nil, &second)},
 		}
 	}
 	// without assertions there is no summary at all
@@ -1528,7 +1528,7 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 	}
 	// without summary, in a transaction of its own: the plain COMMIT answered, the batch committed
 	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(1)}), selSet([]driver.Value{int64(2), int64(2)}))}}}
-	if err := newConn(mc).exec(ctx, nil, mk()); !errors.Is(err, runtime.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
+	if err := newConn(mc).exec(ctx, nil, mk()); !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -1586,7 +1586,7 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 	}
 
 	// a batch without a guard has no prepared statement to deallocate
-	noGuard := func() []rt.PipelineOp {
+	noGuard := func() []genrt.PipelineOp {
 		ops := selUpdOps(nil, nil)
 		ops[1].Decorators.AssertRows = -1
 		return ops
@@ -1657,15 +1657,15 @@ func TestSetRowsHidesTheRowCounter(t *testing.T) {
 func TestReturningStatementTrimsTheCounter(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	ret := &rt.QueryDescriptor{
-		Name: "InsRet", StmtVerb: rt.VerbInsert,
+	ret := &genrt.QueryDescriptor{
+		Name: "InsRet", StmtVerb: genrt.VerbInsert,
 		Segments: []string{"INSERT INTO t (id, v) ", "", ", ", "", " RETURNING ", ""},
-		Slots:    []rt.Slot{{Kind: rt.SlotInsertValuesOpen}, {Kind: rt.SlotScalar}, {Kind: rt.SlotScalar}, {Kind: rt.SlotInsertValuesClose}, {Kind: rt.SlotSelectCols}},
+		Slots:    []genrt.Slot{{Kind: genrt.SlotInsertValuesOpen}, {Kind: genrt.SlotScalar}, {Kind: genrt.SlotScalar}, {Kind: genrt.SlotInsertValuesClose}, {Kind: genrt.SlotSelectCols}},
 
 		SelectColExprs: []string{"id", "v"},
 	}
-	ops := []rt.PipelineOp{{Desc: ret, Args: []any{int64(7), int64(70)}, HasResultCols: true, IsSingleRow: true,
-		Decorators:   rt.OpDecorators{AssertRows: 1},
+	ops := []genrt.PipelineOp{{Desc: ret, Args: []any{int64(7), int64(70)}, HasResultCols: true, IsSingleRow: true,
+		Decorators:   genrt.OpDecorators{AssertRows: 1},
 		ScanWireRows: scanFn(nil, nil)}}
 	mc := &minConn{script: []resp{{rows: rowsOf(
 		fset{cols: []string{"id", "v", "k"}, rows: [][]driver.Value{{int64(7), int64(70), int64(1)}}},
@@ -1681,7 +1681,7 @@ func TestReturningStatementTrimsTheCounter(t *testing.T) {
 	}
 	// without RETURNING support the batch cannot be expressed
 	cn.c.returning = false
-	if err := cn.exec(ctx, nil, ops); !errors.Is(err, rt.ErrWireNotApplicable) {
+	if err := cn.exec(ctx, nil, ops); !errors.Is(err, genrt.ErrWireNotApplicable) {
 		t.Fatalf("err = %v", err)
 	}
 }

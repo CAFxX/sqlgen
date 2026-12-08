@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // A byte continues a PostgreSQL identifier when it is an ASCII letter or digit, '_', '$' or part of a
@@ -164,7 +164,7 @@ func TestSQLiteDollarInNamesAndParameters(t *testing.T) {
 		{"$b", true}, {"1,$b", true}, {"($b)", true}, {"1+$b", true}, {"$\u00e9", true}, {"$$b", true}, {"@\u00e9", true},
 	} {
 		_, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: "SELECT " + tc.column + " AS v:int64 FROM t"},
-			stmtDialect{known: true, style: rt.DialectQuestion, family: "sqlite"})
+			stmtDialect{known: true, style: genrt.DialectQuestion, family: "sqlite"})
 		if (err != nil) != tc.native {
 			t.Errorf("%q: err = %v, want a native parameter: %v", tc.column, err, tc.native)
 		}

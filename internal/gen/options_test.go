@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 const optionStmts = `  - name: A
@@ -50,7 +50,7 @@ func TestOptionAPIShape(t *testing.T) {
 		"func Shared(x int64) interface { AOption BOption }",
 		"func OnlyA() AOption",
 		"func Fwd(f int64, g string) interface { BOption COption }",
-		"func FwdArg(f runtime.Arg[int64], g string) interface { BPipelineOption CPipelineOption }",
+		"func FwdArg(f sqlgen.Arg[int64], g string) interface { BPipelineOption CPipelineOption }",
 		"func (pl *Pipeline) B(opts ...BPipelineOption)",
 		"func (pl *Pipeline) A(org int64, kParam int64, opts ...AOption)",
 		// A parameter used outside the blocks is required; the block that repeats it carries nothing.
@@ -75,10 +75,10 @@ func TestOptionAPIShape(t *testing.T) {
 		{"q.A(ctx, 1, 2, Shared(1), OnlyA(), Late())", ""},
 		{"q.B(ctx, Shared(1), Fwd(1, \"\"), InOrg(2))", ""},
 		{"q.Pipeline(ctx).B(Fwd(1, \"\"), Shared(1))", ""},
-		{"q.Pipeline(ctx).B(FwdArg(runtime.Val(int64(1)), \"\"))", ""},
+		{"q.Pipeline(ctx).B(FwdArg(sqlgen.Val(int64(1)), \"\"))", ""},
 		{"q.B(ctx, OnlyA())", "OnlyA"},
 		{"q.A(ctx, 1, 2, Fwd(1, \"\"))", "Fwd"},
-		{"q.B(ctx, FwdArg(runtime.Val(int64(1)), \"\"))", "FwdArg"},
+		{"q.B(ctx, FwdArg(sqlgen.Val(int64(1)), \"\"))", "FwdArg"},
 	} {
 		use := "\nfunc use(ctx context.Context, q *Queries) { " + tc.call + " }\n"
 		errs, err := typeCheckErrors("options_use", append(slices.Clone(src), use...))
@@ -159,13 +159,13 @@ func TestOptionShapes(t *testing.T) {
 
 	// Positional with a projection: the mask is an option, also next to a forwarded value.
 	// Struct style with a projection: the mask stays a field, also of the pipeline params.
-	var above *runtime.SliceFuture[FwdOrdersAboveRow]
-	var lines *runtime.SliceFuture[FwdLinesOfOrderRow]
+	var above *sqlgen.SliceFuture[FwdOrdersAboveRow]
+	var lines *sqlgen.SliceFuture[FwdLinesOfOrderRow]
 	err = q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 		o := p.FwdInsertOrder("bob", 20)
 		above = p.FwdOrdersAbove(0, FromOrderArg(o.Arg()), FwdOrdersAboveColID)
-		lines = p.FwdLinesOfOrder(FwdLinesOfOrderPipelineParams{OrderID: runtime.Val(alice), SelectCols: FwdLinesOfOrderColQty},
-			AtLeastArg(runtime.Val(int64(2))))
+		lines = p.FwdLinesOfOrder(FwdLinesOfOrderPipelineParams{OrderID: sqlgen.Val(alice), SelectCols: FwdLinesOfOrderColQty},
+			AtLeastArg(sqlgen.Val(int64(2))))
 		return nil
 	})
 	if err != nil {
@@ -217,7 +217,7 @@ func TestOptionShapes(t *testing.T) {
 		t.Errorf("no rows = %v, %v", ids, err)
 	}
 	for _, rows := range [][]FwdKeepRow{nil, rows} {
-		if _, err := q.ImportFwdOrdersKeeping(ctx, rows, nil); !errors.Is(err, runtime.ErrInvalidArgument) {
+		if _, err := q.ImportFwdOrdersKeeping(ctx, rows, nil); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Errorf("nil option, %d rows: %v", len(rows), err)
 		}
 	}
@@ -230,15 +230,15 @@ func TestChunkedFormsCheckTheColumnMask(t *testing.T) {
 	_, q := setupE2EDB(t)
 	rows := []BatchUserInput{{ID: 1, Name: "a"}, {ID: 2, Name: "b"}}
 	// A projection passed as an option is checked with the options, also when nothing is inserted.
-	if _, err := q.ImportFwdOrderPairs(context.Background(), nil, ImportFwdOrderPairsCols(1<<40)); !errors.Is(err, runtime.ErrInvalidArgument) {
+	if _, err := q.ImportFwdOrderPairs(context.Background(), nil, ImportFwdOrderPairsCols(1<<40)); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 		t.Errorf("no rows: %v", err)
 	}
 	for range 2 {
-		if _, err := q.InsertUsersBatchReturning(context.Background(), rows, 1<<40); !errors.Is(err, runtime.ErrInvalidArgument) {
+		if _, err := q.InsertUsersBatchReturning(context.Background(), rows, 1<<40); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Errorf("rows %d first: %v", rows[0].ID, err)
 		}
-		_, err := runtime.AppendTo(nil, q.InsertUsersBatchReturningSeq(context.Background(), rows, 1<<40))
-		if !errors.Is(err, runtime.ErrInvalidArgument) {
+		_, err := sqlgen.AppendTo(nil, q.InsertUsersBatchReturningSeq(context.Background(), rows, 1<<40))
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) {
 			t.Errorf("rows %d first, iterator: %v", rows[0].ID, err)
 		}
 		slices.Reverse(rows)
@@ -246,7 +246,7 @@ func TestChunkedFormsCheckTheColumnMask(t *testing.T) {
 	// Rows for several chunks need a transaction: the mask is refused before one is begun.
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := q.InsertUsersBatchReturning(canceled, make([]BatchUserInput, 40_000), 1<<40); !errors.Is(err, runtime.ErrInvalidArgument) {
+	if _, err := q.InsertUsersBatchReturning(canceled, make([]BatchUserInput, 40_000), 1<<40); !errors.Is(err, sqlgen.ErrInvalidArgument) {
 		t.Errorf("several chunks: %v", err)
 	}
 }
@@ -268,7 +268,7 @@ func TestOptionMisuse(t *testing.T) {
 	}
 	bad := func(surface string, err error, want string) {
 		t.Helper()
-		if !errors.Is(err, runtime.ErrInvalidArgument) || !strings.Contains(err.Error(), want) {
+		if !errors.Is(err, sqlgen.ErrInvalidArgument) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: err = %v, want ErrInvalidArgument mentioning %q", surface, err, want)
 		}
 	}
@@ -329,7 +329,7 @@ func TestOptionMisuse(t *testing.T) {
 	bad("pipeline, empty VALUES", pl.Flush(), "SkipConflicts: option passed twice")
 	pl = q.Pipeline(ctx)
 	pl.ImportFwdOrders(rows)
-	pl.FwdSumQty(ForOrderArg(runtime.Val(int64(1))), cond)
+	pl.FwdSumQty(ForOrderArg(sqlgen.Val(int64(1))), cond)
 	bad("pipeline, plain and forwarding constructor", pl.Flush(), "ForOrder: option passed twice")
 
 	pl = q.Pipeline(ctx)
@@ -381,19 +381,19 @@ func TestOptionBehaviour(t *testing.T) {
 	// An iterator keeps the opts slice, like any slice argument, and applies it each time it runs.
 	opts := []SearchUsersCoupledOption{admins}
 	var seq iter.Seq2[SearchUsersCoupledRow, error] = q.SearchUsersCoupledSeq(ctx, opts...)
-	if got, err := runtime.AppendTo(nil, seq); err != nil || len(got) != 2 {
+	if got, err := sqlgen.AppendTo(nil, seq); err != nil || len(got) != 2 {
 		t.Fatalf("rows = %+v, %v", got, err)
 	}
 	opts[0] = WithRoles([]string{"member"})
-	got, err := runtime.AppendTo(nil, seq)
+	got, err := sqlgen.AppendTo(nil, seq)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("rows = %+v, %v", got, err)
 	}
 	// Each combination of options is its own statement, whatever the order they are passed in.
 	org := WithOrg([]string{"enterprise"}, SubOrgsByMinIDQuery(1))
-	a := rt.QuerySQL(SearchUsersCoupledQuery(org, admins), rt.DialectQuestion)
-	b := rt.QuerySQL(SearchUsersCoupledQuery(admins, org), rt.DialectQuestion)
-	if a != b || a == rt.QuerySQL(SearchUsersCoupledQuery(admins), rt.DialectQuestion) {
+	a := genrt.QuerySQL(SearchUsersCoupledQuery(org, admins), genrt.DialectQuestion)
+	b := genrt.QuerySQL(SearchUsersCoupledQuery(admins, org), genrt.DialectQuestion)
+	if a != b || a == genrt.QuerySQL(SearchUsersCoupledQuery(admins), genrt.DialectQuestion) {
 		t.Fatalf("variants:\n%s\n%s", a, b)
 	}
 }
@@ -403,12 +403,12 @@ func TestOptionForwardedValue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, q := setupE2EDB(t)
-	var one, none, all *runtime.RowFuture[int64]
-	var order *runtime.RowFuture[int64]
+	var one, none, all *sqlgen.RowFuture[int64]
+	var order *sqlgen.RowFuture[int64]
 	err := q.PipelineTx(ctx, nil, func(p *Pipeline) error {
 		order = p.FwdInsertOrder("alice", 10)
 		p.FwdInsertLine(order.Arg(), "a", 5).AssertRows(1)
-		p.FwdInsertLine(runtime.Val(int64(77)), "b", 2).AssertRows(1)
+		p.FwdInsertLine(sqlgen.Val(int64(77)), "b", 2).AssertRows(1)
 		one = p.FwdSumQty(ForOrderArg(order.Arg()))
 		none = p.FwdSumQty(ForOrder(12345))
 		all = p.FwdSumQty()
@@ -417,7 +417,7 @@ func TestOptionForwardedValue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for want, f := range map[int64]*runtime.RowFuture[int64]{5: one, 0: none, 7: all} {
+	for want, f := range map[int64]*sqlgen.RowFuture[int64]{5: one, 0: none, 7: all} {
 		if got, err := f.Get(); err != nil || got != want {
 			t.Errorf("sum = %d, %v; want %d", got, err, want)
 		}

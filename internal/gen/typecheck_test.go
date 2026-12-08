@@ -78,7 +78,7 @@ func openExportData(path string) (io.ReadCloser, error) {
 	if !listed {
 		paths := []string{path}
 		if len(typeCheckers.files) == 0 {
-			paths = append(paths, "github.com/CAFxX/sqlgen/runtime", "github.com/CAFxX/sqlgen/runtime/rt")
+			paths = append(paths, "github.com/CAFxX/sqlgen", "github.com/CAFxX/sqlgen/genrt")
 		}
 		if err := listExportData(typeCheckers.files, paths); err != nil {
 			return nil, err
@@ -152,7 +152,7 @@ func typeCheckErrors(name string, src []byte) (errs []error, parseErr error) {
 func TestTypeCheckImporter(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, src, want string }{
-		{"runtime", `import "github.com/CAFxX/sqlgen/runtime"; var _ = runtime.ErrInvalidArgument`, ""},
+		{"runtime", `import "github.com/CAFxX/sqlgen"; var _ = sqlgen.ErrInvalidArgument`, ""},
 		{"loaded on demand", `import "container/ring"; var _ *ring.Ring = ring.New(1)`, ""},
 		{"unsafe", `import "unsafe"; var _ = unsafe.Sizeof(0)`, ""},
 		{"type error against an import", `import "container/heap"; var _ int = heap.Pop`, "cannot use"},

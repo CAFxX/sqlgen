@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 )
 
 // Real-engine micro-benchmarks: the overhead of a generated call over hand-written database/sql, on a
@@ -99,7 +99,7 @@ func BenchmarkGetByID(b *testing.B) {
 		})
 		for _, v := range []struct {
 			name string
-			opts []runtime.CacheOption
+			opts []sqlgen.CacheOption
 		}{
 			{"sqlgen", nil},
 		} {

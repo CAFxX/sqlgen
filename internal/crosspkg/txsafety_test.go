@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/a"
 	"github.com/CAFxX/sqlgen/internal/crosspkg/testdata/b"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
-var quickRetry = runtime.WithTxRetry(runtime.TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: time.Microsecond})
+var quickRetry = sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 3, BaseDelay: 1, MaxDelay: time.Microsecond})
 
 // A failed pipeline has no results, so in a transaction sqlgen manages it must not leave anything committable:
 // every way Flush can fail makes the transaction rollback-only, whether or not something was sent.
@@ -110,10 +110,10 @@ func TestFailedPipelineDoomsAManagedTransaction(t *testing.T) {
 				_, later = cat.Touch(ctx, "later", 3)
 				return nil
 			}, quickRetry)
-			if first == nil || !errors.Is(later, runtime.ErrTxRollbackOnly) || errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, first) {
+			if first == nil || !errors.Is(later, sqlgen.ErrTxRollbackOnly) || errors.Is(later, sqlgen.ErrTxAborted) || !errors.Is(later, first) {
 				t.Errorf("first = %v, later statement = %v: want it refused, wrapping the first cause", first, later)
 			}
-			if !errors.Is(err, runtime.ErrTxRollbackOnly) || !errors.Is(err, first) || attempts != 1 {
+			if !errors.Is(err, sqlgen.ErrTxRollbackOnly) || !errors.Is(err, first) || attempts != 1 {
 				t.Errorf("scope: err = %v after %d attempts, want one that wraps %v", err, attempts, first)
 			}
 			if n1, n2, n3 := nameOf(t, db, 1), nameOf(t, db, 2), nameOf(t, db, 3); n1 != "x" || n2 != "y" || n3 != "z" {
@@ -138,7 +138,7 @@ func TestFailedPipelineLeavesAUserTransactionUsable(t *testing.T) {
 	p := q.Pipeline(ctx)
 	p.Touch("partial", 2)
 	p.Touch("nobody", 99).AssertRows(1)
-	if err := p.Flush(); !errors.Is(err, runtime.ErrAssertionFailed) {
+	if err := p.Flush(); !errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("flush: %v", err)
 	}
 	if _, err := q.Touch(ctx, "later", 3); err != nil {
@@ -223,12 +223,12 @@ func TestFailedNestedTransactionIsUndone(t *testing.T) {
 				_ = p.Flush()
 				return nil
 			})
-			if !errors.As(err, new(*runtime.TxFailedError)) {
-				return fmt.Errorf("not a *runtime.TxFailedError: %v", err) // %v: it must not pass for the cause
+			if !errors.As(err, new(*sqlgen.TxFailedError)) {
+				return fmt.Errorf("not a *sqlgen.TxFailedError: %v", err) // %v: it must not pass for the cause
 			}
 			return err
 		}},
-		"PipelineTx assertion": {runtime.ErrAssertionFailed, func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
+		"PipelineTx assertion": {sqlgen.ErrAssertionFailed, func(ctx context.Context, o *a.Queries, _ *b.Queries) error {
 			return o.PipelineTx(ctx, nil, func(p *a.Pipeline) error {
 				p.Touch("partial", 2)
 				p.Touch("nobody", 99).AssertRows(1)
@@ -257,7 +257,7 @@ func TestFailedNestedTransactionIsUndone(t *testing.T) {
 				_, err := cat.Touch(ctx, "later", 3)
 				return err
 			}, quickRetry)
-			if !errors.Is(first, c.want) || errors.Is(first, runtime.ErrTxAborted) || err != nil || attempts != 1 {
+			if !errors.Is(first, c.want) || errors.Is(first, sqlgen.ErrTxAborted) || err != nil || attempts != 1 {
 				t.Errorf("nested: %v, want %v; outer: %v after %d attempts", first, c.want, err, attempts)
 			}
 			if n1, n2, n3 := nameOf(t, db, 1), nameOf(t, db, 2), nameOf(t, db, 3); n1 != "outer" || n2 != "y" || n3 != "z-blater" {
@@ -309,17 +309,17 @@ func TestServerAbortedTransactionIsNotUsedAgain(t *testing.T) {
 							first = fail(ctx, n) // swallowed: InTx of the nested transaction says it all the same
 							return nil
 						})
-						if !errors.Is(nestedErr, runtime.ErrTxAborted) || !errors.Is(nestedErr, first) {
+						if !errors.Is(nestedErr, sqlgen.ErrTxAborted) || !errors.Is(nestedErr, first) {
 							t.Errorf("nested InTx = %v, want the abort, wrapping %v", nestedErr, first)
 						}
 					}
 					_, later = o.Touch(ctx, "after", 3)
 					return nil
 				}, quickRetry)
-				if first == nil || !errors.Is(later, runtime.ErrTxAborted) || !errors.Is(later, first) {
+				if first == nil || !errors.Is(later, sqlgen.ErrTxAborted) || !errors.Is(later, first) {
 					t.Errorf("first = %v, later statement = %v: want it refused, wrapping the first cause", first, later)
 				}
-				if !errors.Is(err, runtime.ErrTxAborted) || !errors.Is(err, first) {
+				if !errors.Is(err, sqlgen.ErrTxAborted) || !errors.Is(err, first) {
 					t.Errorf("scope: err = %v, want one that wraps %v", err, first)
 				}
 				if n1, n3 := nameOf(t, db, 1), nameOf(t, db, 3); n1 != "x" || n3 != "z" {

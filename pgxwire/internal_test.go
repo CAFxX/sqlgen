@@ -18,8 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/CAFxX/sqlgen/runtime"
-	"github.com/CAFxX/sqlgen/runtime/rt"
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 type foreignConn struct{ driver.Conn }
@@ -87,7 +87,7 @@ func TestCondValueAndOpName(t *testing.T) {
 			t.Errorf("condValue(%v) = %v, %v", tc.res.Rows, v, s)
 		}
 	}
-	if opName(&rt.PipelineOp{}) != "pipeline statement" || opName(&rt.PipelineOp{Desc: &rt.QueryDescriptor{Name: "Upd"}}) != "Upd" {
+	if opName(&genrt.PipelineOp{}) != "pipeline statement" || opName(&genrt.PipelineOp{Desc: &genrt.QueryDescriptor{Name: "Upd"}}) != "Upd" {
 		t.Error("opName")
 	}
 }
@@ -149,7 +149,7 @@ func TestDeliverOpErrors(t *testing.T) {
 	c, done := rawConn(t)
 	defer done()
 	ctx := context.Background()
-	guarded := &rt.PipelineOp{Decorators: rt.OpDecorators{AssertRows: 1}}
+	guarded := &genrt.PipelineOp{Decorators: genrt.OpDecorators{AssertRows: 1}}
 	if err := c.deliverOp(ctx, guarded, &pgconn.Result{Rows: [][][]byte{{[]byte("not a number")}}}); err == nil || !strings.Contains(err.Error(), "affected-row count") {
 		t.Fatalf("err = %v", err)
 	}
@@ -157,7 +157,7 @@ func TestDeliverOpErrors(t *testing.T) {
 		t.Fatalf("no row: %v, RowCount=%d", err, guarded.RowCount)
 	}
 	boom := errors.New("scan failed")
-	rowsOp := &rt.PipelineOp{HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1},
+	rowsOp := &genrt.PipelineOp{HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1},
 		ScanWireRows: func(*sql.Rows) (int64, error) { return 0, boom }}
 	if err := c.deliverOp(ctx, rowsOp, &pgconn.Result{FieldDescriptions: []pgconn.FieldDescription{{Name: "x", DataTypeOID: pgtype.Int8OID}}}); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
@@ -170,21 +170,21 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 	defer done()
 	pg := c.Conn.Conn().PgConn()
 	ctx := context.Background()
-	op := &rt.PipelineOp{Decorators: rt.OpDecorators{AssertRows: 1}}
+	op := &genrt.PipelineOp{Decorators: genrt.OpDecorators{AssertRows: 1}}
 	refs := []stmtRef{{role: roleBegin}, {role: roleOp, op: op}, {role: roleCond, op: op}, {role: roleCommit}}
 	ok := &pgconn.Result{}
 	// the guard's own error: invalid_text_representation carrying the assertion marker
 	serverErr := &pgconn.PgError{Code: "22P02", Message: `invalid input syntax for type integer: "sqlgen:assert:0"`}
 
 	// the failed statement is the first one without a clean result
-	if err := c.fail(ctx, pg, false, refs, firstFailed(nil), serverErr); err == nil || errors.Is(err, runtime.ErrAssertionFailed) {
+	if err := c.fail(ctx, pg, false, refs, firstFailed(nil), serverErr); err == nil || errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("BEGIN failing must pass the server error through, got %v", err)
 	}
-	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok}), serverErr); !errors.Is(err, runtime.ErrAssertionFailed) {
+	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok}), serverErr); !errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("the guard's error on an asserting op is an assertion failure, got %v", err)
 	}
 	failedRes := &pgconn.Result{Err: serverErr}
-	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, failedRes}), serverErr); !errors.Is(err, runtime.ErrAssertionFailed) {
+	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, failedRes}), serverErr); !errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("a failed result is the statement that failed, got %v", err)
 	}
 	// a genuine overflow of the user's own statement is NOT the guard: it passes through unchanged
@@ -194,7 +194,7 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 	}
 	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, ok, ok}), serverErr); err == nil {
 		t.Fatal("expected the commit error")
-	} else if _, isCommit := err.(*rt.CommitError); !isCommit {
+	} else if _, isCommit := err.(*genrt.CommitError); !isCommit {
 		t.Fatalf("a failing COMMIT must be a *CommitError, got %T", err)
 	}
 	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, ok}), serverErr); err != serverErr {
@@ -210,7 +210,7 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 	}
 	if err := c.fail(ctx, pg, true, refs, firstFailed(nil), transport); !errors.Is(err, transport) {
 		t.Fatalf("got %v", err)
-	} else if _, isCommit := err.(*rt.CommitError); !isCommit {
+	} else if _, isCommit := err.(*genrt.CommitError); !isCommit {
 		t.Fatalf("a transport error inside a transaction has an unknown outcome and must not be retried: %T", err)
 	}
 }
@@ -294,39 +294,39 @@ func parseInt(t *testing.T, b []byte) int64 {
 
 func TestSettingsChecksPlacement(t *testing.T) {
 	t.Parallel()
-	read := func(q string) rt.PipelineOp {
-		return rt.PipelineOp{SQL: q, HasResultCols: true, Decorators: rt.OpDecorators{AssertRows: -1}}
+	read := func(q string) genrt.PipelineOp {
+		return genrt.PipelineOp{SQL: q, HasResultCols: true, Decorators: genrt.OpDecorators{AssertRows: -1}}
 	}
-	write := func(q string) rt.PipelineOp {
-		return rt.PipelineOp{SQL: q, Decorators: rt.OpDecorators{AssertRows: -1}}
+	write := func(q string) genrt.PipelineOp {
+		return genrt.PipelineOp{SQL: q, Decorators: genrt.OpDecorators{AssertRows: -1}}
 	}
 	for _, tc := range []struct {
 		name      string
 		dateStyle string
 		userTx    bool
-		ops       []rt.PipelineOp
+		ops       []genrt.PipelineOp
 		check     int
 		after     bool
 		reason    string // of the decline
 	}{
-		{"writes only", "SQL, DMY", false, []rt.PipelineOp{write("UPDATE t SET datestyle = 1")}, -1, false, ""},
-		{"one read", "ISO, MDY", false, []rt.PipelineOp{read("SELECT 1")}, 0, false, ""},
-		{"read then write", "", true, []rt.PipelineOp{read("SELECT 1"), write("DELETE FROM t")}, 0, false, ""},
-		{"two reads", "ISO", false, []rt.PipelineOp{read("SELECT 1"), read("SELECT 2")}, 0, true, ""},
-		{"write then read", "ISO", false, []rt.PipelineOp{write("DELETE FROM t"), read("SELECT 1")}, 0, true, ""},
-		{"preamble", "ISO", false, []rt.PipelineOp{write(" -- a\n set transaction read only"), write("/* b */LOCK t"), read("SELECT 1")}, 2, false, ""},
-		{"preamble in a caller's", "ISO", true, []rt.PipelineOp{write("LOCK TABLE t"), write("SET LOCAL x = 1"), read("SELECT 1")}, 2, false, ""},
-		{"lock behind a read in a caller's", "ISO", true, []rt.PipelineOp{read("SELECT 1"), write("LOCK TABLE t"), read("SELECT 2")}, 0, true, ""},
-		{"set transaction in a caller's", "ISO", true, []rt.PipelineOp{write("SET\tTRANSACTION READ ONLY"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
-		{"transaction mode in a caller's", "ISO", true, []rt.PipelineOp{write("SET LOCAL transaction_read_only = on"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
-		{"date style", "German, DMY", false, []rt.PipelineOp{read("SELECT 1")}, 0, false, "DateStyle"},
-		{"named", "ISO", false, []rt.PipelineOp{read("SELECT 1"), write("select SET_CONFIG('Extra_Float_Digits', '0', true)")}, 0, false, "names"},
-		{"named bytea", "ISO", false, []rt.PipelineOp{write("RESET bytea_output"), read("SELECT 1")}, 0, false, "names"},
-		{"named date style", "ISO", false, []rt.PipelineOp{read("SELECT current_setting('DateStyle')")}, 0, false, "names"},
+		{"writes only", "SQL, DMY", false, []genrt.PipelineOp{write("UPDATE t SET datestyle = 1")}, -1, false, ""},
+		{"one read", "ISO, MDY", false, []genrt.PipelineOp{read("SELECT 1")}, 0, false, ""},
+		{"read then write", "", true, []genrt.PipelineOp{read("SELECT 1"), write("DELETE FROM t")}, 0, false, ""},
+		{"two reads", "ISO", false, []genrt.PipelineOp{read("SELECT 1"), read("SELECT 2")}, 0, true, ""},
+		{"write then read", "ISO", false, []genrt.PipelineOp{write("DELETE FROM t"), read("SELECT 1")}, 0, true, ""},
+		{"preamble", "ISO", false, []genrt.PipelineOp{write(" -- a\n set transaction read only"), write("/* b */LOCK t"), read("SELECT 1")}, 2, false, ""},
+		{"preamble in a caller's", "ISO", true, []genrt.PipelineOp{write("LOCK TABLE t"), write("SET LOCAL x = 1"), read("SELECT 1")}, 2, false, ""},
+		{"lock behind a read in a caller's", "ISO", true, []genrt.PipelineOp{read("SELECT 1"), write("LOCK TABLE t"), read("SELECT 2")}, 0, true, ""},
+		{"set transaction in a caller's", "ISO", true, []genrt.PipelineOp{write("SET\tTRANSACTION READ ONLY"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
+		{"transaction mode in a caller's", "ISO", true, []genrt.PipelineOp{write("SET LOCAL transaction_read_only = on"), read("SELECT 1")}, 0, false, "SET TRANSACTION"},
+		{"date style", "German, DMY", false, []genrt.PipelineOp{read("SELECT 1")}, 0, false, "DateStyle"},
+		{"named", "ISO", false, []genrt.PipelineOp{read("SELECT 1"), write("select SET_CONFIG('Extra_Float_Digits', '0', true)")}, 0, false, "names"},
+		{"named bytea", "ISO", false, []genrt.PipelineOp{write("RESET bytea_output"), read("SELECT 1")}, 0, false, "names"},
+		{"named date style", "ISO", false, []genrt.PipelineOp{read("SELECT current_setting('DateStyle')")}, 0, false, "names"},
 	} {
 		check, after, err := settingsChecks(tc.dateStyle, tc.userTx, tc.ops)
 		if tc.reason != "" {
-			if !errors.Is(err, rt.ErrWireNotApplicable) || !strings.Contains(err.Error(), tc.reason) {
+			if !errors.Is(err, genrt.ErrWireNotApplicable) || !strings.Contains(err.Error(), tc.reason) {
 				t.Errorf("%s: %v", tc.name, err)
 			}
 			continue

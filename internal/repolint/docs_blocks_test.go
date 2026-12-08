@@ -15,7 +15,7 @@ import (
 )
 
 // The documentation is part of the surface: every yaml block of DOCS.md and README.md must generate, every
-// Go block must parse, and every `runtime.X` they mention must exist. A block that is deliberately not a
+// Go block must parse, and every `sqlgen.X` they mention must exist. A block that is deliberately not a
 // whole example (an elided fragment, a rejected spelling) is preceded by an HTML comment `<!-- docs:skip -->`.
 
 type docBlock struct {
@@ -78,11 +78,11 @@ func TestDocsYAMLBlocksGenerate(t *testing.T) {
 	}
 }
 
-// runtimeExports is the set of exported package-level identifiers of ./runtime (what applications use);
-// rtExports that of ./runtime/rt (generated code and wire drivers).
-func runtimeExports(t *testing.T) map[string]bool { return packageExports(t, "runtime") }
+// rootExports is the set of exported package-level identifiers of package sqlgen (what applications use);
+// genrtExports that of package genrt (generated code and wire drivers).
+func rootExports(t *testing.T) map[string]bool { return packageExports(t, ".") }
 
-func rtExports(t *testing.T) map[string]bool { return packageExports(t, "runtime/rt") }
+func genrtExports(t *testing.T) map[string]bool { return packageExports(t, "genrt") }
 
 func packageExports(t *testing.T, dir string) map[string]bool {
 	t.Helper()
@@ -122,12 +122,15 @@ func packageExports(t *testing.T, dir string) map[string]bool {
 
 var elided = regexp.MustCompile(`\{\s*\.\.\.\s*\}`)
 
-var runtimeRef = regexp.MustCompile(`\bruntime\.([A-Z][A-Za-z0-9_]*)`)
+var rootRef = regexp.MustCompile(`\bsqlgen\.([A-Z][A-Za-z0-9_]*)`)
 
-var rtRef = regexp.MustCompile(`\brt\.([A-Z][A-Za-z0-9_]*)`)
+var genrtRef = regexp.MustCompile(`\bgenrt\.([A-Z][A-Za-z0-9_]*)`)
+
+// directiveNames follow "sqlgen." in a configuration, naming a directive rather than a symbol of the package.
+var directiveNames = map[string]bool{"Order": true, "Seek": true}
 
 // driverSection starts the one paragraph of the user documentation that is for wire driver authors, the only
-// reader of package rt besides generated code.
+// reader of package genrt besides generated code.
 const driverSection = "**Writing a driver for another engine or protocol.**"
 
 // parseDocGo accepts what a documentation snippet is: a whole file, declarations, statements, or declarations
@@ -168,7 +171,7 @@ func parseDocGo(body string) error {
 
 func TestDocsGoBlocksParseAndRuntimeNamesExist(t *testing.T) {
 	t.Parallel()
-	exports := runtimeExports(t)
+	exports := rootExports(t)
 	n := 0
 	for _, b := range docBlocks(t) {
 		if b.lang != "go" {
@@ -183,25 +186,25 @@ func TestDocsGoBlocksParseAndRuntimeNamesExist(t *testing.T) {
 	if n == 0 {
 		t.Fatal("no go block found: the extraction is broken")
 	}
-	// Every runtime.X the prose or a snippet mentions, in a code span or block.
+	// Every sqlgen.X the prose or a snippet mentions, in a code span or block.
 	for _, f := range []string{"DOCS.md", "README.md"} {
 		raw, _ := os.ReadFile(f)
-		for _, m := range runtimeRef.FindAllStringSubmatch(string(raw), -1) {
-			if m[1] != "X" && !exports[m[1]] { // runtime.X is the placeholder in "everything is spelled runtime.X"
-
-				t.Errorf("%s mentions runtime.%s, which does not exist", f, m[1])
+		for _, m := range rootRef.FindAllStringSubmatch(string(raw), -1) {
+			// sqlgen.X is the placeholder in "everything is spelled sqlgen.X"
+			if m[1] != "X" && !directiveNames[m[1]] && !exports[m[1]] {
+				t.Errorf("%s mentions sqlgen.%s, which does not exist", f, m[1])
 			}
 		}
 	}
 }
 
-// The documentation names the plumbing package rt (generated code and wire drivers only) in the driver
+// The documentation names the plumbing package genrt (generated code and wire drivers only) in the driver
 // authors' paragraph and nowhere else, and only with symbols that exist.
 func TestDocsNameRtOnlyForDriverAuthors(t *testing.T) {
 	t.Parallel()
-	rtNames := rtExports(t)
-	if !rtNames["Pipeline"] || runtimeExports(t)["QueueRow"] {
-		t.Fatal("the rt/runtime split is not what this test expects")
+	rtNames := genrtExports(t)
+	if !rtNames["Pipeline"] || rootExports(t)["QueueRow"] {
+		t.Fatal("the genrt/sqlgen split is not what this test expects")
 	}
 	n := 0
 	for _, f := range []string{"DOCS.md", "README.md"} {
@@ -210,25 +213,25 @@ func TestDocsNameRtOnlyForDriverAuthors(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i, l := range strings.Split(string(raw), "\n") {
-			for _, m := range rtRef.FindAllStringSubmatch(l, -1) {
+			for _, m := range genrtRef.FindAllStringSubmatch(l, -1) {
 				if !strings.HasPrefix(l, driverSection) {
-					t.Errorf("%s:%d names rt.%s: package rt is for generated code and wire drivers; only the driver authors' paragraph may name it", f, i+1, m[1])
+					t.Errorf("%s:%d names genrt.%s: package genrt is for generated code and wire drivers; only the driver authors' paragraph may name it", f, i+1, m[1])
 					continue
 				}
 				n++
 				if !rtNames[m[1]] {
-					t.Errorf("%s:%d mentions rt.%s, which does not exist", f, i+1, m[1])
+					t.Errorf("%s:%d mentions genrt.%s, which does not exist", f, i+1, m[1])
 				}
 			}
 		}
 	}
 	if n == 0 {
-		t.Fatal("the driver authors' paragraph names no rt symbol: the extraction is broken")
+		t.Fatal("the driver authors' paragraph names no genrt symbol: the extraction is broken")
 	}
 }
 
 // removedNames are spellings that no longer exist; the user documentation must not teach them.
-var removedNames = regexp.MustCompile(`WithCache|NewQueriesCache|\bCache\(\)|WithMaxPartialBytes|WithPromoteThreshold|InTxOpts|params_struct|runtime\.Seq2|StatementKind|ErrNilQuery|RowsAffected(Eq|Gt|Ge|Lt|Le)|AssertRowsAffected|kind: *query|\.Into\(|BatchInto|BatchEach|\.Seek\(\)|\bq\.[A-Z]\w*Query\(|SQLGEN_FUZZ_SEEDS|sync-adapters|\w+RowCols?(All|[A-Z])|<Row>Col`)
+var removedNames = regexp.MustCompile(`WithCache|NewQueriesCache|\bCache\(\)|WithMaxPartialBytes|WithPromoteThreshold|InTxOpts|params_struct|\bsqlgen\.Seq2|\bruntime\.[A-Z]|\brt\.[A-Z]|sqlgen/runtime|\bruntime/(rt|wire)\b|StatementKind|ErrNilQuery|RowsAffected(Eq|Gt|Ge|Lt|Le)|AssertRowsAffected|kind: *query|\.Into\(|BatchInto|BatchEach|\.Seek\(\)|\bq\.[A-Z]\w*Query\(|SQLGEN_FUZZ_SEEDS|sync-adapters|\w+RowCols?(All|[A-Z])|<Row>Col`)
 
 func TestDocsDoNotMentionRemovedNames(t *testing.T) {
 	t.Parallel()
@@ -248,7 +251,7 @@ func TestDocsDoNotMentionRemovedNames(t *testing.T) {
 // SQL text lives only in a module's sqlgen.yaml (docs/DESIGN-PRINCIPLES.md, 5): a pipeline condition over a row
 // is a generated method (`GetAccountWhere(fut).CanDebit("EUR", 5)`), never a call that takes SQL. No
 // documentation file shows the removed `WhereCol(sql, args...)`, or a call of a condition or of `If` / `ElseIf` /
-// `And` / `Or` that passes SQL text. SPEC.md describes the internal primitive of package rt that the generated
+// `And` / `Or` that passes SQL text. SPEC.md describes the internal primitive of package genrt that the generated
 // methods call: only its lines that say "primitive" may spell the name.
 func docFiles(t *testing.T) []string {
 	t.Helper()

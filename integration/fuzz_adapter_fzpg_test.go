@@ -9,13 +9,13 @@ import (
 	"database/sql"
 	"iter"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/fzpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 type fzpgAPI struct{ q *fzpg.Queries }
 
-func newFzpgAPI(db *sql.DB, opts ...runtime.CacheOption) *fzpgAPI {
+func newFzpgAPI(db *sql.DB, opts ...sqlgen.CacheOption) *fzpgAPI {
 	return &fzpgAPI{q: fzpg.New(db, opts...)}
 }
 
@@ -159,19 +159,19 @@ func pageArgsFzpg(s fzPageArgs) (fzpg.FzPageSeek, fzpg.FzPageOrder, []fzpg.FzPag
 func (a *fzpgAPI) SearchV(ctx context.Context, s fzSearchArgs) fzVar {
 	opts := searchOptsFzpg(s)
 	seq := func() iter.Seq2[fzpg.FzRow, error] { return a.q.FzSearchSeq(ctx, s.Lo, opts...) }
-	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return sqlgen.AppendTo(dst, seq()) },
 		seq(), func(fn func(fzpg.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *fzpgAPI) PageV(ctx context.Context, s fzPageArgs) fzVar {
 	after, sort, opts := pageArgsFzpg(s)
 	seq := func() iter.Seq2[fzpg.FzRow, error] { return a.q.FzPageSeq(ctx, s.Lo, after, sort, s.Limit, opts...) }
-	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return runtime.AppendTo(dst, seq()) },
+	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return sqlgen.AppendTo(dst, seq()) },
 		seq(), func(fn func(fzpg.FzRow) error) error { return eachSeq(seq(), fn) })
 }
 
 func (a *fzpgAPI) ByIDsV(ctx context.Context, ids []int64) fzVar {
-	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByIDsSeq(ctx, ids)) },
+	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return sqlgen.AppendTo(dst, a.q.FzByIDsSeq(ctx, ids)) },
 		a.q.FzByIDsSeq(ctx, ids), func(fn func(fzpg.FzRow) error) error { return eachSeq(a.q.FzByIDsSeq(ctx, ids), fn) })
 }
 
@@ -180,7 +180,7 @@ func (a *fzpgAPI) ByKeysV(ctx context.Context, keys [][2]int64) fzVar {
 	for i, k := range keys {
 		ks[i] = fzpg.FzKey{Grp: k[0], K1: k[1]}
 	}
-	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return runtime.AppendTo(dst, a.q.FzByKeysSeq(ctx, ks)) },
+	return varFzpg(func(dst []fzpg.FzRow) ([]fzpg.FzRow, error) { return sqlgen.AppendTo(dst, a.q.FzByKeysSeq(ctx, ks)) },
 		a.q.FzByKeysSeq(ctx, ks), func(fn func(fzpg.FzRow) error) error { return eachSeq(a.q.FzByKeysSeq(ctx, ks), fn) })
 }
 
@@ -323,9 +323,9 @@ func (a *fzpgAPI) Narrow(ctx context.Context, minID int64, byGrp bool, grp int64
 	return out, err
 }
 
-func buildSubFzpg(s *fzSub) runtime.Query {
+func buildSubFzpg(s *fzSub) sqlgen.Query {
 	if s == nil {
-		return runtime.Query{}
+		return sqlgen.Query{}
 	}
 	if s.Note {
 		var opts []fzpg.FzSubNoteOption
@@ -430,7 +430,7 @@ func (a *fzpgAPI) InsertRet(ctx context.Context, rows []fzRow, mode int) ([]fzOu
 	case 1:
 		return outsFzpg(a.q.FzInsertRetStream(ctx, src))
 	case 2:
-		return outsFzpg(runtime.AppendTo(nil, a.q.FzInsertRetStreamSeq(ctx, src)))
+		return outsFzpg(sqlgen.AppendTo(nil, a.q.FzInsertRetStreamSeq(ctx, src)))
 	}
 	return outsFzpg(a.q.FzInsertRet(ctx, toNewsFzpg(rows)))
 }

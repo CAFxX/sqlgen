@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/CAFxX/sqlgen/runtime"
+	"github.com/CAFxX/sqlgen"
 	_ "modernc.org/sqlite"
 )
 
@@ -74,7 +74,7 @@ func TestPositionalStatementsProjectColumns(t *testing.T) {
 	if got, err := fOrd.Get(); err != nil || len(got) != 1 || got[0] != (FulfilledOrder{ID: 1}) {
 		t.Fatalf("pipeline projected orders = %+v, %v", got, err)
 	}
-	var fTx *runtime.SliceFuture[FulfilledOrder]
+	var fTx *sqlgen.SliceFuture[FulfilledOrder]
 	if err := q.PipelineTx(ctx, nil, func(pl *Pipeline) error {
 		fTx = pl.StreamFulfilledOrders(100, StreamFulfilledOrdersColCustomerID)
 		return nil

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // ---- Price history ----
@@ -36,7 +36,7 @@ func (w *world) endHistory(t *testing.T, listing int64, at time.Time) {
 
 func (w *world) history(t *testing.T, listing int64) []pricing.PricePeriod {
 	t.Helper()
-	var f *runtime.SliceFuture[pricing.PricePeriod]
+	var f *sqlgen.SliceFuture[pricing.PricePeriod]
 	if err := w.read(func(o pricing.Ops) { f = o.PriceHistory(listing, 1000) }); err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestAChangeFollowsTheChangesBeforeIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := w.write(func(_ pricing.Ops, p *runtime.Pipeline) {
+	if err := w.write(func(_ pricing.Ops, p *sqlgen.Pipeline) {
 		w.changePrice(p, listing, 700)
 		w.changePrice(p, listing, 600)
 	}); err != nil {

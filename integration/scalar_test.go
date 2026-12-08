@@ -13,10 +13,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/mdbq"
 	"github.com/CAFxX/sqlgen/integration/myq"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 type scalarAPI struct {
@@ -25,7 +25,7 @@ type scalarAPI struct {
 	namesSeq  func(ctx context.Context, ids []int64) iter.Seq2[string, error]
 	insertIDs func(ctx context.Context, ids []int64) ([]int64, error) // INSERT ... RETURNING id (PostgreSQL / MariaDB)
 	pipeline  func(ctx context.Context, org int64, ids []int64) (n int64, names []string, err error)
-	stats     func() runtime.CacheStats
+	stats     func() sqlgen.CacheStats
 	close     func() error
 }
 
@@ -51,7 +51,7 @@ func TestRealEngineScalarResults(t *testing.T) {
 			wdb, turns = myOpenCounted(t, e.dsn, true, nil)
 		}
 		var api scalarAPI
-		budget := runtime.WithMaxBatchParams(3) // 3 ids per statement: 5 ids are 2 chunks, with an implicit transaction
+		budget := sqlgen.WithMaxBatchParams(3) // 3 ids per statement: 5 ids are 2 chunks, with an implicit transaction
 		switch {
 		case e.isPG():
 			q := pgq.New(wdb, budget)
@@ -61,8 +61,8 @@ func TestRealEngineScalarResults(t *testing.T) {
 					return q.InsertedIDs(ctx, pg)
 				},
 				func(ctx context.Context, org int64, ids []int64) (n int64, names []string, err error) {
-					var cf *runtime.RowFuture[int64]
-					var nf *runtime.SliceFuture[string]
+					var cf *sqlgen.RowFuture[int64]
+					var nf *sqlgen.SliceFuture[string]
 					err = q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { cf, nf = p.CountOrgItems(org), p.NamesByIDs(ids); return nil })
 					if err != nil {
 						return
@@ -81,8 +81,8 @@ func TestRealEngineScalarResults(t *testing.T) {
 					return q.InsertedIDs(ctx, my)
 				},
 				func(ctx context.Context, org int64, ids []int64) (n int64, names []string, err error) {
-					var cf *runtime.RowFuture[int64]
-					var nf *runtime.SliceFuture[string]
+					var cf *sqlgen.RowFuture[int64]
+					var nf *sqlgen.SliceFuture[string]
 					err = q.PipelineTx(ctx, nil, func(p *mdbq.Pipeline) error { cf, nf = p.CountOrgItems(org), p.NamesByIDs(ids); return nil })
 					if err != nil {
 						return
@@ -97,8 +97,8 @@ func TestRealEngineScalarResults(t *testing.T) {
 			q := myq.New(wdb, budget)
 			api = scalarAPI{q.CountOrgItems, q.NamesByIDs, q.NamesByIDsSeq, nil,
 				func(ctx context.Context, org int64, ids []int64) (n int64, names []string, err error) {
-					var cf *runtime.RowFuture[int64]
-					var nf *runtime.SliceFuture[string]
+					var cf *sqlgen.RowFuture[int64]
+					var nf *sqlgen.SliceFuture[string]
 					err = q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { cf, nf = p.CountOrgItems(org), p.NamesByIDs(ids); return nil })
 					if err != nil {
 						return
@@ -124,10 +124,10 @@ func TestRealEngineScalarResults(t *testing.T) {
 		// decomposable (DOCS section 3.2): it never chunks, and a collection over the budget fails before
 		// anything is sent.
 		ids := []int64{4, 99, 2, 1, 3}
-		if got, err := api.names(ctx, ids); got != nil || !errors.Is(err, runtime.ErrCollectionTooLarge) {
+		if got, err := api.names(ctx, ids); got != nil || !errors.Is(err, sqlgen.ErrCollectionTooLarge) {
 			t.Errorf("names(5 ids over a 3-id budget) = %v, %v, want ErrCollectionTooLarge", got, err)
 		}
-		if _, err := runtime.AppendTo(nil, api.namesSeq(ctx, ids)); !errors.Is(err, runtime.ErrCollectionTooLarge) {
+		if _, err := sqlgen.AppendTo(nil, api.namesSeq(ctx, ids)); !errors.Is(err, sqlgen.ErrCollectionTooLarge) {
 			t.Errorf("AppendTo(nil, Seq(5 ids over a 3-id budget)) = %v, want ErrCollectionTooLarge", err)
 		}
 		few := []int64{4, 2, 1}
@@ -135,11 +135,11 @@ func TestRealEngineScalarResults(t *testing.T) {
 		if got, err := api.names(ctx, few); !slices.Equal(got, want) || err != nil {
 			t.Errorf("names = %v, %v, want %v", got, err, want)
 		}
-		if got, err := runtime.AppendTo(nil, api.namesSeq(ctx, few)); !slices.Equal(got, want) || err != nil {
+		if got, err := sqlgen.AppendTo(nil, api.namesSeq(ctx, few)); !slices.Equal(got, want) || err != nil {
 			t.Errorf("AppendTo(nil, Seq) = %v, %v", got, err)
 		}
 		dst := []string{"keep"}
-		if got, err := runtime.AppendTo(dst, api.namesSeq(ctx, few)); !slices.Equal(got, append([]string{"keep"}, want...)) || err != nil {
+		if got, err := sqlgen.AppendTo(dst, api.namesSeq(ctx, few)); !slices.Equal(got, append([]string{"keep"}, want...)) || err != nil {
 			t.Errorf("AppendTo = %v, %v", got, err)
 		}
 		var each []string
@@ -158,10 +158,10 @@ func TestRealEngineScalarResults(t *testing.T) {
 			t.Errorf("early break from the Seq = %v, %v", each, eachErr)
 		}
 		// Empty IN list: error, nil slice; AppendTo gives dst back untouched.
-		if got, err := api.names(ctx, nil); got != nil || !errors.Is(err, runtime.ErrEmptySliceParam) {
+		if got, err := api.names(ctx, nil); got != nil || !errors.Is(err, sqlgen.ErrEmptySliceParam) {
 			t.Errorf("names(empty) = %v, %v", got, err)
 		}
-		if got, err := runtime.AppendTo(dst, api.namesSeq(ctx, nil)); !errors.Is(err, runtime.ErrEmptySliceParam) || !slices.Equal(got, dst) {
+		if got, err := sqlgen.AppendTo(dst, api.namesSeq(ctx, nil)); !errors.Is(err, sqlgen.ErrEmptySliceParam) || !slices.Equal(got, dst) {
 			t.Errorf("AppendTo(empty ids) = %v, %v", got, err)
 		}
 

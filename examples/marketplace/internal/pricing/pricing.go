@@ -11,16 +11,16 @@
 //
 // Composition idioms (the same in every module; see ARCHITECTURE.md, "Composition"): operations are
 // methods of Ops, a tenant-bound view of a shared pipeline, and queue typed steps whose futures
-// and forwarded values (runtime.Arg) cross modules; the orchestrator owns the transaction.
+// and forwarded values (sqlgen.Arg) cross modules; the orchestrator owns the transaction.
 package pricing
 
 import (
 	"embed"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/pricing/internal/pricingdb"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 //go:embed migrations/*.sql
@@ -46,7 +46,7 @@ type Ops struct {
 }
 
 // In returns the pricing operations on p for the tenant.
-func In(p *runtime.Pipeline, tenant platform.TenantID) Ops {
+func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 	return Ops{pricingdb.WrapPipeline(p), int64(tenant)}
 }
 
@@ -109,8 +109,8 @@ func AsRefusal(err error) (Refusal, bool) {
 // RuleReadCommitted), so each ends the period the one before it opened, as does a second change
 // in one transaction; a period that begins after the change is not ended (PriceOverlaps). It
 // returns the future of the periods it opened: one per listing whose price changed.
-func FollowAskingPrices(p *runtime.Pipeline, tenant platform.TenantID,
-	asking runtime.Query) *runtime.ExecFuture {
+func FollowAskingPrices(p *sqlgen.Pipeline, tenant platform.TenantID,
+	asking sqlgen.Query) *sqlgen.ExecFuture {
 	platform.RequireReadCommitted(p, RuleReadCommitted)
 	pl := pricingdb.WrapPipeline(p)
 	at := pl.EndOpenPrices(asking, int64(tenant)).Arg()
@@ -123,7 +123,7 @@ const MaxPage = 200
 func page(limit int) int64 { return int64(min(max(limit, 1), MaxPage)) }
 
 // PriceHistory lists the periods a listing had a price, the latest first, at most limit of them.
-func (o Ops) PriceHistory(listing int64, limit int) *runtime.SliceFuture[PricePeriod] {
+func (o Ops) PriceHistory(listing int64, limit int) *sqlgen.SliceFuture[PricePeriod] {
 	return o.pl.PriceHistory(o.tenant, listing, page(limit))
 }
 
@@ -132,7 +132,7 @@ const MaxQuoteListings = 200
 
 // Quote is the price of each listing at the instant, as PricedOffers defines it (a listing that is
 // not on sale has no row). It takes between 1 and MaxQuoteListings listings, with positive ids.
-func (o Ops) Quote(at Instant, listings []int64) (*runtime.SliceFuture[Quoted], error) {
+func (o Ops) Quote(at Instant, listings []int64) (*sqlgen.SliceFuture[Quoted], error) {
 	if len(listings) < 1 || len(listings) > MaxQuoteListings {
 		return nil, bad("%d listings (1 to %d allowed)", len(listings), MaxQuoteListings)
 	}
@@ -145,7 +145,7 @@ func (o Ops) Quote(at Instant, listings []int64) (*runtime.SliceFuture[Quoted], 
 }
 
 // CreatePromotion creates a promotion and returns its id.
-func (o Ops) CreatePromotion(s PromotionSpec) *runtime.RowFuture[int64] {
+func (o Ops) CreatePromotion(s PromotionSpec) *sqlgen.RowFuture[int64] {
 	var bps *int32
 	var amount *int64
 	switch s.discount.kind {
@@ -160,22 +160,22 @@ func (o Ops) CreatePromotion(s PromotionSpec) *runtime.RowFuture[int64] {
 
 // EndPromotion ends a promotion (and with it its coupons) and returns its id: nothing when it had
 // ended already.
-func (o Ops) EndPromotion(id int64) *runtime.SliceFuture[int64] {
+func (o Ops) EndPromotion(id int64) *sqlgen.SliceFuture[int64] {
 	return o.pl.EndPromotion(o.tenant, id)
 }
 
 // Promotions lists a page of promotions, oldest first, those after the id afterID.
-func (o Ops) Promotions(afterID int64, limit int) *runtime.SliceFuture[Promotion] {
+func (o Ops) Promotions(afterID int64, limit int) *sqlgen.SliceFuture[Promotion] {
 	return o.pl.ListPromotions(o.tenant, afterID, page(limit))
 }
 
 // CreateCoupon creates a coupon of a promotion that needs one (the database refuses another).
-func (o Ops) CreateCoupon(promotion runtime.Arg[int64], s CouponSpec) *runtime.RowFuture[int64] {
+func (o Ops) CreateCoupon(promotion sqlgen.Arg[int64], s CouponSpec) *sqlgen.RowFuture[int64] {
 	return o.pl.CreateCoupon(o.tenant, promotion, string(s.code), s.maxRedemptions, s.maxPerParty)
 }
 
 // Coupon reads a coupon by its code.
-func (o Ops) Coupon(code CouponCode) *runtime.RowFuture[Coupon] {
+func (o Ops) Coupon(code CouponCode) *sqlgen.RowFuture[Coupon] {
 	return o.pl.GetCoupon(o.tenant, string(code))
 }
 
@@ -188,8 +188,8 @@ func (o Ops) Coupon(code CouponCode) *runtime.RowFuture[Coupon] {
 // (PartyLimitReached) the pipeline fails and rolls back, nothing is counted, and of any number of
 // concurrent redemptions exactly as many succeed as the limits allow: the statement counts the
 // redemption against both limits, and the constraints of the counters refuse it past either.
-func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64],
-	reference CheckoutReference) *runtime.RowFuture[int64] {
+func (o Ops) Redeem(code CouponCode, party sqlgen.Arg[int64],
+	reference CheckoutReference) *sqlgen.RowFuture[int64] {
 	if reference == (CheckoutReference{}) {
 		panic("pricing: Redeem of the zero CheckoutReference (ParseCheckoutReference makes one)")
 	}
@@ -202,6 +202,6 @@ func (o Ops) Redeem(code CouponCode, party runtime.Arg[int64],
 
 // RedeemedTerms reads the terms of what the coupon redeemed for the reference (DiscountFrom makes a
 // Discount of them), as Redeemed defines it.
-func (o Ops) RedeemedTerms(code CouponCode, reference CheckoutReference) *runtime.RowFuture[Terms] {
+func (o Ops) RedeemedTerms(code CouponCode, reference CheckoutReference) *sqlgen.RowFuture[Terms] {
 	return o.pl.RedeemedTerms(Redeemed(platform.TenantID(o.tenant), &code, reference))
 }

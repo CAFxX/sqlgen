@@ -10,14 +10,14 @@ import (
 	"math"
 	"testing"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/integration/pgq"
-	"github.com/CAFxX/sqlgen/runtime"
 )
 
 // guardOp is an operation kind seen through the parts of its future the matrix needs.
 type guardOp struct {
 	assert func(n int64)
-	cond   func(i int) runtime.PipelineCond // distinct conditions over the same future
+	cond   func(i int) sqlgen.PipelineCond // distinct conditions over the same future
 }
 
 type guardKind struct {
@@ -28,31 +28,31 @@ type guardKind struct {
 var guardKinds = []guardKind{
 	{"exec", func(p *pgq.Pipeline, id int64) guardOp {
 		f := p.AddScoreOne(100, id)
-		return guardOp{func(n int64) { f.AssertRows(n) }, func(i int) runtime.PipelineCond { return guardConds(f, i) }}
+		return guardOp{func(n int64) { f.AssertRows(n) }, func(i int) sqlgen.PipelineCond { return guardConds(f, i) }}
 	}},
 	{"exec-returning", func(p *pgq.Pipeline, id int64) guardOp {
 		f := p.BumpScoresReturning(5, []int64{id})
-		return guardOp{func(n int64) { f.AssertRows(n) }, func(i int) runtime.PipelineCond { return guardConds(f, i) }}
+		return guardOp{func(n int64) { f.AssertRows(n) }, func(i int) sqlgen.PipelineCond { return guardConds(f, i) }}
 	}},
 	{"row", func(p *pgq.Pipeline, id int64) guardOp {
 		f := p.GetItem(id)
-		return guardOp{func(n int64) { f.AssertRows(n) }, func(i int) runtime.PipelineCond { return guardConds(f, i) }}
+		return guardOp{func(n int64) { f.AssertRows(n) }, func(i int) sqlgen.PipelineCond { return guardConds(f, i) }}
 	}},
 	{"slice", func(p *pgq.Pipeline, id int64) guardOp {
 		f := p.ItemsByIDs([]int64{id})
-		return guardOp{func(n int64) { f.AssertRows(n) }, func(i int) runtime.PipelineCond { return guardConds(f, i) }}
+		return guardOp{func(n int64) { f.AssertRows(n) }, func(i int) sqlgen.PipelineCond { return guardConds(f, i) }}
 	}},
 }
 
 // condSource is what ExecFuture, RowFuture and SliceFuture have in common.
 type condSource interface {
-	Found() runtime.PipelineCond
-	NotFound() runtime.PipelineCond
-	RowsGe(int64) runtime.PipelineCond
-	RowsEq(int64) runtime.PipelineCond
+	Found() sqlgen.PipelineCond
+	NotFound() sqlgen.PipelineCond
+	RowsGe(int64) sqlgen.PipelineCond
+	RowsEq(int64) sqlgen.PipelineCond
 }
 
-func guardConds(f condSource, i int) runtime.PipelineCond {
+func guardConds(f condSource, i int) sqlgen.PipelineCond {
 	switch i {
 	case 0:
 		return f.Found()
