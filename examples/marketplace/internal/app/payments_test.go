@@ -280,7 +280,6 @@ type suborder struct {
 		ID                platform.PublicID
 		Status, Reference string
 		Amount            int64
-		Resolved          bool
 	}
 	Lines    []soldLine
 	Returns  []returned // by id: the order they were asked for in
@@ -340,7 +339,7 @@ func (w *till) books(t testing.TB) (b books) {
 								AND k.seller_id = s.seller_id),
 						'refunds', (SELECT json_agg(json_build_object('id', r.public_id,
 								'status', r.status, 'reference', r.reference,
-								'amount', r.amount_minor, 'resolved', r.resolution IS NOT NULL)
+								'amount', r.amount_minor)
 								ORDER BY r.id)
 							FROM payments.refunds r WHERE r.tenant_id = s.tenant_id
 								AND r.suborder_id = s.id),
@@ -547,7 +546,7 @@ func (w *till) refundsOf(t testing.TB, b books, i int, s sale, part suborder, ra
 		if r.Status != "declined" {
 			owed += r.Amount
 		}
-		held = held || r.Status == "requested" || r.Status == "declined" && !r.Resolved
+		held = held || r.Status != "refunded"
 		if r.Status != "refunded" {
 			continue
 		}

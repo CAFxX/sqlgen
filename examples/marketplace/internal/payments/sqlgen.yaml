@@ -357,7 +357,7 @@ statements:
       SELECT r.suborder_id
       FROM payments.refunds r
       WHERE r.tenant_id = :tenant_id:int64
-        AND (r.status = 'requested' OR r.status = 'declined' AND r.resolution IS NULL)
+        AND r.status IN ('requested', 'declined')
 
   - name: RefundedOf
     kind: subquery

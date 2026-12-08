@@ -1133,7 +1133,7 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 			t.Fatalf("seed %d: refund %v is still open", seed, id)
 		}
 	}
-	// nothing holds anything any longer, and every window ends
+	// only a refused refund holds anything any longer, and every window ends
 	for _, s := range w.books(t).Sales {
 		for _, x := range s.Split {
 			for _, back := range x.Returns {
@@ -1163,8 +1163,10 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 			(SELECT COALESCE(sum(CASE WHEN credit = 'seller_available' THEN amount_minor
 					WHEN debit = 'seller_available' THEN -amount_minor END), 0)
 				FROM ledger.postings WHERE tenant_id = $1),
-			(SELECT count(*) FROM fulfillment.shipments
-				WHERE tenant_id = $1 AND return_by IS NOT NULL AND released_at IS NULL)`,
+			(SELECT count(*) FROM fulfillment.shipments h
+				WHERE tenant_id = $1 AND return_by IS NOT NULL AND released_at IS NULL
+					AND NOT EXISTS (SELECT 1 FROM payments.refunds f WHERE f.tenant_id = $1
+						AND f.suborder_id = h.suborder_id AND f.status = 'declined'))`,
 		w.Tenant).Scan(&owed, &unreleased); err != nil || owed != 0 || unreleased != 0 {
 		t.Fatalf("seed %d: %d still owed, %d shipments not released (%v)", seed, owed,
 			unreleased, err)

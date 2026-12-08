@@ -1005,8 +1005,8 @@ became of a workflow: it reads the application's own tables, which say it whatev
   `app.ErrUnconfirmed`, a payment still `capturing`, whose money may have been taken, money sent back or out and not
   recorded, `app.ErrUnrecorded`, a failed payout, or an overdue shipment not canceled), else at Warn.
 - **Declined refunds** are reported at Error on every pass until a person, having paid the buyer some other way or
-  decided not to, says so (as the operator, `UPDATE payments.refunds SET resolution = '...'`). Until then the money of
-  its suborder is not released to the seller (7.13).
+  decided not to, says so (as the operator, `UPDATE payments.refunds SET resolution = '...'`). The money of its suborder
+  is not released to the seller, resolved or not (7.13, 15).
 - **Unfinished refunds and payouts** (asked for `Grace` ago and still `requested`) are taken one step,
   `AdvanceRefund` or `AdvancePayout`.
 
@@ -1096,7 +1096,7 @@ requested -> received          (the seller says the units arrived: restock, refu
   `floor(total * n / quantity)`, so any split of a line's units refunds exactly its total. The full price is refunded:
   no restocking fee and no return shipping.
 - **Release.** What is still pending for the seller of a suborder moves to available (journal `release:<suborder>`)
-  once its window has ended with no return of it open and no refund of it requested, or declined and not resolved.
+  once its window has ended with no return of it open and no refund of it requested or declined.
   It is permanent (`shipments.released_at`): no return is accepted after it, also one asked just before the window
   ended that waited for the shipment's row. The release skips a shipment held by another transaction.
 - **Payout run** (`app.Payments.PayOut`, `PayOutAll`; a worker with a control plane makes one as it starts and every
@@ -1240,8 +1240,9 @@ client of the modules, not a shortcut around them.
 - **Serving**: there is no server binary yet; configuration (DSN, host names, secrets), the authentication of buyers,
   rate limits and metrics are the deployment's.
 - **Closing a dispute**, or a declined refund, is an `UPDATE` by the operator (7.10). An operator's tool, and who may
-  use it, would come with the ledger's corrections (stage 5). A declined refund that was resolved no longer holds the
-  seller's money: whoever resolves it has to post the correction first, which needs that tool.
+  use it, would come with the ledger's corrections (stage 5). A suborder with a declined refund is never released,
+  resolved or not: the buyer may have been paid by hand, and then the seller is not owed that money. Telling the two
+  apart, posting the correction and releasing the rest need that tool.
 - **Balances** are summed from all of a seller's postings at each payout run, whose cost grows with the history; a
   kept balance waits for a measured need.
 - **A seller whose payouts keep failing** is tried by every run, each logged at Error; there is no backoff or block.

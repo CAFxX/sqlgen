@@ -3025,8 +3025,8 @@ var descHeldSuborders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	Name:      "HeldSuborders",
 	Package:   "paymentsdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT r.suborder_id\nFROM payments.refunds r\nWHERE r.tenant_id = $1\n  AND (r.status = 'requested' OR r.status = 'declined' AND r.resolution IS NULL)",
-	Segments:  []string{"SELECT r.suborder_id\n", "FROM payments.refunds r\nWHERE r.tenant_id = ", "\n  AND (r.status = 'requested' OR r.status = 'declined' AND r.resolution IS NULL)", ""},
+	StaticSQL: "SELECT r.suborder_id\nFROM payments.refunds r\nWHERE r.tenant_id = $1\n  AND r.status IN ('requested', 'declined')",
+	Segments:  []string{"SELECT r.suborder_id\n", "FROM payments.refunds r\nWHERE r.tenant_id = ", "\n  AND r.status IN ('requested', 'declined')", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},

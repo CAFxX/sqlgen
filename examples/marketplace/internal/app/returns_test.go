@@ -288,7 +288,7 @@ func splitReturns(t *testing.T, w *till, seed uint64, got *reached) {
 
 // A seller is paid only the money of suborders that can no longer be refunded, once: not of one
 // that has not shipped, may still be returned, has a return under way, or has a refund that is
-// asked for or was refused and is not resolved. Whatever the number of runs at once.
+// asked for or was refused, resolved by the operator or not. Whatever the number of runs at once.
 func TestASellerIsPaidOnlyWhatCanNoLongerBeRefunded(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
@@ -371,12 +371,13 @@ func TestASellerIsPaidOnlyWhatCanNoLongerBeRefunded(t *testing.T) {
 	// the seller has a payout under way: released, and paid by a run after it
 	paid(app.Run{Released: 1}, runs(), clean, asked, returning)
 	w.send(t)
+	// resolved: the buyer may have been paid by hand, so the seller is still not paid for it
 	w.superExec(t, `UPDATE payments.refunds SET resolution = 'paid by hand'
 		WHERE tenant_id = $1 AND status = 'declined'`, w.Tenant)
-	paid(app.Run{Released: 1, Opened: 1}, runs(), clean, asked, returning, refused)
+	paid(app.Run{Opened: 1}, runs(), clean, asked, returning)
 	w.send(t)
 	w.closes(t, open.p)
-	paid(app.Run{Released: 1, Opened: 1}, runs(), clean, asked, returning, refused, open)
+	paid(app.Run{Released: 1, Opened: 1}, runs(), clean, asked, returning, open)
 	w.send(t)
 	w.check(t)
 	if got := w.balance(t, "seller_available", clean.p.seller); got != 0 {

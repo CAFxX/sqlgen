@@ -144,7 +144,7 @@ CREATE INDEX refunds_declined ON payments.refunds (tenant_id, id)
     WHERE status = 'declined' AND resolution IS NULL;
 -- What keeps a suborder's money from being released to its seller (HeldSuborders).
 CREATE INDEX refunds_holding ON payments.refunds (tenant_id, suborder_id)
-    WHERE status = 'requested' OR status = 'declined' AND resolution IS NULL;
+    WHERE status IN ('requested', 'declined');
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE payments.intents ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
