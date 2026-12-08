@@ -1,16 +1,21 @@
 #!/bin/sh
-# ci-budget.sh <job> <start> [<restored cache key>]: fails the job when it has taken longer since <start> (epoch
-# seconds) than scripts/ci-budgets.txt allows. Without a restored build cache everything compiles from nothing, so
-# the job is only reported then. BUDGETS names another budget file.
+# ci-budget.sh <job> <start> <end> [<restored cache key>]: fails the job when it has taken longer from <start> to
+# <end> (epoch seconds) than scripts/ci-budgets.txt allows. Without a restored build cache everything compiles from
+# nothing, so the job is only reported then. BUDGETS names another budget file.
 set -eu
-job=$1 start=$2
+[ "$#" -ge 3 ] || { echo "usage: $0 <job> <start> <end> [<restored cache key>]" >&2; exit 1; }
+job=$1 start=$2 end=$3
+for t in "$start" "$end"; do
+  case $t in '' | *[!0-9]*) echo "$job: '$t' is not a time in epoch seconds" >&2; exit 1 ;; esac
+done
+[ "$end" -ge "$start" ] || { echo "$job ends before it starts: $start to $end" >&2; exit 1; }
 budgets=${BUDGETS:-$(dirname "$0")/ci-budgets.txt}
 budget=$(awk -v job="$job" '$1 == job { print $2 }' "$budgets")
 [ -n "$budget" ] || { echo "$job has no budget in $budgets" >&2; exit 1; }
-took=$(($(date +%s) - start))
+took=$((end - start))
 echo "$job: ${took}s of a ${budget}s budget"
 [ "$took" -gt "$budget" ] || exit 0
-if [ "$#" -ge 3 ] && [ -z "$3" ]; then
+if [ "$#" -ge 4 ] && [ -z "$4" ]; then
   echo "::warning::$job took ${took}s, over its ${budget}s budget, building from an empty cache"
   exit 0
 fi

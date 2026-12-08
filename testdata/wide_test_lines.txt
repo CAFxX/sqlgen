@@ -4,7 +4,7 @@
 11 batch_single_statement_test.go
 45 calls_internal_test.go
 4 chunking_edges_internal_test.go
-12 ci_budget_test.go
+10 ci_budget_test.go
 8 cmd/sqlgen/main_test.go
 3 cmd/sqlgen/safety_test.go
 12 colpred_slot_internal_test.go
