@@ -35,10 +35,23 @@ import (
 func TestSingleStringsBuilderASTAudit(t *testing.T) {
 	t.Parallel()
 	filesToAudit := []string{
+		"model.go",
 		"runtime.go",
 		"sql_stream.go",
 		"cache.go",
+		"cache_batch.go",
+		"cache_policy.go",
+		"tx_stmt_cache.go",
 		"pipeline.go",
+		"cond.go",
+		"conn.go",
+		"exec.go",
+		"flush.go",
+		"future.go",
+		"if_chain.go",
+		"queue.go",
+		"tx_retry.go",
+		"wire_errors.go",
 		"../internal/gen/generator.go",
 		"../examples/ledger/ledger_gen.go",
 		"../examples/directory/directory_gen.go",
