@@ -195,12 +195,12 @@ var leaves = []leaf{
 						pick(r, []int64{1500, 2000, 2400}))}}
 		}},
 	{"fiction", "books", []string{"The Quiet Harbor", "Salt and Iron", "A Map of Rain", "Lanterns"},
-		1400, bookGen("fiction")},
+		1400, bookGen()},
 	{"nonfiction", "books", []string{"Making Software Last", "The Slow Web", "Small Databases",
-		"Notes on Queues"}, 2400, bookGen("nonfiction")},
+		"Notes on Queues"}, 2400, bookGen()},
 }
 
-func bookGen(kind string) func(r *rand.Rand, brand, line string) made {
+func bookGen() func(r *rand.Rand, brand, line string) made {
 	authors := []string{"A. Marlowe", "R. Ito", "S. Delacroix", "K. Mbeki", "L. Sandberg",
 		"P. Hartmann"}
 	return func(r *rand.Rand, publisher, title string) made {
