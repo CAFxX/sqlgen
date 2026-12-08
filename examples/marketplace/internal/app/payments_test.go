@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/inventory"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
@@ -42,8 +44,8 @@ const secret = "a marketplace's notification secret"
 // stocked is the units the shop of a till has of each of its items.
 const stocked = 100
 
-// rate is the commission of a till's marketplace, in basis points: one that rounds.
-const rate = 777
+// rateOfTill is the commission of a till's marketplace, in basis points: one that rounds.
+const rateOfTill = 777
 
 // till is a shop that takes payments through a fake provider.
 type till struct {
@@ -54,8 +56,11 @@ type till struct {
 	coupon int64 // the coupon TENOFF's id
 	sales  []sale
 	lapsed map[platform.PublicID]bool // payments whose hold ran out before it was confirmed
-	super  *sql.DB
-	ful    *app.Fulfillment
+	// the commission rate of the payments captured at another than rateOfTill
+	rates map[platform.PublicID]int64
+	last  books // as check last read them
+	super *sql.DB
+	ful   *app.Fulfillment
 	// the units delivered to the shop after it was stocked, by variant
 	received map[int64]int64
 }
@@ -77,7 +82,8 @@ func newTill(t *testing.T) *till { return tillIn(t, newShop(t)) }
 func tillIn(t *testing.T, s *shop) *till {
 	t.Helper()
 	w := &till{shop: s, fake: fakepay.New([]byte(secret)), super: s.d.OpenSuperuser(t),
-		lapsed: map[platform.PublicID]bool{}, received: map[int64]int64{}}
+		lapsed: map[platform.PublicID]bool{}, rates: map[platform.PublicID]int64{},
+		received: map[int64]int64{}}
 	w.pay, w.ful = w.through(w.fake), app.NewFulfillment(w.db)
 	w.items = w.shop.items(t, "tea", stocked, 700, 1300, 1)
 	// the first variant listed a second time, used: another line of an order, the same stock
@@ -87,7 +93,7 @@ func tillIn(t *testing.T, s *shop) *till {
 	w.items = append(w.items, w.offer(t, w.seller(t, "roaster"),
 		item{variant: coffee.Variant}, 850, stocked))
 	w.superExec(t, `UPDATE ledger.terms SET commission_bps = $2 WHERE tenant_id = $1`, w.Tenant,
-		rate)
+		rateOfTill)
 	w.promotion(t, get(pricing.Fixed(500))(t), nil, "TENOFF", nil, 100)
 	w.coupon = w.ID(t, `SELECT id FROM pricing.coupons WHERE tenant_id = $1 AND code = 'TENOFF'`,
 		w.Tenant)
@@ -253,6 +259,14 @@ type books struct {
 	// the coupon's count, the sum of its parties' and its redemptions in force
 	Coupon    [3]int64
 	Workflows map[string]json.RawMessage // by id: what each was told
+	Payouts   []payout                   // by id
+}
+
+// payout is money being sent, or sent, to a seller.
+type payout struct {
+	ID                     platform.PublicID
+	Seller, Number, Amount int64
+	Status                 string
 }
 
 // suborder is the part of an order that one seller ships, with all that became of it.
@@ -267,6 +281,25 @@ type suborder struct {
 		Status, Reference string
 		Amount            int64
 	}
+	Lines    []soldLine
+	Returns  []returned // by id: the order they were asked for in
+	Released bool
+	Closed   bool // its return window has ended
+}
+
+// soldLine is a line of an order.
+type soldLine struct{ Listing, Variant, Quantity, Total int64 }
+
+// returned is a return as the database has it.
+type returned struct {
+	ID     platform.PublicID
+	Status string
+	Lines  []returnedLine
+}
+
+type returnedLine struct {
+	Listing, Quantity int64
+	Restock           *bool
 }
 
 func (w *till) books(t testing.TB) (b books) {
@@ -279,7 +312,12 @@ func (w *till) books(t testing.TB) (b books) {
 				starts_with(w.workflow_uuid, 'pay:' || $1::bigint || ':')
 					AND w.name = 'marketplace.payment'
 				OR starts_with(w.workflow_uuid, 'refund:' || $1::bigint || ':')
-					AND w.name = 'marketplace.refund')),
+					AND w.name = 'marketplace.refund'
+				OR starts_with(w.workflow_uuid, 'payout:' || $1::bigint || ':')
+					AND w.name = 'marketplace.payout')),
+		'payouts', (SELECT json_agg(json_build_object('id', p.public_id, 'seller', p.seller_id,
+				'number', p.number, 'amount', p.amount_minor, 'status', p.status) ORDER BY p.id)
+			FROM ledger.payouts p WHERE p.tenant_id = $1),
 		'journals', (SELECT json_object_agg(j.reference, (
 				SELECT string_agg(concat_ws(' ', p.suborder_id, p.debit, p.credit, p.seller_id,
 					p.amount_minor), ', ' ORDER BY p.suborder_id, p.debit, p.credit)
@@ -301,8 +339,29 @@ func (w *till) books(t testing.TB) (b books) {
 								AND k.seller_id = s.seller_id),
 						'refunds', (SELECT json_agg(json_build_object('id', r.public_id,
 								'status', r.status, 'reference', r.reference,
-								'amount', r.amount_minor))
+								'amount', r.amount_minor)
+								ORDER BY r.id)
 							FROM payments.refunds r WHERE r.tenant_id = s.tenant_id
+								AND r.suborder_id = s.id),
+						'released', (SELECT h.released_at IS NOT NULL FROM fulfillment.shipments h
+							WHERE h.tenant_id = s.tenant_id AND h.suborder_id = s.id),
+						'closed', (SELECT h.return_by <= statement_timestamp()
+							FROM fulfillment.shipments h
+							WHERE h.tenant_id = s.tenant_id AND h.suborder_id = s.id),
+						'lines', (SELECT json_agg(json_build_object('listing', l.listing_id,
+								'variant', l.variant_id, 'quantity', l.quantity,
+								'total', l.total_minor) ORDER BY l.listing_id)
+							FROM orders.order_lines l
+							WHERE l.tenant_id = s.tenant_id AND l.order_id = s.order_id
+								AND l.suborder_id = s.id),
+						'returns', (SELECT json_agg(json_build_object('id', r.public_id,
+								'status', r.status, 'lines', (SELECT json_agg(json_build_object(
+										'listing', e.listing_id, 'quantity', e.quantity,
+										'restock', e.restock) ORDER BY e.listing_id)
+									FROM fulfillment.return_lines e
+									WHERE e.tenant_id = r.tenant_id AND e.return_id = r.id))
+								ORDER BY r.id)
+							FROM fulfillment.returns r WHERE r.tenant_id = s.tenant_id
 								AND r.suborder_id = s.id)) ORDER BY s.id)
 					FROM orders.suborders s
 					WHERE s.tenant_id = o.tenant_id AND s.order_id = o.id),
@@ -362,7 +421,8 @@ func (b books) told(t testing.TB, workflow, args string) {
 }
 
 // fulfilled is what the state of a suborder's shipment means for it: the status of its
-// reservations, whether its units have left the shelf, and the order's events about it.
+// reservations, whether its units have left the shelf, and the order's events about it that are not
+// of its returns and refunds.
 var fulfilled = map[string]struct {
 	hold, events string
 	shipped      bool
@@ -373,17 +433,214 @@ var fulfilled = map[string]struct {
 	"canceled":  {hold: "released", events: "suborder_canceled"},
 }
 
-// check holds every sale of the till to the invariants of payments and fulfillment.
+// money is what the books of a till should hold, gathered suborder by suborder.
+type money struct {
+	journals  map[string]string // what the ledger should hold, refunds of returns aside
+	workflows int
+	available map[int64]int64 // released to a seller, less what was paid out
+	clearing  int64           // captured, less what was returned and paid out
+}
+
+// refundsOf checks the returns, refunds, release and order events of a suborder of a captured (or
+// not) sale against an independent model of them, and adds what they put in the books. rate is the
+// commission the sale was captured at. It returns what is refunded or to be, what was returned and
+// the units put back on the shelf, by variant.
+func (w *till) refundsOf(t testing.TB, b books, i int, s sale, part suborder, rate int64,
+	m *money) (owed, back int64, restocked map[int64]int64) {
+	t.Helper()
+	of := fulfilled[part.Shipment]
+	restocked = map[int64]int64{}
+	// What each refund must be, by its cause: all of a canceled suborder, and of each received
+	// return the money of its units, a line's units being worth floor(total*n/quantity) for the
+	// first n returned.
+	want := map[string]int64{}
+	if part.Shipment == "canceled" && part.Total > 0 {
+		want["cancel:"+part.Name.String()] = part.Total
+	}
+	var sum int64
+	sold := map[int64]soldLine{}
+	for _, l := range part.Lines {
+		sold[l.Listing] = l
+		sum += l.Total
+	}
+	if sum != part.Total {
+		t.Fatalf("sale %d: lines of %d in a suborder of %d", i, sum, part.Total)
+	}
+	// units received and asked for, by listing
+	taken, claimed := map[int64]int64{}, map[int64]int64{}
+	open := 0
+	for _, r := range part.Returns {
+		if !of.shipped {
+			t.Fatalf("sale %d: a return of a shipment %q", i, part.Shipment)
+		}
+		var value int64
+		for _, e := range r.Lines {
+			l := sold[e.Listing]
+			if r.Status != "expired" {
+				claimed[e.Listing] += e.Quantity
+				if claimed[e.Listing] > l.Quantity {
+					t.Fatalf("sale %d: %d of %d units of listing %d are returned", i,
+						claimed[e.Listing], l.Quantity, e.Listing)
+				}
+			}
+			if (e.Restock != nil) != (r.Status == "received") {
+				t.Fatalf("sale %d: a %s return says %v of restocking", i, r.Status, e.Restock)
+			}
+			if r.Status != "received" {
+				continue
+			}
+			before := taken[e.Listing]
+			taken[e.Listing] += e.Quantity
+			value += l.Total*taken[e.Listing]/l.Quantity - l.Total*before/l.Quantity
+			if *e.Restock {
+				restocked[l.Variant] += e.Quantity
+			}
+		}
+		if r.Status == "requested" {
+			open++
+		}
+		if r.Status == "received" && value > 0 {
+			want["return:"+r.ID.String()] = value
+		}
+	}
+	if open > 1 || len(part.Returns) > orders.MaxReturns {
+		t.Fatalf("sale %d: %d returns, %d of them open", i, len(part.Returns), open)
+	}
+	// every unit of a line back is the line's total, exactly
+	var worth, returnable int64
+	for listing, l := range sold {
+		if taken[listing] == l.Quantity {
+			worth += l.Total
+		}
+		returnable += l.Total * taken[listing] / l.Quantity
+	}
+	var asked int64
+	for _, amount := range want {
+		asked += amount
+	}
+	if part.Shipment != "canceled" && (asked != returnable || asked < worth || asked > part.Total) {
+		t.Fatalf("sale %d: returns of %d, their units are worth %d of %d", i, asked, returnable,
+			part.Total)
+	}
+	if len(part.Refunds) != len(want) {
+		t.Fatalf("sale %d: a shipment %q with returns %+v has refunds %+v, want %v", i,
+			part.Shipment, part.Returns, part.Refunds, want)
+	}
+	commission := part.Total * rate / 10000
+	returned := w.fake.Refunds(s.Payment)
+	var held bool // some refund keeps the money from the seller
+	var commissionBack, sellerBack int64
+	for _, r := range part.Refunds {
+		m.workflows++
+		b.told(t, payments.RefundWorkflowID(w.Tenant, r.ID),
+			fmt.Sprintf(`{"refund":"%v","tenant":%d,"v":1}`, r.ID, w.Tenant))
+		if amount, ok := want[r.Reference]; !ok || r.Amount != amount {
+			t.Fatalf("sale %d: a refund %+v, want %v", i, r, want)
+		}
+		// The provider returns money once, and only for a refund asked of it.
+		got, done := returned["refund:"+r.ID.String()]
+		if done && (got.Minor() != r.Amount || r.Status == "declined") ||
+			!done && r.Status == "refunded" {
+			t.Fatalf("sale %d: a refund %+v, the provider returned %v (%v)", i, r, got, done)
+		}
+		if r.Status != "declined" {
+			owed += r.Amount
+		}
+		held = held || r.Status != "refunded"
+		if r.Status != "refunded" {
+			continue
+		}
+		back += r.Amount
+		// Its journal reverses so much of the capture's postings; how a commission's minor units
+		// fall on the refunds of a suborder depends on their order, their sums do not.
+		ref := "refund:" + r.ID.String()
+		var posted int64
+		for _, line := range strings.Split(b.Journals[ref], ", ") {
+			f := strings.Fields(line)
+			amount := get(strconv.ParseInt(f[len(f)-1], 10, 64))(t)
+			posted += amount
+			switch {
+			case amount <= 0:
+				t.Fatalf("sale %d: %s posts %q", i, ref, line)
+			case line == fmt.Sprintf("%d commission clearing %d", part.Suborder, amount):
+				commissionBack += amount
+			case line == fmt.Sprintf("%d seller_pending clearing %d %d", part.Suborder,
+				part.Seller, amount):
+				sellerBack += amount
+			default:
+				t.Fatalf("sale %d: %s posts %q", i, ref, line)
+			}
+		}
+		if posted != r.Amount {
+			t.Fatalf("sale %d: %s posts %d of a refund of %d", i, ref, posted, r.Amount)
+		}
+		delete(b.Journals, ref)
+	}
+	var bears int64 // the commission of what was returned: exactly the commission once all of it is
+	if part.Total > 0 {
+		bears = commission * back / part.Total
+	}
+	if commissionBack != bears || sellerBack != back-bears {
+		t.Fatalf("sale %d: %d returned of %d at %d bps reversed commission %d and seller %d, "+
+			"want %d and %d", i, back, part.Total, rate, commissionBack, sellerBack, bears,
+			back-bears)
+	}
+	m.clearing -= back
+
+	// The seller's money is released once, of a shipped suborder past its window with nothing of
+	// it left to decide, and is what is left pending then, so that nothing of it is refunded after.
+	pending := part.Total - commission - sellerBack
+	if part.Released {
+		if !of.shipped || !part.Closed || open != 0 || held {
+			t.Fatalf("sale %d: released a shipment %q (window ended %v, %d returns open, "+
+				"refunds %+v)", i, part.Shipment, part.Closed, open, part.Refunds)
+		}
+		if pending > 0 {
+			m.journals["release:"+part.Name.String()] = fmt.Sprintf(
+				"%d seller_pending seller_available %d %d", part.Suborder, part.Seller, pending)
+			m.available[part.Seller] += pending
+		}
+	}
+
+	events, requests, refunds := strings.Fields(part.Events), 0, 0
+	events = slices.DeleteFunc(events, func(e string) bool {
+		switch e {
+		case "return_requested":
+			requests++
+		case "refunded":
+			refunds++
+		default:
+			return false
+		}
+		return true
+	})
+	done := 0
+	for _, r := range part.Refunds {
+		if r.Status == "refunded" {
+			done++
+		}
+	}
+	if strings.Join(events, " ") != of.events || requests != len(part.Returns) || refunds != done {
+		t.Fatalf("sale %d: a shipment %q with %d returns and %d refunds done has events %q", i,
+			part.Shipment, len(part.Returns), done, part.Events)
+	}
+	return owed, back, restocked
+}
+
+// check holds every sale of the till to the invariants of payments, fulfillment, returns and the
+// money owed to sellers.
 func (w *till) check(t testing.TB) {
 	t.Helper()
 	b := w.books(t)
+	w.last = b
+	b.Journals = maps.Clone(b.Journals) // consumed below
 	if len(b.Sales) != len(w.sales) {
 		t.Fatalf("%d payments for %d orders", len(b.Sales), len(w.sales))
 	}
 	promised, gone := map[int64]int64{}, map[int64]int64{} // units by variant
 	var redeemed int64
-	journals := map[string]string{} // what the ledger should hold
-	workflows := len(w.sales)       // and one for every refund
+	m := &money{journals: map[string]string{}, available: map[int64]int64{},
+		workflows: len(w.sales)} // one per order, and one for every refund and payout
 	for i, s := range w.sales {
 		// Every order has one workflow, which was told whose payment and which.
 		b.told(t, payments.WorkflowID(w.Tenant, s.Payment),
@@ -439,6 +696,10 @@ func (w *till) check(t testing.TB) {
 				in.Order, in.OrderEvents)
 		}
 
+		rate, other := w.rates[s.Payment]
+		if !other {
+			rate = rateOfTill
+		}
 		var split, back, owed int64 // what the suborders cost, what was returned and is to be
 		var postings []string
 		returned := w.fake.Refunds(s.Payment)
@@ -489,55 +750,15 @@ func (w *till) check(t testing.TB) {
 				}
 			}
 
-			// A canceled suborder is refunded once, whole; nothing else is refunded.
-			want := of.events
-			refunds := 0
-			if part.Shipment == "canceled" && part.Total > 0 {
-				refunds = 1
+			toBe, done, restocked := w.refundsOf(t, b, i, s, part, rate, m)
+			owed, back = owed+toBe, back+done
+			for variant, n := range restocked {
+				gone[variant] -= n
 			}
-			if len(part.Refunds) != refunds {
-				t.Fatalf("sale %d: a shipment %q of %d has refunds %+v", i, part.Shipment,
-					part.Total, part.Refunds)
+			for _, r := range part.Refunds {
+				delete(returned, "refund:"+r.ID.String())
 			}
 			commission := part.Total * rate / 10000
-			for _, r := range part.Refunds {
-				workflows++
-				b.told(t, payments.RefundWorkflowID(w.Tenant, r.ID),
-					fmt.Sprintf(`{"refund":"%v","tenant":%d,"v":1}`, r.ID, w.Tenant))
-				if r.Reference != "cancel:"+part.Name.String() || r.Amount != part.Total {
-					t.Fatalf("sale %d: a refund %+v of a suborder of %d", i, r, part.Total)
-				}
-				// The provider returns money once, and only for a refund asked of it.
-				money, done := returned["refund:"+r.ID.String()]
-				delete(returned, "refund:"+r.ID.String())
-				if done && (money.Minor() != r.Amount || r.Status == "declined") ||
-					!done && r.Status == "refunded" {
-					t.Fatalf("sale %d: a refund %+v, the provider returned %v (%v)", i, r, money,
-						done)
-				}
-				if r.Status != "declined" {
-					owed += r.Amount
-				}
-				if r.Status != "refunded" {
-					continue
-				}
-				back += r.Amount
-				want += " refunded"
-				var reversed []string
-				if commission > 0 {
-					reversed = append(reversed, fmt.Sprintf("%d commission clearing %d",
-						part.Suborder, commission))
-				}
-				if part.Total > commission {
-					reversed = append(reversed, fmt.Sprintf("%d seller_pending clearing %d %d",
-						part.Suborder, part.Seller, part.Total-commission))
-				}
-				journals["refund:"+r.ID.String()] = strings.Join(reversed, ", ")
-			}
-			if part.Events != want {
-				t.Fatalf("sale %d: a shipment %q with events %q, want %q", i, part.Shipment,
-					part.Events, want)
-			}
 			if commission > 0 {
 				postings = append(postings, fmt.Sprintf("%d clearing commission %d",
 					part.Suborder, commission))
@@ -561,14 +782,19 @@ func (w *till) check(t testing.TB) {
 			redeemed++
 		}
 		if status == payments.Captured && split > 0 { // a free order moves no money
-			journals["capture:"+s.Payment.String()] = strings.Join(postings, ", ")
+			m.journals["capture:"+s.Payment.String()] = strings.Join(postings, ", ")
+			m.clearing += split
 		}
 	}
-	if len(b.Workflows) != workflows {
-		t.Fatalf("%d workflows, want %d", len(b.Workflows), workflows)
+	w.checkPayouts(t, b, m)
+	if len(b.Workflows) != m.workflows {
+		t.Fatalf("%d workflows, want %d", len(b.Workflows), m.workflows)
 	}
-	if !maps.Equal(b.Journals, journals) {
-		t.Fatalf("the ledger holds\n%v\nwant\n%v", b.Journals, journals)
+	if !maps.Equal(b.Journals, m.journals) {
+		t.Fatalf("the ledger holds\n%v\nwant\n%v", b.Journals, m.journals)
+	}
+	if got := w.clearing(t); got != m.clearing {
+		t.Fatalf("%d held at the provider, want %d", got, m.clearing)
 	}
 	// Exact sums: a unit or a redemption given back twice, or not at all, shows.
 	for i, it := range w.items {
@@ -580,6 +806,55 @@ func (w *till) check(t testing.TB) {
 	}
 	if want := [3]int64{redeemed, redeemed, redeemed}; b.Coupon != want {
 		t.Fatalf("the coupon counts %v redemptions, %d sales hold one", b.Coupon, redeemed)
+	}
+}
+
+// checkPayouts holds the payouts to what was released: a seller is paid, or being paid, no more
+// than that, one payout at a time, each at most once by the provider.
+func (w *till) checkPayouts(t testing.TB, b books, m *money) {
+	t.Helper()
+	sent := map[int64]map[string]orders.Money{} // what the provider sent each seller, by key
+	for _, it := range w.items {
+		sent[it.seller] = w.fake.Payouts(payments.Payee{Tenant: w.Tenant, Seller: it.seller})
+	}
+	number, flying := map[int64]int64{}, map[int64]int64{}
+	for _, p := range b.Payouts {
+		m.workflows++
+		b.told(t, ledger.PayoutWorkflowID(w.Tenant, p.ID),
+			fmt.Sprintf(`{"payout":"%v","tenant":%d,"v":1}`, p.ID, w.Tenant))
+		if number[p.Seller]++; p.Number != number[p.Seller] {
+			t.Fatalf("payout %+v: want number %d", p, number[p.Seller])
+		}
+		if flying[p.Seller] != 0 {
+			t.Fatalf("payout %+v: opened with one under way", p)
+		}
+		got, done := sent[p.Seller]["payout:"+p.ID.String()]
+		delete(sent[p.Seller], "payout:"+p.ID.String())
+		if done && (got.Minor() != p.Amount || p.Status == "failed") ||
+			!done && p.Status == "paid" {
+			t.Fatalf("payout %+v: the provider sent %v (%v)", p, got, done)
+		}
+		switch p.Status {
+		case "paid":
+			m.journals["payout:"+p.ID.String()] = fmt.Sprintf("seller_available clearing %d %d",
+				p.Seller, p.Amount)
+			m.available[p.Seller] -= p.Amount
+			m.clearing -= p.Amount
+		case "requested":
+			flying[p.Seller] = p.Amount
+		}
+	}
+	for seller, rest := range sent {
+		if len(rest) != 0 {
+			t.Fatalf("seller %d was sent money nothing asked for: %v", seller, rest)
+		}
+	}
+	for _, it := range w.items {
+		available := m.available[it.seller]
+		if available < flying[it.seller] || available < 0 {
+			t.Fatalf("seller %d: %d available and %d being paid", it.seller, available,
+				flying[it.seller])
+		}
 	}
 }
 
@@ -773,7 +1048,7 @@ func TestACaptureWaitsForTheMarketplacesTerms(t *testing.T) {
 		t.Errorf("redelivery: %+v", d)
 	}
 	w.superExec(t, `INSERT INTO ledger.terms (tenant_id, commission_bps) VALUES ($1, $2)`,
-		w.Tenant, rate)
+		w.Tenant, rateOfTill)
 	if got := w.advance(t, s); got != payments.Captured {
 		t.Fatalf("advanced to %s", got)
 	}

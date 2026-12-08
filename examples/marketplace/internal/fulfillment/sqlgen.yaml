@@ -4,8 +4,9 @@ dialect: postgres
 extra_imports:
   - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 
-# A shipment is one row per suborder. Every statement carries the tenant predicate itself, that of
-# the sweep aside, which is the control plane's. A statement names each argument once.
+# A shipment is one row per suborder, with the returns of its units. Every statement carries the
+# tenant predicate itself, those of the sweep aside, which are the control plane's. A statement
+# names each argument once.
 
 statements:
   # The shipments of a captured order (:captured, a query with the columns tenant_id and order_id:
@@ -29,15 +30,19 @@ statements:
   # The one step of a shipment: to :status from the states that may be followed by it (:from, from
   # the module's table of transitions), by its seller, with the parcel's carrier and number when it
   # ships and, when only an overdue one may take the step (:overdue), once its time to ship is past.
-  # Concurrent steps take turns on the row, and the one that waited checks the state the first
-  # committed (READ COMMITTED), so a state is left once. No row otherwise.
+  # Shipping opens the return window as of a delivery assumed :assumed_seconds from now, and a
+  # delivery moves its end to :window_seconds from now, never later than it was. Concurrent steps
+  # take turns on the row, and the one that waited checks the state the first committed (READ
+  # COMMITTED), so a state is left once. No row otherwise.
   - name: Step
     kind: exec
     args: struct
     sql: |
       WITH a AS (
         SELECT CAST(:status:string AS text) AS status, CAST(:carrier:*string AS text) AS carrier,
-               CAST(:tracking:*string AS text) AS tracking, CAST(:overdue:bool AS bool) AS overdue
+               CAST(:tracking:*string AS text) AS tracking, CAST(:overdue:bool AS bool) AS overdue,
+               make_interval(secs => :window_seconds:int64) AS return_window,
+               make_interval(secs => :assumed_seconds:int64) AS assumed
       )
       UPDATE fulfillment.shipments h
       SET status = a.status, carrier = COALESCE(a.carrier, h.carrier),
@@ -45,7 +50,11 @@ statements:
           shipped_at = CASE a.status WHEN 'shipped' THEN statement_timestamp()
             ELSE h.shipped_at END,
           delivered_at = CASE a.status WHEN 'delivered' THEN statement_timestamp()
-            ELSE h.delivered_at END
+            ELSE h.delivered_at END,
+          return_by = CASE a.status
+            WHEN 'shipped' THEN statement_timestamp() + a.assumed + a.return_window
+            WHEN 'delivered' THEN LEAST(h.return_by, statement_timestamp() + a.return_window)
+            ELSE h.return_by END
       FROM a, (:suborder:sqlgen.Query) AS s
       WHERE h.tenant_id = :tenant_id:int64 AND s.tenant_id = h.tenant_id
         AND h.suborder_id = s.suborder_id AND h.seller_id = :seller_id:int64
@@ -56,7 +65,8 @@ statements:
     kind: one
     result_type: Row
     sql: |
-      SELECT h.status:string, h.ship_by:time.Time, h.carrier:*string, h.tracking:*string
+      SELECT h.status:string, h.ship_by:time.Time, h.carrier:*string, h.tracking:*string,
+             h.return_by:*time.Time, h.released_at:*time.Time
       FROM (:suborder:sqlgen.Query) AS s
       JOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id
       WHERE h.tenant_id = :tenant_id:int64 AND h.seller_id = :seller_id:int64
@@ -81,3 +91,247 @@ statements:
               > (:after_ship_by:time.Time, :after_tenant:int64, :after_suborder:int64)
       ORDER BY h.ship_by, h.tenant_id, h.suborder_id
       LIMIT :limit:int64
+
+  # ---- Returns ----
+
+  # A return takes three statements. The first locks the shipment of the buyer's suborder until the
+  # transaction ends: the returns of one suborder and the release of its money take turns on it.
+  # Only a shipped suborder, within its return window and not released, may be returned. No row
+  # otherwise.
+  - name: LockReturnable
+    kind: one
+    sql: |
+      SELECT 1 AS returnable:int32
+      FROM (:suborder:sqlgen.Query) AS s
+      JOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id
+      WHERE h.tenant_id = :tenant_id:int64 AND h.released_at IS NULL
+        AND h.return_by > statement_timestamp()
+        AND EXISTS (SELECT 1 FROM (:orders:sqlgen.Query) AS o WHERE o.order_id = s.order_id)
+      FOR NO KEY UPDATE OF h
+
+  # The second, which sees what whoever held the row committed (READ COMMITTED), opens the return,
+  # unless one of the suborder is open or was asked for under the key (no row then), and counts it
+  # on the shipment, whose constraint holds the count to its limit: a request that opens none counts
+  # nothing.
+  - name: OpenReturn
+    kind: one
+    sql: |
+      WITH opened AS (
+        INSERT INTO fulfillment.returns (tenant_id, suborder_id, key, receive_by)
+        SELECT s.tenant_id, s.suborder_id, k.key,
+               statement_timestamp() + make_interval(secs => :within_seconds:int64)
+        FROM (:suborder:sqlgen.Query) AS s
+        CROSS JOIN (SELECT CAST(:key:string AS text) AS key) AS k
+        WHERE s.tenant_id = :tenant_id:int64 AND NOT EXISTS (
+          SELECT 1 FROM fulfillment.returns r
+          WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id
+            AND (r.status = 'requested' OR r.key = k.key))
+        RETURNING tenant_id, suborder_id, public_id
+      ), counted AS (
+        UPDATE fulfillment.shipments h SET return_count = h.return_count + 1
+        FROM opened o WHERE h.tenant_id = o.tenant_id AND h.suborder_id = o.suborder_id
+          AND h.status IN ('shipped', 'delivered')
+      )
+      SELECT public_id:platform.PublicID FROM opened
+
+  # The third puts the lines on the open return, each one of a line of the suborder (:order_lines,
+  # orders.Lines) with as many units left: those bought less those received back. One row per line
+  # that fits, which the facade asserts to be all of them.
+  - name: ReturnLines
+    kind: exec
+    sql: |
+      INSERT INTO fulfillment.return_lines (tenant_id, return_id, listing_id, quantity)
+      SELECT r.tenant_id, r.id, a.listing_id, a.quantity
+      FROM (:suborder:sqlgen.Query) AS s
+      JOIN fulfillment.returns r ON r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id
+        AND r.status = 'requested'
+      CROSS JOIN (VALUES :lines:[]AskedLine(ListingID:int64::bigint, Quantity:int32::int))
+        AS a(listing_id, quantity)
+      JOIN (:order_lines:sqlgen.Query) AS l ON l.tenant_id = s.tenant_id
+        AND l.order_id = s.order_id AND l.suborder_id = s.suborder_id
+        AND l.listing_id = a.listing_id
+      WHERE s.tenant_id = :tenant_id:int64 AND a.quantity <= l.quantity - COALESCE((
+        SELECT sum(e.quantity) FROM fulfillment.returns o
+        JOIN fulfillment.return_lines e ON e.tenant_id = o.tenant_id AND e.return_id = o.id
+        WHERE o.tenant_id = s.tenant_id AND o.suborder_id = s.suborder_id
+          AND o.status = 'received' AND e.listing_id = a.listing_id), 0)
+
+  # The seller receives the units of a requested return of its suborder: concurrent receipts and
+  # the expiry take turns on the return's row, and one of them ends it. No row otherwise.
+  - name: ReceiveReturn
+    kind: exec
+    sql: |
+      UPDATE fulfillment.returns r SET status = 'received', updated_at = statement_timestamp()
+      FROM fulfillment.shipments h
+      WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
+        AND r.status = 'requested' AND h.tenant_id = r.tenant_id
+        AND h.suborder_id = r.suborder_id AND h.seller_id = :seller_id:int64
+
+  # Which lines of the received return go back on the shelf: those of the listings in :restock
+  # (distinct, as an array literal: "{7,9}"). One row when each of them is a line of the return,
+  # none otherwise.
+  - name: MarkRestock
+    kind: one
+    sql: |
+      WITH a AS (
+        SELECT CAST(:restock:string AS bigint[]) AS listings
+      ), marked AS (
+        UPDATE fulfillment.return_lines e SET restock = e.listing_id = ANY (a.listings)
+        FROM fulfillment.returns r, a
+        WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
+          AND e.tenant_id = r.tenant_id AND e.return_id = r.id
+        RETURNING e.restock
+      )
+      SELECT 1 AS marked:int32 FROM a
+      WHERE (SELECT count(*) FILTER (WHERE restock) FROM marked) = cardinality(a.listings)
+
+  # A requested return whose units did not arrive in time. No row otherwise.
+  - name: ExpireReturn
+    kind: exec
+    sql: |
+      UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()
+      WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
+        AND r.status = 'requested' AND r.receive_by <= statement_timestamp()
+
+  # The return of the buyer's suborder asked for under :key, and whether it is of exactly :lines
+  # (each listing once): one row when the buyer has such a shipment, its first columns NULL when
+  # nothing was asked under the key.
+  - name: ReturnUnder
+    kind: one
+    result_type: UnderRow
+    sql: |
+      WITH asked (listing_id, quantity) AS (
+        VALUES :lines:[]AskedLine(ListingID:int64::bigint, Quantity:int32::int)
+      )
+      SELECT r.public_id:*platform.PublicID, r.status:*string, r.receive_by:*time.Time,
+             ((SELECT count(*) FROM asked) = (SELECT count(*) FROM fulfillment.return_lines e
+                WHERE e.tenant_id = r.tenant_id AND e.return_id = r.id)
+              AND NOT EXISTS (SELECT 1 FROM asked a WHERE NOT EXISTS (
+                SELECT 1 FROM fulfillment.return_lines e
+                WHERE e.tenant_id = r.tenant_id AND e.return_id = r.id
+                  AND e.listing_id = a.listing_id AND e.quantity = a.quantity))) AS same:bool
+      FROM (:suborder:sqlgen.Query) AS s
+      JOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id
+      LEFT JOIN fulfillment.returns r ON r.tenant_id = h.tenant_id
+        AND r.suborder_id = h.suborder_id AND r.key = :key:string
+      WHERE h.tenant_id = :tenant_id:int64
+        AND EXISTS (SELECT 1 FROM (:orders:sqlgen.Query) AS o WHERE o.order_id = s.order_id)
+
+  - name: ReturnOf
+    kind: one
+    result_type: ReturnRow
+    sql: |
+      SELECT r.public_id:platform.PublicID, r.status:string, r.receive_by:time.Time
+      FROM fulfillment.returns r
+      JOIN fulfillment.shipments h ON h.tenant_id = r.tenant_id AND h.suborder_id = r.suborder_id
+      WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
+        AND h.seller_id = :seller_id:int64
+
+  # The returns requested past their time, in every marketplace, paged as Overdue is.
+  - name: OverdueReturns
+    kind: many
+    args: struct
+    result_type: OverdueReturn
+    sql: |
+      SELECT r.tenant_id:int64, r.id:int64, r.public_id:platform.PublicID,
+             r.receive_by:time.Time, w.before:time.Time
+      FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz),
+              statement_timestamp()) AS before) AS w
+      JOIN fulfillment.returns r ON r.receive_by <= w.before
+      WHERE r.status = 'requested'
+        AND (r.receive_by, r.tenant_id, r.id)
+              > (:after_receive_by:time.Time, :after_tenant:int64, :after_id:int64)
+      ORDER BY r.receive_by, r.tenant_id, r.id
+      LIMIT :limit:int64
+
+  # ---- Releasing the money ----
+
+  # A suborder's money is released once its return window has ended with no return of it open and
+  # nothing holding its money (:held, a query with a column suborder_id). Two statements: the first
+  # locks at most :limit such shipments, the longest due first, skipping what another transaction
+  # holds (a later run takes it), and says which they are; the second marks those that still hold
+  # nothing as it sees them, which is after whoever held a row committed (READ COMMITTED). :before
+  # is the instant the windows are judged at: now for a run's first page.
+  - name: LockReleasable
+    kind: one
+    sql: |
+      WITH due AS (
+        SELECT h.suborder_id FROM fulfillment.shipments h
+        WHERE h.tenant_id = :tenant_id:int64 AND h.released_at IS NULL
+          AND h.return_by <= COALESCE(CAST(:before:*time.Time AS timestamptz), now())
+          AND NOT EXISTS (
+            SELECT 1 FROM fulfillment.returns r
+            WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id
+              AND r.status = 'requested')
+          AND NOT EXISTS (
+            SELECT 1 FROM (:held:sqlgen.Query) AS x WHERE x.suborder_id = h.suborder_id)
+        ORDER BY h.return_by, h.suborder_id
+        LIMIT :limit:int64
+        FOR NO KEY UPDATE OF h SKIP LOCKED
+      )
+      SELECT CAST(ARRAY(SELECT suborder_id FROM due ORDER BY suborder_id) AS text) AS ids:string
+
+  - name: Release
+    kind: one
+    sql: |
+      WITH released AS (
+        UPDATE fulfillment.shipments h SET released_at = statement_timestamp()
+        WHERE h.tenant_id = :tenant_id:int64
+          AND h.suborder_id = ANY (CAST(:locked:Arg[string] AS bigint[]))
+          AND NOT EXISTS (
+            SELECT 1 FROM fulfillment.returns r
+            WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id
+              AND r.status = 'requested')
+          AND NOT EXISTS (
+            SELECT 1 FROM (:held:sqlgen.Query) AS x WHERE x.suborder_id = h.suborder_id)
+        RETURNING h.suborder_id
+      )
+      SELECT CAST(ARRAY(SELECT suborder_id FROM released ORDER BY suborder_id) AS text)
+        AS ids:string
+
+  # ---- Public query contracts (see contract.go) ----
+
+  # THE ROUNDING OF A RETURN'S REFUND IS HERE AND NOWHERE ELSE: for each line of the order, of
+  # quantity units that cost total_minor, the money of the units up to and including this return's,
+  # less that of the units received before it, each in whole minor units rounded down. So the
+  # returns of all of a line's units, however split, come to exactly its total. The returns of a
+  # suborder are open one at a time, so those received before this one are the received ones
+  # numbered before it.
+  - name: ReturnedValue
+    kind: subquery
+    sql: |
+      SELECT r.tenant_id, s.order_id, r.suborder_id,
+             sum(div(l.total_minor::numeric * (b.units + e.quantity), l.quantity)
+               - div(l.total_minor::numeric * b.units, l.quantity))::int8 AS total_minor
+      FROM fulfillment.returns r
+      JOIN fulfillment.return_lines e ON e.tenant_id = r.tenant_id AND e.return_id = r.id
+      JOIN (:suborders:sqlgen.Query) AS s
+        ON s.tenant_id = r.tenant_id AND s.suborder_id = r.suborder_id
+      JOIN (:order_lines:sqlgen.Query) AS l ON l.tenant_id = r.tenant_id
+        AND l.order_id = s.order_id AND l.suborder_id = r.suborder_id
+        AND l.listing_id = e.listing_id
+      CROSS JOIN LATERAL (
+        SELECT COALESCE(sum(x.quantity), 0) AS units
+        FROM fulfillment.returns o
+        JOIN fulfillment.return_lines x ON x.tenant_id = o.tenant_id AND x.return_id = o.id
+        WHERE o.tenant_id = r.tenant_id AND o.suborder_id = r.suborder_id
+          AND o.status = 'received' AND o.id < r.id AND x.listing_id = e.listing_id
+      ) AS b
+      WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
+        AND r.status = 'received'
+      GROUP BY r.tenant_id, s.order_id, r.suborder_id
+
+  - name: Restocked
+    kind: subquery
+    sql: |
+      SELECT l.variant_id, l.seller_id, sum(e.quantity)::bigint AS quantity
+      FROM fulfillment.returns r
+      JOIN fulfillment.return_lines e ON e.tenant_id = r.tenant_id AND e.return_id = r.id
+      JOIN (:suborders:sqlgen.Query) AS s
+        ON s.tenant_id = r.tenant_id AND s.suborder_id = r.suborder_id
+      JOIN (:order_lines:sqlgen.Query) AS l ON l.tenant_id = r.tenant_id
+        AND l.order_id = s.order_id AND l.suborder_id = r.suborder_id
+        AND l.listing_id = e.listing_id
+      WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
+        AND r.status = 'received' AND e.restock
+      GROUP BY l.variant_id, l.seller_id

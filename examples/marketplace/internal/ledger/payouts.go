@@ -1,0 +1,141 @@
+package ledger
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger/internal/ledgerdb"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/tenants"
+)
+
+// PayoutStatus is the state of a payout: requested until the provider's word ends it, once.
+type PayoutStatus string
+
+// The states of a payout.
+const (
+	PayoutRequested PayoutStatus = "requested"
+	// PayoutPaid: the money was sent.
+	PayoutPaid PayoutStatus = "paid"
+	// PayoutFailed: the provider refused. The seller is still owed, and a later run pays.
+	PayoutFailed PayoutStatus = "failed"
+)
+
+// Final reports whether the state is one of a payout's and nothing follows it.
+func (s PayoutStatus) Final() bool { return s == PayoutPaid || s == PayoutFailed }
+
+// Payout is money of a marketplace being sent, or sent, to a seller.
+type Payout struct {
+	ID     platform.PublicID
+	Status PayoutStatus
+	Seller int64
+	Amount orders.Money
+}
+
+// The workflow of a payout, on the payments' queue: OpenPayouts enqueues it (payments.QueueName,
+// payments.WorkflowInputVersion).
+const PayoutWorkflowName = "marketplace.payout"
+
+// PayoutWorkflowInput is all the workflow of a payout is told, as payments.WorkflowInput.
+type PayoutWorkflowInput struct {
+	Version int               `json:"v"`
+	Tenant  platform.TenantID `json:"tenant"`
+	Payout  platform.PublicID `json:"payout"`
+}
+
+// PayoutWorkflowID is the id of the workflow of a payout: one per payout.
+func PayoutWorkflowID(tenant platform.TenantID, payout platform.PublicID) string {
+	return fmt.Sprintf("payout:%d:%v", tenant, payout)
+}
+
+// PostReleases queues the journals that make available what is still pending of the suborders
+// released in this transaction (released, as fulfillment.Ops.Release returns them), and returns how
+// many there were.
+func (o Ops) PostReleases(released sqlgen.Arg[string]) *sqlgen.RowFuture[int64] {
+	return o.pl.PostReleases(released, orders.Suborders(), int64(o.tenant))
+}
+
+// Opened is what a page of a payout run came to: the instant the run began (Before), how many
+// sellers it looked at (Sellers, a full page of them when more may follow), the last of them
+// (LastSeller, which the next page goes on after) and how many payouts it opened.
+type Opened = ledgerdb.Opened
+
+// OpenPayouts queues the next page of a payout run: of the next limit sellers by id after
+// afterSeller (0 for the first page), those who are owed something available and have no payout
+// under way get one, with its workflow, of all they have available up to orders.MaxDueMinor. before
+// is the instant of the run (nil for the first page, which says it). released is what the same
+// transaction released, a page of at most limit: after a full one nothing is opened and the run
+// stays where it was, for a page that follows may release more of the same sellers.
+func (o Ops) OpenPayouts(released sqlgen.Arg[string], before *time.Time, afterSeller int64,
+	limit int) *sqlgen.RowFuture[Opened] {
+	return o.pl.OpenPayouts(ledgerdb.OpenPayoutsPipelineParams{TenantID: int64(o.tenant),
+		Before: before, AfterSeller: afterSeller, Released: released,
+		MaxMinor: orders.MaxDueMinor, Limit: int64(limit), Workflow: PayoutWorkflowName,
+		Queue: payments.QueueName, Version: payments.WorkflowInputVersion})
+}
+
+// PayoutReading is the future of a Payout.
+type PayoutReading struct {
+	row *sqlgen.RowFuture[ledgerdb.PayoutRow]
+}
+
+// Get returns the payout: sql.ErrNoRows when there is none.
+func (r PayoutReading) Get() (Payout, error) {
+	row, err := r.row.Get()
+	if err != nil {
+		return Payout{}, err
+	}
+	amount, err := orders.NewMoney(row.AmountMinor, row.Currency)
+	if err != nil {
+		return Payout{}, fmt.Errorf("ledger: payout %v: %w", row.PublicID, err)
+	}
+	return Payout{ID: row.PublicID, Status: PayoutStatus(row.Status), Seller: row.SellerID,
+		Amount: amount}, nil
+}
+
+// Payout reads a payout.
+func (o Ops) Payout(id platform.PublicID) PayoutReading {
+	return PayoutReading{o.pl.ReadPayout(tenants.Currency(o.tenant), int64(o.tenant), id)}
+}
+
+// EndPayout queues the end of a requested payout, as to says (PayoutPaid, which also posts its
+// journal, or PayoutFailed, which posts nothing: journals record money that moved). It fails the
+// pipeline when the payout is not requested (IsStale), and panics for another state (a programming
+// error).
+func (o Ops) EndPayout(id platform.PublicID, to PayoutStatus) {
+	if !to.Final() {
+		panic(fmt.Sprintf("ledger: a payout does not end %q", to))
+	}
+	o.pl.EndPayout(string(to), int64(o.tenant), id).AssertRows(1).Label(labelStale)
+	if to == PayoutPaid {
+		o.pl.PostPayout(int64(o.tenant), id).AssertFound().Label(labelPaid)
+	}
+}
+
+// IsStale reports that err is EndPayout's refusal: the payout had ended.
+func IsStale(err error) bool { return platform.AssertionLabel(err) == labelStale }
+
+// Across returns the control-plane view of the payouts on p, for reconciliation, which reads only.
+// The pipeline fails unless its role sees every tenant's rows.
+func Across(p *sqlgen.Pipeline) Control {
+	platform.RequireEveryTenant(p)
+	return Control{ledgerdb.WrapPipeline(p)}
+}
+
+// UnfinishedPayout is a payout still requested: whose and which.
+type UnfinishedPayout = ledgerdb.UnfinishedPayout
+
+// UnfinishedPayouts reads at most limit payouts requested since grace ago or longer, the oldest
+// first, after the one given (nil: the first page, which fixes the instant the walk is of).
+func (c Control) UnfinishedPayouts(grace time.Duration, after *UnfinishedPayout,
+	limit int) *sqlgen.SliceFuture[UnfinishedPayout] {
+	p := ledgerdb.UnfinishedPayoutsParams{GraceUs: grace.Microseconds(), Limit: int64(limit)}
+	if after != nil {
+		p.Before, p.AfterCreated = &after.Before, after.CreatedAt
+		p.AfterTenant, p.AfterID = after.TenantID, after.ID
+	}
+	return c.pl.UnfinishedPayouts(p)
+}

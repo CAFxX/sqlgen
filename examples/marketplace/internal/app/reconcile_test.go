@@ -384,8 +384,8 @@ func TestAnyHistoryIsEndedByAPass(t *testing.T) {
 	}
 }
 
-// A pass reads what is left over through the indexes that hold only that, so that what it costs
-// does not grow with the payments that are done.
+// A pass reads what is left over, and a payout run what is to be released, through the indexes
+// that hold only that, so that what they cost does not grow with what is done.
 func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
@@ -397,13 +397,20 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	if _, err := a.ful.Sweep(ctx, control, 2, time.Minute, ignore); err != nil {
 		t.Fatal(err)
 	}
+	db, ran := a.d.PlatformRecording(t, platform.RoleApp)
+	pay := app.NewPayments(db, a.fake, func(platform.TenantID) []byte { return []byte(secret) })
+	get(pay.PayOut(ctx, a.Tenant, 2, time.Minute))(t)
 	tx := get(a.super.Begin())(t)
 	defer tx.Rollback()
 	get(tx.Exec(`SET LOCAL enable_seqscan = off`))(t)
 	explained := map[string]bool{}
-	for _, s := range sent.Take() {
+	for _, s := range append(sent.Take(), ran.Take()...) {
 		var index string
 		switch {
+		case strings.Contains(s.SQL, "SET released_at"):
+			continue // by the keys of what the statement before it locked
+		case strings.Contains(s.SQL, "ORDER BY h.return_by"): // before what its holds say
+			index = "shipments_unreleased"
 		case strings.Contains(s.SQL, "ORDER BY i.expires_at"):
 			index = "intents_unfinished"
 		case strings.Contains(s.SQL, "FROM payments.inbox n"):
@@ -414,6 +421,10 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 			index = "refunds_declined"
 		case strings.Contains(s.SQL, "ORDER BY h.ship_by"):
 			index = "shipments_overdue"
+		case strings.Contains(s.SQL, "ORDER BY r.receive_by"):
+			index = "returns_overdue"
+		case strings.Contains(s.SQL, "ORDER BY p.created_at"):
+			index = "payouts_unfinished"
 		default:
 			continue
 		}
@@ -431,7 +442,7 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 		}
 		explained[index] = true
 	}
-	if len(explained) != 5 {
+	if len(explained) != 8 {
 		t.Fatalf("explained %v", explained)
 	}
 }

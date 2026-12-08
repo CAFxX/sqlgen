@@ -45,8 +45,9 @@ statements:
       ORDER BY s.id
       FOR UPDATE OF s
 
-  # Units arrive: one receipt movement per line and the units on the shelf. The lines are distinct
-  # (the facade merges them). A reference is accepted once per item (a unique index).
+  # Units arrive: one receipt movement per line (:lines, a query with the columns variant_id,
+  # seller_id and quantity, each item once) and the units on the shelf. A reference is accepted once
+  # per item (a unique index).
   - name: Receive
     kind: exec
     sql: |
@@ -54,9 +55,7 @@ statements:
         INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,
           reserved_delta, reference)
         SELECT :tenant_id:int64, s.id, 'receipt', l.quantity, 0, :reference:string
-        FROM (VALUES :lines:[]ReceiptLine(VariantID:int64::bigint ASC, SellerID:int64::bigint,
-            Quantity:int64::bigint))
-          AS l(variant_id, seller_id, quantity)
+        FROM (:lines:sqlgen.Query) AS l
         JOIN inventory.stock_items s ON s.tenant_id = :tenant_id AND s.variant_id = l.variant_id
           AND s.seller_id = l.seller_id
         ORDER BY s.id

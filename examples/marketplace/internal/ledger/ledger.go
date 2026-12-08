@@ -1,5 +1,6 @@
-// Package ledger owns the record of the money that moved: a double-entry ledger, and the terms by
-// which a sale is split between a marketplace and its sellers.
+// Package ledger owns the record of the money that moved: a double-entry ledger, the terms by which
+// a sale is split between a marketplace and its sellers, and the payouts that send the sellers
+// theirs.
 //
 // A money fact is one journal, named by it, posted by the statement of the fact's kind in the
 // transaction that records the fact: its postings each carry an amount from one account to another,
@@ -9,8 +10,10 @@
 // (pending: not yet to be paid out), and the marketplace keeps the commission. The commission is
 // the marketplace's rate (basis points of the suborder's total, after discounts, so that a coupon
 // is borne by the sellers as the order splits it), rounded down to whole minor units
-// (sqlgen.yaml, PostCapture). A refund of a suborder's money reverses what its capture posted for
-// it (PostRefund).
+// (sqlgen.yaml, PostCapture). A refund of a suborder's money reverses the same part of what its
+// capture posted for it (PostRefund). Once nothing of a suborder can be returned any more, what is
+// pending for the seller becomes available (PostReleases), and what is available is paid out
+// (OpenPayouts, EndPayout).
 package ledger
 
 import (
@@ -64,7 +67,8 @@ func sellers(name string, seller int64) Account {
 	return Account{name, seller}
 }
 
-// Control is the control-plane view of a pipeline.
+// Control is a control-plane view of a pipeline: provisioning (Provision) and reconciliation
+// (Across).
 type Control struct{ pl *ledgerdb.Pipeline }
 
 // Provision returns the control-plane view of p.
@@ -90,7 +94,9 @@ func In(p *sqlgen.Pipeline, tenant platform.TenantID) Ops {
 
 const (
 	labelCapture = "ledger: a captured payment, in a marketplace with terms"
-	labelRefund  = "ledger: money returned that is what a suborder's capture posted"
+	labelRefund  = "ledger: money returned that is within what a suborder's capture posted"
+	labelPaid    = "ledger: a payout whose money was sent"
+	labelStale   = "ledger: the payout is requested"
 )
 
 // PostCapture queues the journal of the capture of a payment, after the step that captures it. It
@@ -102,9 +108,10 @@ func (o Ops) PostCapture(payment platform.PublicID) {
 		orders.Suborders()).AssertFound().Label(labelCapture)
 }
 
-// PostRefund queues the journal of a refund, after the step that ends it as refunded: the postings
-// of the capture of the suborder, reversed. It fails the pipeline when the money was not returned,
-// and when it is not all that the capture posted for the suborder. A refund whose journal is posted
+// PostRefund queues the journal of a refund, after the step that ends it as refunded (which holds
+// the payment's row until the transaction ends): the money's part of the postings of the capture of
+// the suborder, reversed. It fails the pipeline when the money was not returned, and when it is
+// more than is left of what the capture posted for the suborder. A refund whose journal is posted
 // gets no second one.
 func (o Ops) PostRefund(refund platform.PublicID) {
 	o.pl.PostRefund(payments.RefundedOf(o.tenant, refund)).AssertFound().Label(labelRefund)

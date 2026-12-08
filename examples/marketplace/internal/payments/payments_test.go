@@ -47,8 +47,9 @@ func TestTransitions(t *testing.T) {
 			t.Errorf("%s: final %v unpaid %v", s, s.Final(), s.Unpaid())
 		}
 	}
-	// and two more for each refund: one per suborder, of which there is one per line at most
-	if want := most + 2*orders.MaxCartLines; want != payments.MaxEvents {
+	// and two more for each refund: of every return of every suborder, of which there is one per
+	// line at most (a canceled suborder has no returns)
+	if want := most + 2*orders.MaxReturns*orders.MaxCartLines; want != payments.MaxEvents {
 		t.Errorf("the longest history has %d events, MaxEvents is %d", want, payments.MaxEvents)
 	}
 	for _, s := range []payments.Status{"", "refunded"} {

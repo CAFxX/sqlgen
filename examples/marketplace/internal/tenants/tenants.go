@@ -60,6 +60,13 @@ func (c Control) CreateTenant(slug, name, currency string) *sqlgen.RowFuture[int
 	return c.pl.CreateTenant(slug, name, currency)
 }
 
+// After reads at most limit marketplaces' ids greater than after, in order (0: from the first). The
+// pipeline fails unless its role sees every tenant's rows: it is how a pass over all of them walks.
+func After(p *sqlgen.Pipeline, after platform.TenantID, limit int) *sqlgen.SliceFuture[int64] {
+	platform.RequireEveryTenant(p)
+	return tenantsdb.WrapPipeline(p).TenantsAfter(int64(after), int64(limit))
+}
+
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id
 // (the database enforces it again through row-level security).
 type Ops struct {

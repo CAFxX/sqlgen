@@ -48,9 +48,9 @@ func Migrations() migrate.Module {
 type Event = paymentsdb.Event
 
 // MaxEvents bounds the history of a payment: one event for each state it can pass through, and two
-// for each of its refunds, of which there is one per suborder (so one per line of the order at
-// most). A history never has more.
-const MaxEvents = 5 + 2*orders.MaxCartLines
+// for each of its refunds, of which a suborder (one per line of the order at most) has one for its
+// cancellation or at most orders.MaxReturns for its returns. A history never has more.
+const MaxEvents = 5 + 2*orders.MaxReturns*orders.MaxCartLines
 
 // Status is the state of a payment.
 type Status string

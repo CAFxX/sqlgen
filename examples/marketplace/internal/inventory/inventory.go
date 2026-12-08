@@ -257,8 +257,25 @@ func (o Ops) Receive(lines Lines, reference string) (*sqlgen.ExecFuture, error) 
 	}
 	o.requireReadCommitted()
 	o.pl.EnsureItems(o.tenant, in)
-	o.pl.LockItems(o.tenant, Given(lines), MaxLines)
-	return o.pl.Receive(o.tenant, reference, in).AssertRows(int64(len(in))), nil
+	return o.receive(Given(lines), reference).AssertRows(int64(len(in))), nil
+}
+
+// Restock puts units that came back on the shelves of the items they left: lines is a query with
+// the columns variant_id, seller_id and quantity, each item once and at most MaxLines of them
+// (fulfillment.Restocked), possibly none. As with Receive, the reference is accepted once per item.
+func (o Ops) Restock(lines sqlgen.Query, reference string) error {
+	if err := checkReference(reference); err != nil {
+		return err
+	}
+	o.requireReadCommitted()
+	o.receive(lines, reference)
+	return nil
+}
+
+// receive queues the receipt of the lines into stock items that exist.
+func (o Ops) receive(lines sqlgen.Query, reference string) *sqlgen.ExecFuture {
+	o.pl.LockItems(o.tenant, lines, MaxLines)
+	return o.pl.Receive(o.tenant, reference, lines)
 }
 
 // Adjust corrects the shelf by delta (not zero, at most MaxQuantity either way: a count found more

@@ -21,18 +21,20 @@ import (
 // records the answer (Advance), and the provider notifies (Notify). Each change is one transaction
 // that also does what it means for the order (queueChange), and the provider is never called inside
 // one: what an unanswered call did is unknown, so nothing is concluded from it and the call is made
-// again under the same idempotency key. Money goes back the same way (AdvanceRefund).
+// again under the same idempotency key. Money goes back the same way (AdvanceRefund), and out to
+// the sellers (PayOut, AdvancePayout).
 type Payments struct {
 	db       *platform.DB
 	provider payments.Provider
 	secret   func(platform.TenantID) []byte
+	runPages int // MaxRunPages, which a test lowers
 }
 
 // NewPayments returns the payments of the marketplaces on db. secret is the key each marketplace's
 // notifications are signed with (an empty one: the marketplace takes none).
 func NewPayments(db *platform.DB, provider payments.Provider,
 	secret func(platform.TenantID) []byte) *Payments {
-	return &Payments{db, provider, secret}
+	return &Payments{db, provider, secret, MaxRunPages}
 }
 
 // ErrUnconfirmed is the error of an answer of the provider that confirms nothing the payment can
@@ -40,9 +42,9 @@ func NewPayments(db *platform.DB, provider payments.Provider,
 // sense where the payment is (and stays). Nothing is changed; someone has to look.
 var ErrUnconfirmed = errors.New("app: the provider's answer does not move the payment")
 
-// ErrUnrecorded is the error of a refund the provider says it returned and whose record failed:
-// the money has moved and the marketplace's books may not show it.
-var ErrUnrecorded = errors.New("app: the money was returned and recording it failed")
+// ErrUnrecorded is the error of a refund or payout the provider says it sent and whose record
+// failed: the money has moved and the marketplace's books may not show it.
+var ErrUnrecorded = errors.New("app: the money was sent and recording it failed")
 
 // paying is a payment under way: what was read of it, and who is asked.
 type paying struct {

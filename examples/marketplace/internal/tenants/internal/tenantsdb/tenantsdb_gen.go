@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[14]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[15]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([14]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([15]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -319,6 +319,146 @@ func (pl *Pipeline) CreateTenant(slug string, name string, currency string) *sql
 	return (*sqlgen.RowFuture[int64])(fut)
 }
 
+type paramsTenantsAfter struct {
+	After int64
+	Limit int64
+}
+
+var descTenantsAfter = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "TenantsAfter",
+	Package:     "tenantsdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	StaticSQL:   "SELECT id FROM tenants.tenants WHERE id > $1 ORDER BY id LIMIT $2",
+	Segments:    []string{"SELECT id ", "FROM tenants.tenants WHERE id > ", " ", "ORDER BY id LIMIT ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandTenantsAfterParams(dst *[]any, dialect genrt.Dialect, p paramsTenantsAfter) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.After)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandTenantsAfterArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandTenantsAfterParams(dst, dialect, params.(paramsTenantsAfter))
+}
+
+func computeTenantsAfterKey(p paramsTenantsAfter) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	vk := genrt.MakeVariantKey(descTenantsAfter.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// TenantsAfterQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func TenantsAfterQuery(after int64, limit int64) sqlgen.Query {
+	p := paramsTenantsAfter{
+		After: after,
+		Limit: limit,
+	}
+	_, colMask, flagMask, _ := computeTenantsAfterKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descTenantsAfter, in, p, expandTenantsAfterArgs)
+}
+
+func scanTenantsAfterRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) TenantsAfter(ctx context.Context, after int64, limit int64) ([]int64, error) {
+	return sqlgen.AppendTo(nil, q.TenantsAfterSeq(ctx, after, limit))
+}
+
+func (q *Queries) TenantsAfterSeq(ctx context.Context, after int64, limit int64) iter.Seq2[int64, error] {
+	return func(yield func(int64, error) bool) {
+		var zero int64
+		p := paramsTenantsAfter{
+			After: after,
+			Limit: limit,
+		}
+		vk, colMask, flagMask, approxArgs := computeTenantsAfterKey(p)
+		_ = colMask
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		_ = expandTenantsAfterParams(argBuf, sqlDialect, p)
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descTenantsAfter.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descTenantsAfter, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		var item int64
+		for sqlRows.Next() {
+			if err := scanTenantsAfterRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) TenantsAfter(after int64, limit int64) *sqlgen.SliceFuture[int64] {
+	p := paramsTenantsAfter{
+		After: after,
+		Limit: limit,
+	}
+	vk, colMask, flagMask, approxArgs := computeTenantsAfterKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandTenantsAfterParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[1]
+	}
+	fut := genrt.QueueSlice(pl.p, descTenantsAfter.StmtID, descTenantsAfter, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanTenantsAfterRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[int64])(fut)
+}
+
 // GetTenantCols selects output columns of GetTenant: OR the GetTenantCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // sqlgen.ErrInvalidArgument.
@@ -458,7 +598,7 @@ func (q *Queries) GetTenant(ctx context.Context, tenantID int64, selectCols ...G
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetTenant.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetTenant, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetTenant.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descGetTenant, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -485,7 +625,7 @@ func (pl *Pipeline) GetTenant(tenantID int64, selectCols ...GetTenantCols) *sqlg
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[1]
+		slot = &pl.q.fastSlots[2]
 	}
 	fut := genrt.QueueRow(pl.p, descGetTenant.StmtID, descGetTenant, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Tenant) error { return scanGetTenantRow(rs, dst, colMask) },
@@ -576,7 +716,7 @@ func (q *Queries) InsertParty(ctx context.Context, tenantID int64, kind string, 
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertParty.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descInsertParty, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertParty.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descInsertParty, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -605,7 +745,7 @@ func (pl *Pipeline) InsertParty(tenantID int64, kind string, displayName string,
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
+		slot = &pl.q.fastSlots[3]
 	}
 	fut := genrt.QueueRow(pl.p, descInsertParty.StmtID, descInsertParty, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanInsertPartyRow(rs, dst, colMask) },
@@ -706,7 +846,7 @@ func (q *Queries) InsertPerson(ctx context.Context, tenantID int64, partyID int6
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertPerson.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descInsertPerson, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertPerson.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descInsertPerson, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -734,7 +874,7 @@ func (pl *Pipeline) InsertPerson(tenantID int64, partyID sqlgen.Arg[int64], give
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := genrt.QueueRow(pl.p, descInsertPerson.StmtID, descInsertPerson, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanInsertPersonRow(rs, dst, colMask) },
@@ -836,7 +976,7 @@ func (q *Queries) InsertOrganization(ctx context.Context, tenantID int64, partyI
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertOrganization.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descInsertOrganization, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsertOrganization.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descInsertOrganization, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -864,7 +1004,7 @@ func (pl *Pipeline) InsertOrganization(tenantID int64, partyID sqlgen.Arg[int64]
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := genrt.QueueRow(pl.p, descInsertOrganization.StmtID, descInsertOrganization, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanInsertOrganizationRow(rs, dst, colMask) },
@@ -961,7 +1101,7 @@ func (q *Queries) CreateUser(ctx context.Context, tenantID int64, personID int64
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateUser.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descCreateUser, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateUser.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descCreateUser, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -988,7 +1128,7 @@ func (pl *Pipeline) CreateUser(tenantID int64, personID sqlgen.Arg[int64], email
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[5]
+		slot = &pl.q.fastSlots[6]
 	}
 	fut := genrt.QueueRow(pl.p, descCreateUser.StmtID, descCreateUser, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanCreateUserRow(rs, dst, colMask) },
@@ -1136,7 +1276,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, tenantID int64, email stri
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetUserByEmail.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[6]), sqlDialect, descGetUserByEmail, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetUserByEmail.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[7]), sqlDialect, descGetUserByEmail, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1164,7 +1304,7 @@ func (pl *Pipeline) GetUserByEmail(tenantID int64, email string, selectCols ...G
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[6]
+		slot = &pl.q.fastSlots[7]
 	}
 	fut := genrt.QueueRow(pl.p, descGetUserByEmail.StmtID, descGetUserByEmail, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *User) error { return scanGetUserByEmailRow(rs, dst, colMask) },
@@ -1251,7 +1391,7 @@ func (q *Queries) CreateRole(ctx context.Context, tenantID int64, key string, na
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateRole.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descCreateRole, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCreateRole.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descCreateRole, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1279,7 +1419,7 @@ func (pl *Pipeline) CreateRole(tenantID int64, key string, name string) *sqlgen.
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[7]
+		slot = &pl.q.fastSlots[8]
 	}
 	fut := genrt.QueueRow(pl.p, descCreateRole.StmtID, descCreateRole, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanCreateRoleRow(rs, dst, colMask) },
@@ -1483,7 +1623,7 @@ func (q *Queries) AddMember(ctx context.Context, tenantID int64, organizationID 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddMember.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descAddMember, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descAddMember.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descAddMember, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) AddMember(tenantID int64, organizationID int64, userID int64, roleKey string) *sqlgen.ExecFuture {
@@ -1502,7 +1642,7 @@ func (pl *Pipeline) AddMember(tenantID int64, organizationID int64, userID int64
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[8]
+		slot = &pl.q.fastSlots[9]
 	}
 	fut := pl.p.QueueExec(descAddMember.StmtID, descAddMember, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1650,7 +1790,7 @@ func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, or
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descOrganizationMembers.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[9]), sqlDialect, descOrganizationMembers, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descOrganizationMembers.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[10]), sqlDialect, descOrganizationMembers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1690,7 +1830,7 @@ func (pl *Pipeline) OrganizationMembers(tenantID int64, organizationID int64, se
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[9]
+		slot = &pl.q.fastSlots[10]
 	}
 	fut := genrt.QueueSlice(pl.p, descOrganizationMembers.StmtID, descOrganizationMembers, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Member) error { return scanOrganizationMembersRow(rs, dst, colMask) },
@@ -1830,7 +1970,7 @@ func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserPermissions.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[10]), sqlDialect, descUserPermissions, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUserPermissions.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[11]), sqlDialect, descUserPermissions, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1870,7 +2010,7 @@ func (pl *Pipeline) UserPermissions(tenantID int64, userID int64, selectCols ...
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[10]
+		slot = &pl.q.fastSlots[11]
 	}
 	fut := genrt.QueueSlice(pl.p, descUserPermissions.StmtID, descUserPermissions, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Grant) error { return scanUserPermissionsRow(rs, dst, colMask) },
@@ -1934,7 +2074,7 @@ func (q *Queries) PutSetting(ctx context.Context, tenantID int64, key string, va
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descPutSetting.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descPutSetting, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descPutSetting.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descPutSetting, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) PutSetting(tenantID int64, key string, value json.RawMessage) *sqlgen.ExecFuture {
@@ -1952,7 +2092,7 @@ func (pl *Pipeline) PutSetting(tenantID int64, key string, value json.RawMessage
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[11]
+		slot = &pl.q.fastSlots[12]
 	}
 	fut := pl.p.QueueExec(descPutSetting.StmtID, descPutSetting, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2045,7 +2185,7 @@ func (q *Queries) GetSetting(ctx context.Context, tenantID int64, key string) (j
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetSetting.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descGetSetting, &in, (*argBuf)...)
+	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetSetting.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descGetSetting, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2072,7 +2212,7 @@ func (pl *Pipeline) GetSetting(tenantID int64, key string) *sqlgen.RowFuture[jso
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[12]
+		slot = &pl.q.fastSlots[13]
 	}
 	fut := genrt.QueueRow(pl.p, descGetSetting.StmtID, descGetSetting, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *json.RawMessage) error { return scanGetSettingRow(rs, dst, colMask) },
@@ -2212,7 +2352,7 @@ func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCol
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListSettings.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[13]), sqlDialect, descListSettings, &in, (*argBuf)...)
+		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListSettings.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[14]), sqlDialect, descListSettings, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2251,7 +2391,7 @@ func (pl *Pipeline) ListSettings(tenantID int64, selectCols ...ListSettingsCols)
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[13]
+		slot = &pl.q.fastSlots[14]
 	}
 	fut := genrt.QueueSlice(pl.p, descListSettings.StmtID, descListSettings, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *Setting) error { return scanListSettingsRow(rs, dst, colMask) },

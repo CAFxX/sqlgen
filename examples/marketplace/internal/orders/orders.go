@@ -76,10 +76,14 @@ const (
 	// MaxDueMinor bounds what an order costs: MaxCartLines lines of MaxLineQuantity units at
 	// MaxUnitPriceMinor.
 	MaxDueMinor = MaxCartLines * MaxLineQuantity * MaxUnitPriceMinor
+	// MaxReturns bounds the returns the buyer can ask for of one suborder, expired ones included
+	// (the database holds a shipment to it: shipments_returns_within_limit).
+	MaxReturns = 3
 	// MaxOrderEvents bounds the events of an order its page shows, the oldest first: it was placed
-	// and concluded, and each of its suborders (one per line at most) shipped and delivered, or
-	// canceled and refunded. An order never has more, so the page shows all of its history.
-	MaxOrderEvents = 2 + 2*MaxCartLines
+	// and concluded, and each of its suborders (one per line at most) shipped, delivered and had
+	// MaxReturns returns asked for and refunded, or was canceled and refunded. An order never has
+	// more, so the page shows all of its history.
+	MaxOrderEvents = 2 + (2+2*MaxReturns)*MaxCartLines
 	// PaymentWindow is how long a placed order's stock is held for its payment.
 	PaymentWindow = 30 * time.Minute
 )
@@ -188,11 +192,14 @@ func AsRefusal(err error) (Refusal, bool) {
 	return 0, false
 }
 
-// IdempotencyKey is the buyer's name for one checkout: 1 to 64 letters, digits and . _ : -,
-// starting with a letter or digit (a UUID is one). The zero value is none.
+// IdempotencyKey is the buyer's name for one request, a checkout or a return: 1 to 64 letters,
+// digits and . _ : -, starting with a letter or digit (a UUID is one). The zero value is none.
 type IdempotencyKey struct{ s string }
 
 var idempotencyKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+
+// String is the key as given.
+func (k IdempotencyKey) String() string { return k.s }
 
 // ParseIdempotencyKey checks a key.
 func ParseIdempotencyKey(s string) (IdempotencyKey, error) {
@@ -476,7 +483,9 @@ const (
 	Delivered Happening = "delivered"
 	// SuborderCanceled: it will not ship (the seller canceled, or did not ship in time).
 	SuborderCanceled Happening = "suborder_canceled"
-	// Refunded: its money was returned to the buyer.
+	// ReturnRequested: the buyer asked to send units of it back.
+	ReturnRequested Happening = "return_requested"
+	// Refunded: money of it was returned to the buyer.
 	Refunded Happening = "refunded"
 )
 

@@ -92,6 +92,34 @@ func TestTheFakeKeepsTheContractOfAProvider(t *testing.T) {
 		t.Fatalf("a call cut short: %v", err)
 	}
 
+	// A payout is sent once per key, as a refund is; its payee and amount alone are asked under it.
+	to, other := payments.Payee{Tenant: 1, Seller: 2}, payments.Payee{Tenant: 1, Seller: 3}
+	for _, fault = range []fakepay.Fault{fakepay.Pend, fakepay.OK} {
+		if s := state(p.Payout(ctx, "p", to, money)); s != payments.StatePending {
+			t.Fatalf("payout: %s", s)
+		}
+	}
+	p.ResolvePayouts(other, false) // not this one
+	p.ResolvePayouts(to, true)
+	if s := state(p.Payout(ctx, "p", to, money)); s != payments.StatePaid {
+		t.Fatalf("the resolved payout: %s", s)
+	}
+	if got := p.Payouts(to); len(got) != 1 || got["p"] != money || len(p.Payouts(other)) != 0 {
+		t.Fatalf("one key sent %v", got)
+	}
+	if _, err := p.Payout(ctx, "p", other, money); !errors.Is(err, fakepay.ErrKeyReused) {
+		t.Fatalf("a payout's key for another seller: %v", err)
+	}
+	if _, err := p.Payout(ctx, "r", to, money); !errors.Is(err, fakepay.ErrKeyReused) {
+		t.Fatalf("a refund's key for a payout: %v", err)
+	}
+	fault = fakepay.Decline
+	if s := state(p.Payout(ctx, "p2", other, money)); s != payments.StateDeclined ||
+		len(p.Payouts(other)) != 0 {
+		t.Fatalf("a refused payout: %s", s)
+	}
+	fault = fakepay.OK
+
 	// A void is final, also of a payment it has not heard of yet.
 	if s := state(p.Void(ctx, "vb", b)); s != payments.StateVoided {
 		t.Fatalf("void: %s", s)

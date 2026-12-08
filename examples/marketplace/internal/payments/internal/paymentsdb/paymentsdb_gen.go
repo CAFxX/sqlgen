@@ -3017,6 +3017,59 @@ func HolderOfQuery(suborder sqlgen.Query, tenantID int64) sqlgen.Query {
 	return genrt.NewQuery(descHolderOf, in, p, expandHolderOfArgs)
 }
 
+type paramsHeldSuborders struct {
+	TenantID int64
+}
+
+var descHeldSuborders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "HeldSuborders",
+	Package:   "paymentsdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT r.suborder_id\nFROM payments.refunds r\nWHERE r.tenant_id = $1\n  AND r.status IN ('requested', 'declined')",
+	Segments:  []string{"SELECT r.suborder_id\n", "FROM payments.refunds r\nWHERE r.tenant_id = ", "\n  AND r.status IN ('requested', 'declined')", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandHeldSubordersParams(dst *[]any, dialect genrt.Dialect, p paramsHeldSuborders) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandHeldSubordersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandHeldSubordersParams(dst, dialect, params.(paramsHeldSuborders))
+}
+
+func computeHeldSubordersKey(p paramsHeldSuborders) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descHeldSuborders.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// HeldSubordersQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func HeldSubordersQuery(tenantID int64) sqlgen.Query {
+	p := paramsHeldSuborders{
+		TenantID: tenantID,
+	}
+	_, colMask, flagMask, _ := computeHeldSubordersKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descHeldSuborders, in, p, expandHeldSubordersArgs)
+}
+
 type paramsRefundedOf struct {
 	TenantID int64
 	Refund   platform.PublicID

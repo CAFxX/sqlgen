@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
@@ -199,19 +200,25 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	}
 	enqueue("another tenant's", payments.WorkflowInputVersion, other)
 	enqueue("another version", payments.WorkflowInputVersion+1, m.Tenant)
-	refund := func(workflow string, version int, tenant platform.TenantID) {
+	// as the payment's, under another name
+	enqueueAs := func(name, of, workflow string, version int) {
 		m.exec(t, `SELECT dbos.enqueue_workflow(workflow_name => $1, queue_name => $2,
 				positional_args => ARRAY[json_build_object('v', $3::int, 'tenant', $4::bigint,
-					'refund', $5::uuid)], workflow_id => $6)`, payments.RefundWorkflowName,
-			payments.QueueName, version, tenant, id, workflow)
+					$7::text, $5::uuid)], workflow_id => $6)`, name,
+			payments.QueueName, version, m.Tenant, id, workflow, of)
 	}
-	refund("a refund there is none of", payments.WorkflowInputVersion, m.Tenant)
-	refund("a refund of another version", payments.WorkflowInputVersion+1, m.Tenant)
+	enqueueAs(payments.RefundWorkflowName, "refund", "a refund there is none of",
+		payments.WorkflowInputVersion)
+	enqueueAs(payments.RefundWorkflowName, "refund", "a refund of another version",
+		payments.WorkflowInputVersion+1)
+	enqueueAs(ledger.PayoutWorkflowName, "payout", "a payout there is none of",
+		payments.WorkflowInputVersion)
 	w := m.start(t, nil)
 	for workflow, why := range map[string]string{"another tenant's": "has no payment",
 		"another version":             "input of version 2",
 		"a refund there is none of":   "has no refund",
-		"a refund of another version": "input of version 2"} {
+		"a refund of another version": "input of version 2",
+		"a payout there is none of":   "has no payout"} {
 		if _, err := ended(w, workflow); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s: ended with %v", workflow, err)
 		}
@@ -485,6 +492,12 @@ func TestFindingsSayWhatTheyAreAbout(t *testing.T) {
 		`level=ERROR msg="payflow: a refund needs a person"`: {Refund: id,
 			RefundStatus: payments.RefundDeclined},
 		`level=ERROR msg="payflow: an overdue shipment needs a person"`: {Suborder: id},
+		`level=WARN msg="payflow: an overdue return is not ended"`:      {Return: id},
+		`level=WARN msg="payflow: a payout is not ended"`: {Payout: id,
+			PayoutStatus: ledger.PayoutRequested},
+		`level=ERROR msg="payflow: a payout needs a person"`: {Payout: id,
+			PayoutStatus: ledger.PayoutFailed},
+		`level=WARN msg="payflow: a payout run is not ended" tenant=8`: {Tenant: 8},
 		`level=ERROR msg="payflow: a refund needs a person" tenant=7`: {Tenant: 7, Refund: id,
 			RefundStatus: payments.RefundRequested, Err: app.ErrUnrecorded},
 	} {

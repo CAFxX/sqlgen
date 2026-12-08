@@ -80,7 +80,8 @@ CREATE TABLE payments.events (
     FOREIGN KEY (tenant_id, intent_id) REFERENCES payments.intents (tenant_id, id)
 );
 
--- A refund of one suborder's money, once per cause (reference: 'cancel:<suborder>'). It is
+-- A refund of one suborder's money, once per cause (reference: 'cancel:<suborder>' or
+-- 'return:<return>'). It is
 -- requested until the provider says it returned the money or refused to; a refused one leaves the
 -- buyer unpaid, so it is reported until the operator says in resolution what was done about it.
 CREATE TABLE payments.refunds (
@@ -141,6 +142,9 @@ CREATE INDEX refunds_unfinished ON payments.refunds (created_at, tenant_id, id)
     WHERE status = 'requested';
 CREATE INDEX refunds_declined ON payments.refunds (tenant_id, id)
     WHERE status = 'declined' AND resolution IS NULL;
+-- What keeps a suborder's money from being released to its seller (HeldSuborders).
+CREATE INDEX refunds_holding ON payments.refunds (tenant_id, suborder_id)
+    WHERE status IN ('requested', 'declined');
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE payments.intents ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,

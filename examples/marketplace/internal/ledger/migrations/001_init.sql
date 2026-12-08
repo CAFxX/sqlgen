@@ -4,6 +4,7 @@
 --             provisioned
 --   journals  one per money fact, named by it (reference), so that a fact is posted once
 --   postings  the amounts of a journal, each from one account to another
+--   payouts   the money being sent, or sent, to a seller, with what became of it
 --
 -- Every journal balances by the shape of its rows: a posting carries a debit account, a credit
 -- account and ONE amount. The chart of accounts is closed (the module's Account): the money held
@@ -12,9 +13,11 @@
 -- is stored: a balance is the sum of the postings.
 --
 -- What the database itself guarantees is what the constraints below state, and privileges: the
--- roles of the application can add journals and postings and never change or remove them, and the
--- application cannot write terms. That a journal is posted only of a fact that happened, with the
--- amounts of its order, is the module's statements.
+-- roles of the application can add journals and postings and never change or remove them, of a
+-- payout only its status changes, and the application cannot write terms. A seller has one payout
+-- under way at a time, and its payouts are numbered, each number once. That a journal is posted
+-- only of a fact that happened, with the amounts of its order, and a payout opened only for what
+-- the seller is owed, is the module's statements.
 
 CREATE SCHEMA ledger;
 GRANT USAGE ON SCHEMA ledger TO marketplace_app, marketplace_operator;
@@ -36,7 +39,7 @@ CREATE TABLE ledger.journals (
     id        bigint      GENERATED ALWAYS AS IDENTITY,
     -- the idempotency key of the fact: its kind and the id of what happened
     reference text        NOT NULL,
-    kind      text        NOT NULL CHECK (kind IN ('capture', 'refund')),
+    kind      text        NOT NULL CHECK (kind IN ('capture', 'refund', 'release', 'payout')),
     posted_at timestamptz NOT NULL DEFAULT statement_timestamp(),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, reference),
@@ -77,6 +80,34 @@ CREATE INDEX postings_by_debit ON ledger.postings (tenant_id, debit, seller_id)
 CREATE INDEX postings_by_credit ON ledger.postings (tenant_id, credit, seller_id)
     INCLUDE (amount_minor);
 
+-- A payout is requested until the provider says it sent the money or refused to; a refused one
+-- posts nothing, and what the seller is owed is paid by a later one. number counts the seller's
+-- payouts from 1: the statement that opens one numbers it after those it sees, so that one which
+-- did not see an earlier payout (and so not that the money was sent) collides with it and opens
+-- nothing.
+CREATE TABLE ledger.payouts (
+    tenant_id    bigint      NOT NULL,
+    id           bigint      GENERATED ALWAYS AS IDENTITY,
+    public_id    uuid        NOT NULL DEFAULT uuidv7(),
+    seller_id    bigint      NOT NULL,
+    number       bigint      NOT NULL CHECK (number > 0),
+    amount_minor bigint      NOT NULL CHECK (amount_minor > 0),
+    status       text        NOT NULL DEFAULT 'requested'
+        CHECK (status IN ('requested', 'paid', 'failed')),
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (tenant_id, id),
+    UNIQUE (tenant_id, public_id),
+    CONSTRAINT payouts_numbered_once UNIQUE (tenant_id, seller_id, number),
+    FOREIGN KEY (tenant_id, seller_id) REFERENCES sellers.sellers (tenant_id, id)
+);
+GRANT UPDATE (status, updated_at) ON ledger.payouts TO marketplace_app, marketplace_operator;
+CREATE UNIQUE INDEX payouts_one_in_flight ON ledger.payouts (tenant_id, seller_id)
+    WHERE status = 'requested';
+-- What reconciliation reads, across the marketplaces.
+CREATE INDEX payouts_unfinished ON ledger.payouts (created_at, tenant_id, id)
+    WHERE status = 'requested';
+
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE ledger.terms ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
     ALTER COLUMN tenant_id SET STATISTICS 0;
@@ -89,4 +120,8 @@ CREATE POLICY tenant_isolation ON ledger.journals
 ALTER TABLE ledger.postings ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
     ALTER COLUMN tenant_id SET STATISTICS 0;
 CREATE POLICY tenant_isolation ON ledger.postings
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
+ALTER TABLE ledger.payouts ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,
+    ALTER COLUMN tenant_id SET STATISTICS 0;
+CREATE POLICY tenant_isolation ON ledger.payouts
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::bigint);
