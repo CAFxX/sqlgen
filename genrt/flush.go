@@ -279,13 +279,17 @@ func (p *Pipeline) noteNoWireDetail(reason FallbackReason, detail string) {
 	}
 }
 
-// requiredError is the error a WireRequired flush ends with (its text is built here, not on the counted path).
-func (p *Pipeline) requiredError() error {
-	detail := p.fbDetail
+// fallbackWhy says why the pipeline cannot run in one round trip (its text is built here, not on the counted path).
+func (p *Pipeline) fallbackWhy() string {
 	if p.fbErr != nil {
-		detail = fallbackText(p.fbErr)
+		return fallbackText(p.fbErr)
 	}
-	return &WireRequiredError{Reason: p.fbReason, Detail: detail}
+	return p.fbDetail
+}
+
+// requiredError is the error a WireRequired flush ends with.
+func (p *Pipeline) requiredError() error {
+	return &WireRequiredError{Reason: p.fbReason, Detail: p.fallbackWhy()}
 }
 
 // noteNoWireWhy records a reason the runtime itself found, unless a driver's is known already.
@@ -307,7 +311,7 @@ func (p *Pipeline) refuseSequential() error {
 		}
 	}
 	if !p.fbSet {
-		p.noteNoWireWhy(p.unwiredReason())
+		p.noteNoWireWhy(FallbackNotWireConn)
 	}
 	return p.requiredError()
 }
@@ -316,24 +320,14 @@ func (p *Pipeline) refuseSequential() error {
 // Queries made with WireRequired, refuses to: nothing has been sent when this is called.
 func (p *Pipeline) runSequential() error {
 	if !p.fbSet {
-		p.noteNoWireWhy(p.unwiredReason())
+		p.noteNoWireWhy(FallbackNotWireConn)
 	}
 	if p.cache.requiresWire() {
 		return p.requiredError()
 	}
 	p.cache.noteSequential(p.fbReason)
+	p.warnFallback()
 	return p.executePipelineOps(p.ctx, false)
-}
-
-// unwiredReason says why a pipeline that no driver declined has no wire connection: the *sql.DB is not
-// opened through a wire driver, or it is and the pipeline runs in a transaction the caller began.
-func (p *Pipeline) unwiredReason() FallbackReason {
-	if p.db != nil {
-		if marksOf(p.db.Driver()).wire {
-			return FallbackUserTx
-		}
-	}
-	return FallbackNotWireConn
 }
 
 // flushWireConn tries the single-round-trip paths on a pooled connection obtained through db.Conn and

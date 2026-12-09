@@ -5,15 +5,18 @@ package mysqlwire
 // summary row that is missing). No database is needed.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,13 +96,21 @@ type minConn struct {
 	closed  bool
 	dead    bool // a transport error ended it, as the driver closes its connection then
 	beginE  error
+	endE    error // of the Commit and Rollback of its transactions
+	begins  int
+	deadCtx int                         // queries sent with a context that had ended
 	fwd     func() (driver.Rows, error) // answers the forwarding probe (default: a capable server)
 	sp      func() (driver.Rows, error) // answers the savepoint probe (default: a server that prepares them)
+	// tp answers the probe of SAVEPOINT (default: 1305, a server that runs it, outside a transaction)
+	tp    func() (driver.Rows, error)
+	prepE error // of Prepare (default: one that is not the server's)
 }
 
-func (c *minConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("fake: prepare") }
-func (c *minConn) Close() error                        { c.closed = true; return nil }
-func (c *minConn) Begin() (driver.Tx, error)           { return &fakeTx{}, c.beginE }
+func (c *minConn) Prepare(string) (driver.Stmt, error) {
+	return nil, cmp.Or(c.prepE, errors.New("fake: prepare"))
+}
+func (c *minConn) Close() error              { c.closed = true; return nil }
+func (c *minConn) Begin() (driver.Tx, error) { c.begins++; return &fakeTx{err: c.endE}, c.beginE }
 
 // IsValid is false once the connection was closed or a transport error ended it.
 func (c *minConn) IsValid() bool {
@@ -126,10 +137,13 @@ func killsConn(err error) bool {
 		!errors.Is(err, context.DeadlineExceeded)
 }
 
-func (c *minConn) QueryContext(_ context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
+func (c *minConn) QueryContext(ctx context.Context, q string, _ []driver.NamedValue) (driver.Rows, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.queries = append(c.queries, q)
+	if ctx.Err() != nil {
+		c.deadCtx++
+	}
 	rows, err := c.answer(q)
 	if fr, ok := rows.(*frows); ok {
 		fr.conn = c
@@ -145,7 +159,7 @@ func (c *minConn) answer(q string) (driver.Rows, error) {
 			return r, err
 		}
 	}
-	if strings.HasPrefix(q, "DO LAST_INSERT_ID(0);SELECT (@sqlgen_probe_v") {
+	if strings.HasPrefix(q, "DO LAST_INSERT_ID(LAST_INSERT_ID());SELECT (@sqlgen_probe_v") {
 		if c.fwd != nil {
 			return c.fwd()
 		}
@@ -156,6 +170,12 @@ func (c *minConn) answer(q string) (driver.Rows, error) {
 			return c.sp()
 		}
 		return rowsOf(fset{}), nil
+	}
+	if strings.HasPrefix(q, "SAVEPOINT sqlgen_probe;") {
+		if c.tp != nil {
+			return c.tp()
+		}
+		return nil, myErr(1305)
 	}
 	if len(c.script) == 0 {
 		return nil, fmt.Errorf("fake: unscripted query %.60q", q)
@@ -171,10 +191,10 @@ func (c *minConn) log() []string {
 	return append([]string(nil), c.queries...)
 }
 
-type fakeTx struct{ committed, rolled bool }
+type fakeTx struct{ err error }
 
-func (t *fakeTx) Commit() error   { t.committed = true; return nil }
-func (t *fakeTx) Rollback() error { t.rolled = true; return nil }
+func (t *fakeTx) Commit() error   { return t.err }
+func (t *fakeTx) Rollback() error { return t.err }
 
 // fullConn adds every optional driver interface conn forwards to.
 type fullConn struct {
@@ -233,8 +253,22 @@ func myErr(n uint16) error {
 
 // ---- helpers ----
 
+// newConn is a pooled connection on mc that has read its session facts, on a connector that has probed a server
+// which runs batches (but does not prepare ROLLBACK TO SAVEPOINT).
 func newConn(mc *minConn) *conn {
-	return &conn{Conn: mc, qc: mc, c: &connector{state: capYes, loc: time.UTC}, pipelining: true, maxPacket: 1 << 20}
+	c := &connector{state: capYes, txBatches: true, loc: time.UTC}
+	return &conn{Conn: mc, qc: mc, c: c, ready: true, maxPacket: 1 << 20}
+}
+
+// unready is a pooled connection on mc that has not run a pipeline yet, as c.Connect opens it.
+func unready(c *connector, mc *minConn) *conn { return &conn{Conn: mc, qc: mc, c: c} }
+
+// openFake is sql.OpenDB over c as Connector wraps it.
+func openFake(t *testing.T, c driver.Connector) *sql.DB {
+	t.Helper()
+	db := sql.OpenDB(genrt.WrapConnector(c))
+	t.Cleanup(func() { _ = db.Close() })
+	return db
 }
 
 var errTransport = errors.New("fake: connection reset by peer")
@@ -351,15 +385,20 @@ func TestSummaryIntAndAsString(t *testing.T) {
 
 func TestWireFlavorAndErrorTypes(t *testing.T) {
 	t.Parallel()
-	if (&userConn{}).WireFlavor() != genrt.WireFlavorMySQL {
-		t.Error("WireFlavor")
+	if (&conn{}).WireFlavor() != genrt.WireFlavorMySQL || !(&conn{}).RunsTryBlocks() {
+		t.Error("WireFlavor, RunsTryBlocks")
 	}
 	se := &answerError{err: errTransport}
 	if se.Error() != errTransport.Error() || !errors.Is(se, errTransport) {
 		t.Error("answerError")
 	}
-	if (&connector{user: fakeConnector{}}).Driver() == nil {
-		t.Error("connector.Driver forwards to the user connector")
+	sum := &summaryError{err: errTransport}
+	if !strings.Contains(sum.Error(), "summary row") || !strings.Contains(sum.Error(), errTransport.Error()) ||
+		!errors.Is(sum, errTransport) {
+		t.Error("summaryError")
+	}
+	if (&connector{base: fakeConnector{}}).Driver() == nil {
+		t.Error("connector.Driver forwards to the base connector")
 	}
 }
 
@@ -448,7 +487,7 @@ func TestProbeVerdicts(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("probe err = %v, want error: %v", err, tc.wantErr)
 			}
-			ok, ret, _, _, _ := c.capable()
+			ok, ret, _, _, _, _ := c.capable()
 			if c.state != tc.wantState || ok != (tc.wantState == capYes) || ret != tc.returning {
 				t.Fatalf("state = %v capable = %v returning = %v", c.state, ok, ret)
 			}
@@ -539,71 +578,65 @@ func TestTransientServerErrorsAreNoVerdict(t *testing.T) {
 			t.Errorf("error %d reading the forwarding probe: err = %v, state %v", n, err, conn.state)
 		}
 		// init
-		ic := newConn(&minConn{script: []resp{{nil, myErr(n)}}})
-		ic.c = &connector{}
+		ic := unready(&connector{}, &minConn{script: []resp{{nil, myErr(n)}}})
 		if err := ic.init(context.Background()); err == nil || ic.c.refused() {
 			t.Errorf("error %d on init: err = %v, refused %v", n, err, ic.c.refused())
 		}
 	}
 }
 
-// A connector whose companion's init or probe ended with no verdict opens no companion for retryInterval, so a server
-// that keeps failing that way is dialled once per interval and not by every pipeline.
-func TestConnectPipeWaitsAfterNoVerdict(t *testing.T) {
+// A connector whose init or probe ended with no verdict probes nothing for retryInterval, so a server that keeps
+// failing that way is asked once per interval and not by every pipeline: those meanwhile send nothing.
+func TestPrepareWaitsAfterNoVerdict(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	now := time.Unix(1000, 0)
-	dials := &seqConnector{}
-	c := &connector{multi: dials, now: func() time.Time { return now }}
-	attempt := func(conns ...*minConn) (cn *conn, err error) {
-		for _, mc := range conns {
-			dials.conns = append(dials.conns, mc)
+	start := time.Unix(1000, 0)
+	now := start
+	c := &connector{now: func() time.Time { return now }}
+	attempt := func(mc *minConn) (sent int, err error) {
+		cn := unready(c, mc)
+		err = cn.prepare(ctx)
+		if cn.ready != (err == nil) || mc.closed {
+			t.Fatalf("err = %v: ready %v, closed %v", err, cn.ready, mc.closed)
 		}
-		return c.connectPipe(ctx)
+		return len(mc.log()), err
 	}
 	failing := func() *minConn { return &minConn{script: []resp{{err: errTransport}}} }
+	declined := func(err, cause error) bool {
+		return errors.Is(err, genrt.ErrWireNotApplicable) && errors.Is(err, cause)
+	}
 
-	mc := failing()
-	if _, err := attempt(mc); !errors.Is(err, errTransport) || !mc.closed || dials.n != 1 {
-		t.Fatalf("the first attempt: err = %v, closed %v, %d dials", err, mc.closed, dials.n)
+	if n, err := attempt(failing()); n != 1 || !declined(err, errTransport) {
+		t.Fatalf("the first attempt: %d queries, %v", n, err)
 	}
 	for _, wait := range []time.Duration{0, retryInterval / 2, retryInterval - 1} {
-		now = time.Unix(1000, 0).Add(wait)
-		if cn, err := attempt(failing()); cn != nil || !errors.Is(err, errCoolingDown) || dials.n != 1 {
-			t.Fatalf("%v after the failure: cn = %v, err = %v, %d dials", wait, cn, err, dials.n)
+		now = start.Add(wait)
+		if n, err := attempt(failing()); n != 0 || !declined(err, errCoolingDown) {
+			t.Fatalf("%v after the failure: %d queries, %v", wait, n, err)
 		}
 	}
-	dials.conns = nil // the companions queued above were never asked for
-	now = time.Unix(1000, 0).Add(retryInterval)
-	mc = failing()
-	if _, err := attempt(mc); !errors.Is(err, errTransport) || dials.n != 2 {
-		t.Fatalf("after the interval: err = %v, %d dials", err, dials.n)
+	now = start.Add(retryInterval)
+	if n, err := attempt(failing()); n != 1 || !declined(err, errTransport) {
+		t.Fatalf("after the interval: %d queries, %v", n, err)
 	}
 	now = now.Add(retryInterval - 1) // the interval restarts with each failed attempt
-	if _, err := attempt(); !errors.Is(err, errCoolingDown) || dials.n != 2 {
-		t.Fatalf("after another failure: err = %v, %d dials", err, dials.n)
+	if n, err := attempt(failing()); n != 0 || !declined(err, errCoolingDown) {
+		t.Fatalf("after another failure: %d queries, %v", n, err)
 	}
 	now = now.Add(1)
-	if cn, err := attempt(capableConn()); err != nil || cn == nil || dials.n != 3 {
-		t.Fatalf("success: cn = %v, err = %v, %d dials", cn, err, dials.n)
+	if n, err := attempt(capableConn()); n != 5 || err != nil { // the session facts and four probes
+		t.Fatalf("success: %d queries, %v", n, err)
 	}
-	if cn, err := attempt(capableConn()); err != nil || cn == nil || dials.n != 4 { // nothing waits any more
-		t.Fatalf("after the success: cn = %v, err = %v, %d dials", cn, err, dials.n)
+	if n, err := attempt(capableConn()); n != 1 || err != nil { // nothing is probed any more
+		t.Fatalf("after the success: %d queries, %v", n, err)
 	}
-}
-
-// Once the connector knows what the server runs, a companion that fails to initialise (one dial that met a restart)
-// does not make the others wait: nothing is being probed.
-func TestConnectPipeDoesNotWaitOnceProbed(t *testing.T) {
-	t.Parallel()
-	now := time.Unix(1000, 0)
-	dials := &seqConnector{conns: []driver.Conn{&minConn{script: []resp{{err: errTransport}}}, capableConn()}}
-	c := &connector{multi: dials, now: func() time.Time { return now }, state: capYes}
-	if _, err := c.connectPipe(context.Background()); !errors.Is(err, errTransport) {
-		t.Fatalf("err = %v", err)
+	// once the connector knows what the server runs, a connection that fails to read its facts (one that met a
+	// restart) does not make the others wait
+	if n, err := attempt(failing()); n != 1 || !declined(err, errTransport) {
+		t.Fatalf("a failure once probed: %d queries, %v", n, err)
 	}
-	if cn, err := c.connectPipe(context.Background()); err != nil || cn == nil {
-		t.Fatalf("the next companion: cn = %v, err = %v", cn, err)
+	if n, err := attempt(capableConn()); n != 1 || err != nil {
+		t.Fatalf("the next connection: %d queries, %v", n, err)
 	}
 }
 
@@ -613,176 +646,105 @@ func closedChan() chan struct{} {
 	return ch
 }
 
-// The connector's own clock is the wall clock: an inconclusive attempt, which wakes those that wait for it, starts a
-// cool-down by it.
+// The connector's own clock is the wall clock. The end of an attempt wakes those that wait for it, and only an
+// inconclusive one starts a cool-down.
 func TestConnectorClock(t *testing.T) {
 	t.Parallel()
-	c := &connector{}
 	before := time.Now()
-	if got := c.clock(); got.Before(before) {
+	if got := (&connector{}).clock(); got.Before(before) {
 		t.Fatalf("clock %v before %v", got, before)
 	}
-	if probing, err := c.startAttempt(context.Background()); !probing || err != nil {
-		t.Fatalf("the first attempt: probing %v, err %v", probing, err)
-	}
-	waiters := c.probing.done
-	c.endAttempt(attemptInconclusive)
-	select {
-	case <-waiters:
-	default:
-		t.Fatal("the end of the attempt does not wake those that wait for it")
-	}
-	if _, err := c.startAttempt(context.Background()); !errors.Is(err, errCoolingDown) {
-		t.Fatalf("after an inconclusive attempt: %v", err)
-	}
-}
-
-// gatedConnector opens capable companions; the first waits for gate (or for its context) before it connects. It
-// counts the dials, and those that began before gate closed.
-type gatedConnector struct {
-	dials, early atomic.Int32
-	entered      chan struct{} // closed once the first dial has begun
-	gate         chan struct{}
-	fail         error // if not nil, what the first dial returns once gate is closed
-	// second, if not nil, holds the second dial: it sends on second once it has begun, and then waits to receive.
-	second chan struct{}
-}
-
-func (g *gatedConnector) Connect(ctx context.Context) (driver.Conn, error) {
-	n := g.dials.Add(1)
-	if n == 1 {
-		close(g.entered)
+	for _, inconclusive := range []bool{false, true} {
+		c := &connector{}
+		if probing, err := c.startAttempt(context.Background()); !probing || err != nil {
+			t.Fatalf("the first attempt: probing %v, err %v", probing, err)
+		}
+		waiters := c.probing
+		c.endAttempt(inconclusive)
 		select {
-		case <-g.gate:
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-waiters:
+		default:
+			t.Fatal("the end of the attempt does not wake those that wait for it")
 		}
-		if g.fail != nil {
-			return nil, g.fail
+		probing, err := c.startAttempt(context.Background())
+		if probing == inconclusive || errors.Is(err, errCoolingDown) != inconclusive {
+			t.Fatalf("after an attempt, inconclusive %v: probing %v, err %v", inconclusive, probing, err)
 		}
-		return capableConn(), nil
-	}
-	if n == 2 && g.second != nil {
-		g.second <- struct{}{}
-		<-g.second
-	}
-	select {
-	case <-g.gate:
-	default:
-		g.early.Add(1)
-	}
-	return capableConn(), nil
-}
-
-func (g *gatedConnector) Driver() driver.Driver { return fakeDriver{} }
-
-// While what the server runs is unknown, one pipeline at a time dials and probes it: those that ask meanwhile
-// neither dial nor probe, nor run sequentially, but wait for its verdict, and then each opens its own companion.
-func TestOnePipelineAtATimeProbes(t *testing.T) {
-	t.Parallel()
-	g := &gatedConnector{entered: make(chan struct{}), gate: make(chan struct{})}
-	c := &connector{multi: g}
-	const callers = 16
-	var wg sync.WaitGroup
-	for i := range callers {
-		wg.Go(func() {
-			if i > 0 {
-				<-g.entered // the others come while the first one probes
-			}
-			if cn, err := c.connectPipe(context.Background()); cn == nil || err != nil {
-				t.Errorf("caller %d: cn = %v, err = %v", i, cn, err)
-			}
-		})
-	}
-	<-g.entered
-	close(g.gate)
-	wg.Wait()
-	if n, early := g.dials.Load(), g.early.Load(); n != callers || early != 0 {
-		t.Fatalf("%d dials, %d of them while the first probed", n, early)
 	}
 }
 
 // parkCtx reports each time Done is asked for, which startAttempt does only to wait for an attempt in flight.
 type parkCtx struct {
 	context.Context
-	events chan<- string
+	parked chan<- struct{}
 }
 
 func (c parkCtx) Done() <-chan struct{} {
-	c.events <- "waits"
+	c.parked <- struct{}{}
 	return c.Context.Done()
 }
 
-// An attempt that the prober's own context ended says nothing about the server and does not count for those that
-// waited for it: one of them probes next, and the others wait for that one. An attempt that failed counts: behind the
-// next one they run sequentially.
-func TestWaitersBehindAnEndedProber(t *testing.T) {
+// While what the server runs is unknown, one connection at a time probes it: the pipelines of the others send
+// nothing and wait for its verdict. A success lets each read its own session facts; behind a failure they run
+// sequentially. The prober's own context ending does not end the probe.
+func TestOneConnectionAtATimeProbes(t *testing.T) {
 	t.Parallel()
 	const waiters = 8
-	for _, tc := range []struct {
-		name   string
-		fail   error  // of the first dial; nil: the prober's context ends instead
-		others string // what the waiters but the second prober do while it dials
-		behind int    // how many of the waiters get errProbing
-		dials  int32
-	}{
-		{"the prober's context ends", nil, "waits", 0, 1 + waiters},
-		{"the prober's dial fails", errTransport, "returns", waiters - 1, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, fail := range map[string]error{"the probe succeeds": nil, "the probe fails": errTransport} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			g := &gatedConnector{entered: make(chan struct{}), gate: make(chan struct{}), fail: tc.fail,
-				second: make(chan struct{})}
-			c := &connector{multi: g}
+			c := &connector{}
+			entered, gate := make(chan struct{}), make(chan struct{})
+			first := &minConn{route: func(q string) (driver.Rows, error, bool) {
+				if !strings.HasPrefix(q, "SELECT @@max_allowed_packet") {
+					return nil, nil, false
+				}
+				close(entered)
+				<-gate
+				if fail != nil {
+					return nil, fail, true
+				}
+				return rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0"))), nil, true
+			}, script: []resp{{rows: goodProbe()}}}
 			pctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			prober := make(chan error, 1)
-			go func() { _, err := c.connectPipe(pctx); prober <- err }()
-			<-g.entered
-			events := make(chan string, 4*waiters)
+			go func() { prober <- unready(c, first).prepare(pctx) }()
+			<-entered
+			parked := make(chan struct{}, 2*waiters)
+			conns := make([]*minConn, waiters)
 			errs := make(chan error, waiters)
+			for i := range conns {
+				mc := capableConn()
+				conns[i] = mc
+				go func() { errs <- unready(c, mc).prepare(parkCtx{context.Background(), parked}) }()
+			}
 			for range waiters {
-				go func() {
-					cn, err := c.connectPipe(parkCtx{context.Background(), events})
-					if err == nil && cn == nil {
-						err = errors.New("no companion")
-					}
-					errs <- err
-					events <- "returns"
-				}()
-				if e := <-events; e != "waits" {
-					t.Fatalf("a waiter %s while the first prober dials", e)
+				<-parked
+			}
+			for i, mc := range conns {
+				if q := mc.log(); len(q) != 0 {
+					t.Errorf("waiter %d sent %q while the first one probed", i, q)
 				}
 			}
-			want := tc.fail
-			if tc.fail == nil {
-				want = context.Canceled
-				cancel()
-			} else {
-				close(g.gate)
+			cancel()
+			close(gate)
+			if err := <-prober; !errors.Is(err, fail) || first.deadCtx != 0 {
+				t.Fatalf("the prober: %v, %d queries on an ended context", err, first.deadCtx)
 			}
-			if err := <-prober; !errors.Is(err, want) {
-				t.Fatalf("the prober: %v", err)
-			}
-			<-g.second // one waiter is the second prober
-			for range waiters - 1 {
-				if e := <-events; e != tc.others {
-					t.Errorf("behind the second prober a waiter %s", e)
-				}
-			}
-			g.second <- struct{}{}
-			behind := 0
 			for range waiters {
-				switch err := <-errs; {
-				case errors.Is(err, errProbing):
-					behind++
-				case err == nil:
-				default:
+				if err := <-errs; (fail == nil) != (err == nil) || fail != nil && !errors.Is(err, errCoolingDown) {
 					t.Errorf("a waiter: %v", err)
 				}
 			}
-			if n := g.dials.Load(); behind != tc.behind || n != tc.dials {
-				t.Errorf("%d waiters got errProbing, %d dials; want %d and %d", behind, n, tc.behind, tc.dials)
+			want := 0
+			if fail == nil {
+				want = 1 // the session facts only
+			}
+			for i, mc := range conns {
+				if q := mc.log(); len(q) != want {
+					t.Errorf("waiter %d sent %q", i, q)
+				}
 			}
 		})
 	}
@@ -793,40 +755,70 @@ func TestWaitersBehindAnEndedProber(t *testing.T) {
 func TestWaitForAnAttemptIsBounded(t *testing.T) {
 	t.Parallel()
 	// The attempt waited for has ended (closed), and another is in flight (not nil) as the caller looks again.
-	c := &connector{probing: &attempt{done: closedChan()}}
+	c := &connector{probing: closedChan()}
 	if probing, err := c.startAttempt(context.Background()); probing || !errors.Is(err, errProbing) {
 		t.Fatalf("behind two attempts: probing %v, err %v", probing, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	c = &connector{probing: &attempt{done: make(chan struct{})}}
+	c = &connector{probing: make(chan struct{})}
 	if probing, err := c.startAttempt(ctx); probing || !errors.Is(err, context.Canceled) {
 		t.Fatalf("a caller whose context ended: probing %v, err %v", probing, err)
 	}
+	mc := &minConn{}
+	err := unready(c, mc).prepare(ctx)
+	if !errors.Is(err, genrt.ErrWireNotApplicable) || !errors.Is(err, context.Canceled) || len(mc.log()) != 0 {
+		t.Fatalf("a pipeline whose context ended while it waited: %v after %q", err, mc.log())
+	}
 }
 
-// A pipeline that would wait for more than one attempt to probe the server, or that starts in the cool-down after an
-// inconclusive one, runs sequentially, filed under FallbackProbing: a pipeline that requires the wire fails, saying
-// so.
-func TestPipelineWhileProbingFallsBack(t *testing.T) {
+// A pipeline the connection declines runs sequentially, filed under the reason why: a pipeline that requires the
+// wire fails, saying so. Nothing of it is sent, or the driver says that nothing was.
+func TestDeclinedPipelinesSayWhy(t *testing.T) {
 	t.Parallel()
-	for name, c := range map[string]*connector{
-		"another probes": {probing: &attempt{done: closedChan()}},
-		"cooling down":   {retryAt: time.Unix(1<<40, 0)},
+	fresh := func(c *connector) func(*minConn) *conn {
+		return func(mc *minConn) *conn { c.loc = time.UTC; return unready(c, mc) }
+	}
+	for _, tc := range []struct {
+		name   string
+		conn   func(mc *minConn) *conn
+		script []resp
+		reason genrt.FallbackReason
+		sent   int
+		cause  error
+	}{
+		{"another probes", fresh(&connector{probing: closedChan()}), nil, genrt.FallbackProbing, 0, errProbing},
+		{"cooling down", fresh(&connector{retryAt: time.Unix(1<<40, 0)}), nil,
+			genrt.FallbackProbing, 0, errCoolingDown},
+		{"the session facts cannot be read", fresh(&connector{}), []resp{{err: errTransport}},
+			genrt.FallbackServer, 1, errTransport},
+		{"the server refuses them", fresh(&connector{}), []resp{{err: myErr(1193)}}, genrt.FallbackServer, 1, nil},
+		{"the server is known not to run batches", fresh(&connector{state: capNo}), nil, genrt.FallbackServer, 0, nil},
+		{"the batch does not fit", func(mc *minConn) *conn { cn := newConn(mc); cn.maxPacket = 16; return cn }, nil,
+			genrt.FallbackPacketSize, 0, nil},
+		{"the driver found the connection closed before sending", newConn, []resp{{err: driver.ErrBadConn}},
+			genrt.FallbackServer, 1, driver.ErrBadConn},
 	} {
-		c.loc = time.UTC
-		db := sql.OpenDB(fakeConnector{conn: &userConn{Conn: &minConn{}, c: c}})
-		cache := genrt.NewStmtCache(genrt.WithWire(genrt.WireRequired))
-		err := genrt.RunPipelineTx(context.Background(), db, cache, nil, false, genrt.EngineMySQL, nil, nil, func(p *genrt.Pipeline) error {
-			p.QueueExec(1, tryDesc, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
-			return nil
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mc := &minConn{script: tc.script}
+			db := openFake(t, fakeConnector{conn: tc.conn(mc)})
+			cache := genrt.NewStmtCache(genrt.WithWire(genrt.WireRequired))
+			t.Cleanup(func() { _ = cache.Close() })
+			err := genrt.RunPipelineTx(context.Background(), db, cache, nil, false, genrt.EngineMySQL, nil, nil,
+				func(p *genrt.Pipeline) error {
+					p.QueueExec(1, tryDesc, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
+					return nil
+				})
+			var wre *genrt.WireRequiredError
+			if !errors.As(err, &wre) || wre.Reason != tc.reason ||
+				tc.cause != nil && !strings.Contains(wre.Detail, tc.cause.Error()) {
+				t.Fatalf("%v, want reason %v because of %v", err, tc.reason, tc.cause)
+			}
+			if q := mc.log(); len(q) != tc.sent || mc.begins != 0 {
+				t.Fatalf("sent %q, %d transactions begun", q, mc.begins)
+			}
 		})
-		var wre *genrt.WireRequiredError
-		if !errors.As(err, &wre) || wre.Reason != genrt.FallbackProbing {
-			t.Errorf("%s: %v", name, err)
-		}
-		_ = cache.Close()
-		_ = db.Close()
 	}
 }
 
@@ -836,33 +828,40 @@ func TestInit(t *testing.T) {
 	facts := func(max driver.Value) *frows {
 		return rowsOf(one(max, []byte("utf8mb4"), []byte("10.11.4-MariaDB")))
 	}
+	sized := func(max driver.Value) func() (driver.Rows, error) {
+		return func() (driver.Rows, error) { return facts(max), nil }
+	}
+	good := func() (driver.Rows, error) { return goodProbe(), nil }
 	for _, tc := range []struct {
-		name       string
-		facts      func() (driver.Rows, error)
-		probe      func() (driver.Rows, error)
-		drvLimit   int
-		wantErr    bool
-		pipelining bool
-		maxPacket  int
-		state      capState // after init
+		name      string
+		facts     func() (driver.Rows, error)
+		probe     func() (driver.Rows, error)
+		drvLimit  int
+		wantErr   bool
+		maxPacket int
+		state     capState // after init
 	}{
-		{"success", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 0, false, true, 4096, capYes},
-		{"the driver's limit is smaller", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1000, false, true, 1000, capYes},
-		{"the driver's limit is larger", func() (driver.Rows, error) { return facts([]byte("4096")), nil }, func() (driver.Rows, error) { return goodProbe(), nil }, 1 << 20, false, true, 4096, capYes},
-		{"query refused by the server", func() (driver.Rows, error) { return nil, myErr(1193) }, nil, 0, false, false, 0, capNo},
-		{"a server short of memory", probeFails(myErr(1037)), nil, 0, true, false, 0, capUnknown},
-		{"transport error", func() (driver.Rows, error) { return nil, errTransport }, nil, 0, true, false, 0, capUnknown},
+		{"success", sized(int64(4096)), good, 0, false, 4096, capYes},
+		{"the driver's limit is smaller", sized(int64(4096)), good, 1000, false, 1000, capYes},
+		{"the driver's limit is larger", sized([]byte("4096")), good, 1 << 20, false, 4096, capYes},
+		{"query refused by the server", probeFails(myErr(1193)), nil, 0, false, 0, capNo},
+		{"a server short of memory", probeFails(myErr(1037)), nil, 0, true, 0, capUnknown},
+		{"transport error", probeFails(errTransport), nil, 0, true, 0, capUnknown},
 		{"row refused by the server", func() (driver.Rows, error) {
 			return rowsOf(fset{cols: []string{"a", "b", "c"}, rowErr: myErr(1142)}), nil
-		}, nil, 0, false, false, 0, capNo},
+		}, nil, 0, false, 0, capNo},
 		{"row read fails", func() (driver.Rows, error) {
 			return rowsOf(fset{cols: []string{"a", "b", "c"}, rowErr: errTransport}), nil
-		}, nil, 0, true, false, 0, capUnknown},
-		{"close fails", func() (driver.Rows, error) { r := facts(int64(1)); r.closeErr = errTransport; return r, nil }, nil, 0, true, false, 0, capUnknown},
-		{"unknown max_allowed_packet", func() (driver.Rows, error) { return facts(nil), nil }, nil, 0, false, false, 0, capNo},
-		{"zero max_allowed_packet", func() (driver.Rows, error) { return facts(int64(0)), nil }, nil, 0, false, false, 0, capNo},
-		{"probe transport error", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return nil, errTransport }, 0, true, false, 4096, capUnknown},
-		{"probe says no", func() (driver.Rows, error) { return facts(int64(4096)), nil }, func() (driver.Rows, error) { return nil, myErr(1064) }, 0, false, false, 4096, capNo},
+		}, nil, 0, true, 0, capUnknown},
+		{"close fails", func() (driver.Rows, error) {
+			r := facts(int64(1))
+			r.closeErr = errTransport
+			return r, nil
+		}, nil, 0, true, 0, capUnknown},
+		{"unknown max_allowed_packet", sized(nil), nil, 0, false, 0, capNo},
+		{"zero max_allowed_packet", sized(int64(0)), nil, 0, false, 0, capNo},
+		{"probe transport error", sized(int64(4096)), probeFails(errTransport), 0, true, 4096, capUnknown},
+		{"probe says no", sized(int64(4096)), probeFails(myErr(1064)), 0, false, 4096, capNo},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mc := &minConn{route: func(q string) (driver.Rows, error, bool) {
@@ -877,16 +876,16 @@ func TestInit(t *testing.T) {
 				return nil, nil, false
 			}}
 			c := &connector{maxPacket: tc.drvLimit}
-			cn := &conn{Conn: mc, qc: mc, c: c}
+			cn := unready(c, mc)
 			err := cn.init(ctx)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("init err = %v", err)
 			}
-			if cn.pipelining != tc.pipelining || cn.maxPacket != tc.maxPacket || c.state != tc.state {
-				t.Fatalf("pipelining = %v maxPacket = %d state = %v", cn.pipelining, cn.maxPacket, c.state)
+			if cn.maxPacket != tc.maxPacket || c.state != tc.state {
+				t.Fatalf("maxPacket = %d state = %v", cn.maxPacket, c.state)
 			}
-			if tc.pipelining && (cn.charset != "utf8mb4" || cn.version != "10.11.4-MariaDB") {
-				t.Fatalf("charset = %q version = %q", cn.charset, cn.version)
+			if tc.state == capYes && (cn.charset != "utf8mb4" || !c.returning) {
+				t.Fatalf("charset = %q, RETURNING = %v", cn.charset, c.returning)
 			}
 		})
 	}
@@ -895,62 +894,37 @@ func TestInit(t *testing.T) {
 func TestConnectorConnectSendsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	if _, err := (&connector{user: fakeConnector{err: errTransport}}).Connect(ctx); !errors.Is(err, errTransport) {
+	if _, err := (&connector{base: fakeConnector{err: errTransport}}).Connect(ctx); !errors.Is(err, errTransport) {
 		t.Fatalf("err = %v", err)
 	}
+	closed := false
+	_, err := (&connector{base: fakeConnector{conn: connNoQuery{&closed}}}).Connect(ctx)
+	if err == nil || !strings.Contains(err.Error(), "unexpected connection type") || !closed {
+		t.Fatalf("err = %v, closed = %v", err, closed)
+	}
 	mc := &minConn{}
-	c := &connector{user: fakeConnector{conn: mc}, multi: fakeConnector{err: errors.New("must not be opened")}}
+	c := &connector{base: fakeConnector{conn: mc}}
 	dc, err := c.Connect(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := dc.(*userConn); u.Conn != mc || u.pipe != nil || len(mc.log()) != 0 || c.state != capUnknown {
-		t.Fatalf("a pooled connection must be the plain driver connection, opened without queries: %+v %q", u, mc.log())
+	if cn := dc.(*conn); cn.Conn != mc || cn.ready || cn.inTx || len(mc.log()) != 0 || c.state != capUnknown {
+		t.Fatalf("a pooled connection must be opened without queries: %+v %q", cn, mc.log())
 	}
 }
 
-// capableConn answers init and the probe like a capable MySQL 8.4.
+// capableConn answers init and the probes like a capable MySQL 8.4.
 func capableConn() *minConn {
-	return &minConn{script: []resp{
-		{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))},
-		{rows: goodProbe()},
-	}}
+	return &minConn{script: []resp{{rows: factsRows()}, {rows: goodProbe()}}}
 }
 
-func TestConnectPipe(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	if _, err := (&connector{multi: fakeConnector{err: errTransport}}).connectPipe(ctx); !errors.Is(err, errTransport) {
-		t.Fatalf("err = %v", err)
-	}
-	closed := false
-	if _, err := (&connector{multi: fakeConnector{conn: connNoQuery{&closed}}}).connectPipe(ctx); err == nil || !strings.Contains(err.Error(), "unexpected connection type") || !closed {
-		t.Fatalf("err = %v, closed = %v", err, closed)
-	}
-	// an init failure closes the companion
-	mc := &minConn{script: []resp{{err: errTransport}}}
-	if _, err := (&connector{multi: fakeConnector{conn: mc}}).connectPipe(ctx); !errors.Is(err, errTransport) || !mc.closed {
-		t.Fatalf("err = %v, closed = %v", err, mc.closed)
-	}
-	// a server that cannot run pipelines: nothing stays open, and the verdict is kept
-	mc = &minConn{script: []resp{{err: myErr(1193)}}}
-	c := &connector{multi: fakeConnector{conn: mc}}
-	if cn, err := c.connectPipe(ctx); cn != nil || err != nil || !mc.closed || !c.refused() {
-		t.Fatalf("cn = %v err = %v closed = %v refused = %v", cn, err, mc.closed, c.refused())
-	}
-	// success
-	mc = capableConn()
-	cn, err := (&connector{multi: fakeConnector{conn: mc}}).connectPipe(ctx)
-	if err != nil || cn == nil || !cn.pipelining || cn.version != "8.4.0" || cn.charset != "utf8mb4" || mc.closed {
-		t.Fatalf("cn = %+v, err = %v", cn, err)
-	}
-}
+// factsRows are the session facts of a MySQL 8.4.
+func factsRows() *frows { return rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0"))) }
 
 // seqConnector hands out its connections in order.
 type seqConnector struct {
 	mu    sync.Mutex
 	conns []driver.Conn
-	n     int
 }
 
 func (s *seqConnector) Connect(context.Context) (driver.Conn, error) {
@@ -961,106 +935,38 @@ func (s *seqConnector) Connect(context.Context) (driver.Conn, error) {
 	}
 	c := s.conns[0]
 	s.conns = s.conns[1:]
-	s.n++
 	return c, nil
 }
 func (s *seqConnector) Driver() driver.Driver { return fakeDriver{} }
 
-// validConn is a companion whose validity the test controls.
-type validConn struct {
-	*minConn
-	valid bool
-}
-
-func (c *validConn) IsValid() bool { return c.valid && c.minConn.IsValid() }
-
-func TestUserConnPipelines(t *testing.T) {
+// The first pipeline of a pooled connection reads the session facts and probes the server on that connection;
+// later ones send their batch only.
+func TestPooledConnectionPipelines(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	ops := func() []genrt.PipelineOp { return selUpdOps(nil, nil) }
-	facts := func() resp { return resp{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))} }
-	// a later companion: the connector has probed already, init reads the session facts only
-	next := func(batches ...resp) *validConn {
-		return &validConn{minConn: &minConn{script: append([]resp{facts()}, batches...)}, valid: true}
-	}
-	ok := func() resp { return resp{rows: okSets()} }
-
-	// the first pipeline opens the companion; the pooled connection sends nothing; the next one reuses it
-	user := &minConn{}
-	first := &validConn{minConn: capableConn(), valid: true}
-	first.script = append(first.script, ok(), ok())
-	multi := &seqConnector{conns: []driver.Conn{first}}
-	u := &userConn{Conn: user, c: &connector{loc: time.UTC, multi: multi}}
-	for i := 0; i < 2; i++ {
-		if err := u.ExecTxPipeline(ctx, nil, ops()); err != nil {
+	mc := capableConn()
+	mc.script = append(mc.script, resp{rows: okSets()}, resp{rows: okSets()})
+	cn := unready(&connector{loc: time.UTC}, mc)
+	for i, opts := range []*sql.TxOptions{nil, {ReadOnly: true}} {
+		if err := cn.ExecTxPipeline(ctx, opts, selUpdOps(nil, nil)); err != nil {
 			t.Fatalf("pipeline %d: %v", i, err)
 		}
 	}
-	if multi.n != 1 || len(user.log()) != 0 || len(first.log()) != 6 { // init, the three probes, two batches
-		t.Fatalf("companions opened %d, user queries %q, companion queries %d", multi.n, user.log(), len(first.log()))
-	}
-	// a companion the driver reports closed is replaced before anything is sent
-	first.valid = false
-	second := next(ok())
-	multi.conns = []driver.Conn{second}
-	if err := u.ExecTxPipeline(ctx, nil, ops()); err != nil || multi.n != 2 || !first.closed || len(second.log()) != 2 {
-		t.Fatalf("err = %v, opened = %d, old closed = %v, new queries = %d", err, multi.n, first.closed, len(second.log()))
-	}
-	// the driver refusing to send (driver.ErrBadConn: a dead socket found before writing) retries once on a new companion...
-	second.script = []resp{{err: driver.ErrBadConn}}
-	third := next(ok())
-	multi.conns = []driver.Conn{third}
-	if err := u.ExecTxPipeline(ctx, nil, ops()); err != nil || multi.n != 3 || !second.closed || u.pipe.Conn != third {
-		t.Fatalf("err = %v, opened = %d, old closed = %v", err, multi.n, second.closed)
-	}
-	// ...and then gives up to the sequential path
-	third.script = []resp{{err: driver.ErrBadConn}}
-	fourth := next(resp{err: driver.ErrBadConn})
-	multi.conns = []driver.Conn{fourth}
-	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) || !errors.Is(err, driver.ErrBadConn) || isCommitError(err) || u.pipe != nil {
-		t.Fatalf("err = %v", err)
-	}
-	// a batch that breaks the companion (the driver marks it invalid) drops it
-	fifth := next()
-	fifth.route = func(q string) (driver.Rows, error, bool) {
-		if strings.HasPrefix(q, "SET @sqlgen_p=-1;") {
-			fifth.valid = false
-			return nil, errTransport, true
-		}
-		return nil, nil, false
-	}
-	multi.conns = []driver.Conn{fifth}
-	if err := u.ExecTxPipeline(ctx, nil, ops()); !isCommitError(err) || u.pipe != nil || !fifth.closed {
-		t.Fatalf("err = %v, companion kept = %v", err, u.pipe != nil)
-	}
-	// a companion that cannot be opened: the sequential path
-	if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) || !errors.Is(err, errTransport) || u.pipe != nil {
-		t.Fatalf("no companion can be opened: err = %v", err)
-	}
-	// closing the pooled connection closes its companion
-	sixth := next(ok())
-	multi.conns = []driver.Conn{sixth}
-	if err := u.ExecTxPipeline(ctx, &sql.TxOptions{ReadOnly: true}, ops()); err != nil {
-		t.Fatal(err)
-	}
-	if err := u.Close(); err != nil || !user.closed || !sixth.closed || u.pipe != nil {
-		t.Fatalf("Close = %v, user closed = %v, companion closed = %v", err, user.closed, sixth.closed)
-	}
-	if err := (&userConn{Conn: &minConn{}}).Close(); err != nil {
-		t.Fatalf("Close without a companion = %v", err)
+	q := mc.log() // the session facts, four probes, two batches
+	if len(q) != 7 || !strings.Contains(q[5], "START TRANSACTION;") || !strings.Contains(q[6], "READ ONLY") {
+		t.Fatalf("queries = %q", q)
 	}
 
-	// a server that cannot run pipelines: declined before anything is opened or sent
-	refusing := &minConn{script: []resp{{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))}, {err: myErr(1064)}}}
-	multi = &seqConnector{conns: []driver.Conn{refusing}}
-	u = &userConn{Conn: &minConn{}, c: &connector{loc: time.UTC, multi: multi}}
-	for i := 0; i < 2; i++ {
-		if err := u.ExecTxPipeline(ctx, nil, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) {
+	// a server that cannot run pipelines is asked once, and the connection is kept for the caller's statements
+	mc = &minConn{script: []resp{{rows: factsRows()}, {err: myErr(1064)}}}
+	cn = unready(&connector{loc: time.UTC}, mc)
+	for i := range 2 {
+		if err := cn.ExecTxPipeline(ctx, nil, selUpdOps(nil, nil)); !errors.Is(err, errNotCapable) {
 			t.Fatalf("not capable, pipeline %d: %v", i, err)
 		}
 	}
-	if multi.n != 1 || !refusing.closed {
-		t.Fatalf("a refused probe must close its companion and open no more: opened %d", multi.n)
+	if len(mc.log()) != 2 || mc.closed {
+		t.Fatalf("queries = %q, closed = %v", mc.log(), mc.closed)
 	}
 }
 
@@ -1068,7 +974,7 @@ func TestForwardingToABasicDriverConn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mc := &minConn{}
-	cn := &userConn{Conn: mc, c: &connector{}}
+	cn := unready(&connector{single: true}, mc)
 	if _, err := cn.ExecContext(ctx, "x", nil); !errors.Is(err, driver.ErrSkip) {
 		t.Fatalf("ExecContext = %v", err)
 	}
@@ -1081,22 +987,12 @@ func TestForwardingToABasicDriverConn(t *testing.T) {
 	if err := cn.CheckNamedValue(&driver.NamedValue{}); !errors.Is(err, driver.ErrSkip) {
 		t.Fatalf("CheckNamedValue = %v", err)
 	}
-	// BeginTx falls back to the driver's own Begin
-	if tx, err := cn.BeginTx(ctx, driver.TxOptions{}); err != nil || tx.Commit() != nil {
-		t.Fatalf("BeginTx = %v", err)
+	if closed := false; !(&conn{Conn: connNoQuery{&closed}}).IsValid() {
+		t.Fatal("a driver that cannot tell is taken to be valid")
 	}
-	mc.beginE = errTransport
-	if _, err := cn.BeginTx(ctx, driver.TxOptions{}); !errors.Is(err, errTransport) {
-		t.Fatalf("BeginTx = %v", err)
-	}
-	// QueryContext goes straight through, or is skipped without driver support
 	mc.script = []resp{{rows: rowsOf(one(int64(1)))}}
 	if r, err := cn.QueryContext(ctx, "SELECT 1", nil); err != nil || r == nil {
 		t.Fatalf("QueryContext = %v, %v", r, err)
-	}
-	closed := false
-	if _, err := (&userConn{Conn: connNoQuery{&closed}}).QueryContext(ctx, "SELECT 1", nil); !errors.Is(err, driver.ErrSkip) {
-		t.Fatalf("QueryContext without driver support = %v", err)
 	}
 }
 
@@ -1104,7 +1000,7 @@ func TestForwardingToADriverConnWithEveryInterface(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fc := &fullConn{minConn: &minConn{}, valid: true}
-	cn := &userConn{Conn: fc, c: &connector{}}
+	cn := &conn{Conn: fc, qc: fc, c: &connector{single: true}}
 	if _, err := cn.ExecContext(ctx, "x", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -1136,15 +1032,17 @@ func TestExecGuards(t *testing.T) {
 	cn := newConn(mc)
 	bad := ops()
 	bad[1].Args = []any{make(chan int), int64(1)}
-	if err := cn.exec(ctx, nil, bad); !errors.Is(err, genrt.ErrWireNotApplicable) {
+	if err := cn.ExecTxPipeline(ctx, nil, bad); !errors.Is(err, genrt.ErrWireNotApplicable) {
 		t.Fatalf("render error: %v", err)
 	}
-	if err := cn.exec(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) {
+	err := cn.ExecTxPipeline(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable}, ops())
+	if !errors.Is(err, genrt.ErrWireNotApplicable) {
 		t.Fatalf("isolation: %v", err)
 	}
 	// oversized batch
 	cn.maxPacket = 64
-	if err := cn.exec(ctx, nil, ops()); !errors.Is(err, genrt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "max_allowed_packet") {
+	err = cn.ExecTxPipeline(ctx, nil, ops())
+	if !errors.Is(err, genrt.ErrWireNotApplicable) || !strings.Contains(err.Error(), "max_allowed_packet") {
 		t.Fatalf("oversized: %v", err)
 	}
 	if len(mc.log()) != 0 {
@@ -1163,7 +1061,7 @@ func TestSendDeliversRowsAndCounts(t *testing.T) {
 	mc := &minConn{script: []resp{{rows: okSets()}}}
 	cn := newConn(mc)
 	ops := selUpdOps(nil, &scanned)
-	if err := cn.exec(ctx, nil, ops); err != nil {
+	if err := cn.ExecTxPipeline(ctx, nil, ops); err != nil {
 		t.Fatal(err)
 	}
 	if scanned != 2 || ops[0].RowCount != 2 || ops[1].RowCount != 1 {
@@ -1183,7 +1081,7 @@ func TestSendAssertionFailure(t *testing.T) {
 	// own transaction: the batch rolled itself back; the error carries the counts
 	mc := &minConn{script: []resp{{rows: failing()}}}
 	ops := selUpdOps(nil, nil)
-	err := newConn(mc).exec(ctx, nil, ops)
+	err := newConn(mc).ExecTxPipeline(ctx, nil, ops)
 	var ae *sqlgen.AssertionError
 	if !errors.As(err, &ae) || ae.Statement != "Upd" || ae.Want != 1 || ae.Got != 0 || !ae.GotKnown || ops[1].Err != err {
 		t.Fatalf("err = %v (%+v)", err, ae)
@@ -1203,7 +1101,7 @@ func TestSendAbort(t *testing.T) {
 	abortOp := genrt.PipelineOp{Desc: &genrt.QueryDescriptor{Name: "Abort"}, Decorators: genrt.OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: stop}
 	mc := &minConn{script: []resp{{rows: rowsOf(sumSet(int64(0)))}}}
 	ops := []genrt.PipelineOp{abortOp}
-	err := newConn(mc).exec(ctx, nil, ops)
+	err := newConn(mc).ExecTxPipeline(ctx, nil, ops)
 	if err != stop || ops[0].Err != stop {
 		t.Fatalf("err = %v", err)
 	}
@@ -1230,7 +1128,7 @@ func TestSendProtocolAnomalies(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// own transaction: the outcome of the COMMIT is unknown
 			mc := &minConn{script: []resp{{rows: tc.rows()}}}
-			err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil))
+			err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(nil, nil))
 			if err == nil || !strings.Contains(err.Error(), tc.wantMessage) || !isCommitError(err) {
 				t.Fatalf("own tx: err = %v (commit error: %v), want %q", err, isCommitError(err), tc.wantMessage)
 			}
@@ -1293,7 +1191,7 @@ func TestFailureBehindTheEndOfABatch(t *testing.T) {
 				t.Parallel()
 				// a server error makes fail ask where the batch was: at its COMMIT
 				mc := &minConn{script: []resp{{rows: c.rows()}, {rows: rowsOf(one(int64(2)))}}}
-				err := newConn(mc).exec(ctx, nil, c.ops())
+				err := newConn(mc).ExecTxPipeline(ctx, nil, c.ops())
 				if got := errors.Is(err, sqlgen.ErrCommittedResultUnreadable); got != (c.want == committed) {
 					t.Fatalf("err = %v: reported committed %v", err, got)
 				}
@@ -1347,7 +1245,7 @@ func TestUnreadableSummaryBehindAPlainCommit(t *testing.T) {
 			ops := selUpdOps(c.scanErr, nil)
 			ops[1].Decorators.AssertRows = -1
 			mc := &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(1)}), c.summary)}}}
-			err := newConn(mc).exec(context.Background(), nil, ops)
+			err := newConn(mc).ExecTxPipeline(context.Background(), nil, ops)
 			if !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !strings.Contains(err.Error(), c.want) || isCommitError(err) {
 				t.Fatalf("err = %v", err)
 			}
@@ -1366,7 +1264,7 @@ func TestReplyWithoutAnyResultSet(t *testing.T) {
 			ops := selUpdOps(nil, nil)[1:] // an UPDATE only: the summary is the batch's one result set
 			ops[0].Decorators.AssertRows = assert
 			mc := &minConn{script: []resp{{rows: rowsOf(fset{})}, {rows: rowsOf(one(int64(0)))}}}
-			err := newConn(mc).exec(context.Background(), nil, ops)
+			err := newConn(mc).ExecTxPipeline(context.Background(), nil, ops)
 			log := mc.log()
 			if !errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) || errors.Is(err, sqlgen.ErrCommittedResultUnreadable) ||
 				!strings.Contains(err.Error(), "no summary row") || genrt.IsRetryableTxError(err, false) ||
@@ -1377,10 +1275,9 @@ func TestReplyWithoutAnyResultSet(t *testing.T) {
 	}
 }
 
-// A companion found broken before anything was sent is replaced and the batch sent. Once the batch was sent, its
-// COMMIT included, a lost connection never makes it go out again, whatever error says so: neither the driver, nor
-// the sequential path, nor the retry policy of the transaction, which runs a connection lost ahead of a COMMIT
-// again.
+// Once the batch was sent, its COMMIT included, a lost connection never makes it go out again, whatever error says
+// so: neither the driver, nor the sequential path, nor the retry policy of the transaction, which runs a connection
+// lost ahead of a COMMIT again.
 func TestLostConnectionBehindASentBatchIsNotResent(t *testing.T) {
 	t.Parallel()
 	insert := &genrt.QueryDescriptor{Name: "Ins", StmtID: 1, StmtVerb: genrt.VerbInsert, StaticSQL: "INSERT INTO t VALUES (1)", Segments: []string{"INSERT INTO t VALUES (1)"}}
@@ -1409,18 +1306,14 @@ func TestLostConnectionBehindASentBatchIsNotResent(t *testing.T) {
 			}
 			t.Run(name+", "+lost.Error(), func(t *testing.T) {
 				t.Parallel()
-				first := &validConn{minConn: capableConn(), valid: true}
+				first := capableConn()
 				first.script = append(first.script, fault.script(lost)...)
-				companions := []*validConn{first}
-				multi := &seqConnector{conns: []driver.Conn{first}}
+				conns := []*minConn{first}
 				for range 2 { // for the attempts that must not come
-					facts := resp{rows: rowsOf(one(int64(1<<20), []byte("utf8mb4"), []byte("8.4.0")))}
-					c := &validConn{minConn: &minConn{script: append([]resp{facts}, fault.script(lost)...)}, valid: true}
-					companions, multi.conns = append(companions, c), append(multi.conns, c)
+					conns = append(conns, &minConn{script: append([]resp{{rows: factsRows()}}, fault.script(lost)...)})
 				}
-				user := &minConn{}
-				db := sql.OpenDB(fakeConnector{conn: &userConn{Conn: user, c: &connector{loc: time.UTC, multi: multi}}})
-				t.Cleanup(func() { _ = db.Close() })
+				pool := &seqConnector{conns: []driver.Conn{conns[0], conns[1], conns[2]}}
+				db := openFake(t, &connector{base: pool, loc: time.UTC})
 				cache := genrt.NewStmtCache()
 				t.Cleanup(func() { _ = cache.Close() })
 				attempts := 0
@@ -1434,8 +1327,9 @@ func TestLostConnectionBehindASentBatchIsNotResent(t *testing.T) {
 					errors.Is(err, sqlgen.ErrCommittedResultUnreadable) != fault.committed || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) == fault.committed {
 					t.Fatalf("err = %v, want committed %v, else unknown", err, fault.committed)
 				}
-				batches, recoveries := 0, 0
-				for _, c := range companions {
+				batches, recoveries, sequential := 0, 0, 0
+				for _, c := range conns {
+					sequential += c.begins
 					for _, q := range c.log() {
 						switch {
 						case strings.HasPrefix(q, "SET @sqlgen_p=-1;"):
@@ -1449,8 +1343,9 @@ func TestLostConnectionBehindASentBatchIsNotResent(t *testing.T) {
 				if fault.answered { // the server's error: the recovery must have gone out, to find the loss
 					want = 1
 				}
-				if attempts != 1 || batches != 1 || recoveries != want || len(user.log()) != 0 {
-					t.Fatalf("%d attempts, %d batches, %d recoveries, %q on the pooled connection (err %v)", attempts, batches, recoveries, user.log(), err)
+				if attempts != 1 || batches != 1 || recoveries != want || sequential != 0 {
+					t.Fatalf("%d attempts, %d batches, %d recoveries, %d sequential transactions (err %v)",
+						attempts, batches, recoveries, sequential, err)
 				}
 			})
 		}
@@ -1466,7 +1361,7 @@ func TestSendScanErrorIsNotACommitError(t *testing.T) {
 	scanErr := errors.New("fake: scan")
 	var scanned int64
 	mc := &minConn{script: []resp{{rows: okSets()}}}
-	err := newConn(mc).exec(ctx, nil, selUpdOps(scanErr, &scanned))
+	err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(scanErr, &scanned))
 	if !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
 		t.Fatalf("committed: err = %v", err)
 	}
@@ -1475,8 +1370,28 @@ func TestSendScanErrorIsNotACommitError(t *testing.T) {
 	}
 	// the assertion of the update failed: rolled back
 	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(10)}), sumSet(int64(1), int64(0)))}}}
-	if err := newConn(mc).exec(ctx, nil, selUpdOps(scanErr, nil)); err != scanErr {
+	if err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(scanErr, nil)); err != scanErr {
 		t.Fatalf("rolled back: err = %v", err)
+	}
+}
+
+// A context that ends once the batch is answered stops the reading of its rows, not the commit that the server
+// confirmed.
+func TestContextEndingWhileTheAnswersAreRead(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var scanned int64 = -1
+	mc := &minConn{route: func(string) (driver.Rows, error, bool) {
+		cancel()
+		return okSets(), nil, true
+	}}
+	err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(nil, &scanned))
+	if !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !errors.Is(err, context.Canceled) || isCommitError(err) {
+		t.Fatalf("err = %v", err)
+	}
+	if scanned != -1 || len(mc.log()) != 1 || mc.closed {
+		t.Fatalf("scanned %d, queries %q, closed %v", scanned, mc.log(), mc.closed)
 	}
 }
 
@@ -1498,7 +1413,7 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 	r := rowsOf(selSet([]driver.Value{int64(1), int64(1)}), selSet([]driver.Value{int64(2), int64(2)}))
 	mc := &minConn{script: []resp{{rows: r}}}
 	cn := newConn(mc)
-	if err := cn.exec(ctx, nil, mk()); !errors.Is(err, scanErr) {
+	if err := cn.ExecTxPipeline(ctx, nil, mk()); !errors.Is(err, scanErr) {
 		t.Fatalf("err = %v", err)
 	}
 	if r.cur != 1 || second != 0 || !r.closed {
@@ -1510,31 +1425,32 @@ func TestScanErrorDrainsTheRemainingResultSets(t *testing.T) {
 	ops[0].ScanWireRows = scanFn(nil, nil)
 	mc = &minConn{script: []resp{{rows: r}}}
 	cn = newConn(mc)
-	if err := cn.exec(ctx, nil, ops); err != nil || second != 1 || ops[1].RowCount != 1 {
+	if err := cn.ExecTxPipeline(ctx, nil, ops); err != nil || second != 1 || ops[1].RowCount != 1 {
 		t.Fatalf("err = %v, scanned = %d", err, second)
 	}
 	r = rowsOf(selSet(), selSet())
 	r.closeErr = errTransport
 	mc = &minConn{script: []resp{{rows: r}}}
 	cn = newConn(mc)
-	if err := cn.exec(ctx, nil, mk()); !errors.Is(err, errTransport) {
+	if err := cn.ExecTxPipeline(ctx, nil, mk()); !errors.Is(err, errTransport) {
 		t.Fatalf("err = %v", err)
 	}
 	// without summary: the next result set is missing
 	mc = &minConn{script: []resp{{rows: rowsOf(selSet())}}}
 	cn = newConn(mc)
-	if err := cn.exec(ctx, nil, mk()); err == nil || !strings.Contains(err.Error(), "fewer result sets") {
+	if err := cn.ExecTxPipeline(ctx, nil, mk()); err == nil || !strings.Contains(err.Error(), "fewer result sets") {
 		t.Fatalf("err = %v", err)
 	}
 	// with a summary the scan error of the first set wins over everything after it
 	withSummary := selUpdOps(scanErr, nil)
 	mc = &minConn{script: []resp{{rows: okSets()}}}
-	if err := newConn(mc).exec(ctx, nil, withSummary); !errors.Is(err, scanErr) {
+	if err := newConn(mc).ExecTxPipeline(ctx, nil, withSummary); !errors.Is(err, scanErr) {
 		t.Fatalf("err = %v", err)
 	}
 	// without summary, in a transaction of its own: the plain COMMIT answered, the batch committed
 	mc = &minConn{script: []resp{{rows: rowsOf(selSet([]driver.Value{int64(1), int64(1)}), selSet([]driver.Value{int64(2), int64(2)}))}}}
-	if err := newConn(mc).exec(ctx, nil, mk()); !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
+	err := newConn(mc).ExecTxPipeline(ctx, nil, mk())
+	if !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) || !errors.Is(err, scanErr) || isCommitError(err) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -1549,7 +1465,7 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 		wantCommit bool
 		wantErrOp  int // -1: none
 		queries    int
-		closed     bool // the position is unknown: the companion is closed, which rolls the transaction back
+		closed     bool // the position is unknown: the connection is closed, which rolls the transaction back
 	}{
 		{"error of the first operation", []resp{pRow(int64(0))}, false, 0, 2, false},
 		{"error of the second operation", []resp{pRow(int64(1))}, false, 1, 2, false},
@@ -1569,7 +1485,7 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 			dbErr := myErr(1062)
 			mc := &minConn{script: append([]resp{{err: dbErr}}, tc.recovery...)}
 			ops := selUpdOps(nil, nil)
-			err := newConn(mc).exec(ctx, nil, ops)
+			err := newConn(mc).ExecTxPipeline(ctx, nil, ops)
 			if !isMySQL(err, 1062) {
 				t.Fatalf("err = %v", err)
 			}
@@ -1586,7 +1502,7 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 				t.Fatalf("queries = %q", q[1:])
 			}
 			if mc.closed != tc.closed {
-				t.Fatalf("companion closed = %v, want %v", mc.closed, tc.closed)
+				t.Fatalf("connection closed = %v, want %v", mc.closed, tc.closed)
 			}
 		})
 	}
@@ -1598,7 +1514,7 @@ func TestFailRecoversAndAttributes(t *testing.T) {
 		return ops
 	}
 	mc := &minConn{script: []resp{{err: myErr(1062)}, pRow(int64(1))}}
-	if err := newConn(mc).exec(ctx, nil, noGuard()); !isMySQL(err, 1062) {
+	if err := newConn(mc).ExecTxPipeline(ctx, nil, noGuard()); !isMySQL(err, 1062) {
 		t.Fatal(err)
 	}
 	if q := mc.log(); q[1] != "ROLLBACK;SELECT @sqlgen_p;" {
@@ -1610,7 +1526,7 @@ func TestTransportErrorIsACommitError(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	mc := &minConn{script: []resp{{err: errTransport}}}
-	err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil))
+	err := newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(nil, nil))
 	if !isCommitError(err) || !errors.Is(err, errTransport) {
 		t.Fatalf("own tx: %v", err)
 	}
@@ -1620,7 +1536,8 @@ func TestTransportErrorIsACommitError(t *testing.T) {
 	// a canceled context is a non-server error as well; the driver keeps the connection, on which the transaction is
 	// rolled back
 	mc = &minConn{script: []resp{{err: context.Canceled}, {rows: rowsOf(one(int64(0)))}}}
-	if err := newConn(mc).exec(ctx, nil, selUpdOps(nil, nil)); !isCommitError(err) || !errors.Is(err, context.Canceled) {
+	err = newConn(mc).ExecTxPipeline(ctx, nil, selUpdOps(nil, nil))
+	if !isCommitError(err) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled: %v", err)
 	}
 	if log := mc.log(); len(log) != 2 || !strings.HasPrefix(log[1], "ROLLBACK;") || mc.closed {
@@ -1679,7 +1596,7 @@ func TestReturningStatementTrimsTheCounter(t *testing.T) {
 	)}}}
 	cn := newConn(mc)
 	cn.c.returning = true
-	if err := cn.exec(ctx, nil, ops); err != nil {
+	if err := cn.ExecTxPipeline(ctx, nil, ops); err != nil {
 		t.Fatal(err)
 	}
 	if ops[0].RowCount != 1 {
@@ -1687,7 +1604,7 @@ func TestReturningStatementTrimsTheCounter(t *testing.T) {
 	}
 	// without RETURNING support the batch cannot be expressed
 	cn.c.returning = false
-	if err := cn.exec(ctx, nil, ops); !errors.Is(err, genrt.ErrWireNotApplicable) {
+	if err := cn.ExecTxPipeline(ctx, nil, ops); !errors.Is(err, genrt.ErrWireNotApplicable) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -1723,7 +1640,7 @@ func TestProbeForwardingVerdicts(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("probe err = %v, want error: %v", err, tc.wantErr)
 			}
-			ok, _, _, fwd, _ := c.capable()
+			ok, _, _, fwd, _, _ := c.capable()
 			if c.state != tc.wantState || ok != (tc.wantState == capYes) || fwd != tc.wantFwd {
 				t.Fatalf("state = %v capable = %v forward = %v", c.state, ok, fwd)
 			}
@@ -1731,17 +1648,587 @@ func TestProbeForwardingVerdicts(t *testing.T) {
 	}
 }
 
-// The runtime reads a capability from its method being there, so an absent one is part of the contract: a
-// pipeline in the caller's transaction runs sequentially (no wire.Pipeliner), and nothing is described. The
-// present ones are asserted next to userConn.
-func TestUserConnLacks(t *testing.T) {
+// The runtime reads a capability from its method being there, so an absent one is part of the contract: nothing is
+// described. The present ones are asserted next to conn.
+func TestConnDescribesNothing(t *testing.T) {
 	t.Parallel()
-	var c any = (*userConn)(nil)
-	_, plain := c.(wire.Pipeliner)
-	_, preamble := c.(wire.PreamblePipeliner)
-	_, describes := c.(wire.ParamDescriber)
-	if plain || preamble || describes {
-		t.Errorf("userConn implements Pipeliner %t, PreamblePipeliner %t, ParamDescriber %t",
-			plain, preamble, describes)
+	if _, ok := any((*conn)(nil)).(wire.ParamDescriber); ok {
+		t.Error("conn implements ParamDescriber")
+	}
+}
+
+// The probe of SAVEPOINT and RELEASE SAVEPOINT says whether batches run in a transaction of the caller's: success
+// inside a transaction or 1305 (the savepoint is gone at once: no transaction is open) say yes; success outside one
+// (autocommit off, a proxy that ignores savepoints there) or any other server error no; an error that is not the
+// server's leaves everything unknown.
+func TestProbeOfTxBatches(t *testing.T) {
+	t.Parallel()
+	closing := func(err error) func() (driver.Rows, error) {
+		return func() (driver.Rows, error) {
+			r := rowsOf(fset{})
+			r.closeErr = err
+			return r, nil
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		inTx      bool
+		tp        func() (driver.Rows, error)
+		txBatches bool
+		state     capState
+	}{
+		{"run inside a transaction", true, closing(nil), true, capYes},
+		{"run outside one", false, closing(nil), false, capYes},
+		{"1305 outside one", false, probeFails(myErr(1305)), true, capYes},
+		{"1305 inside one (the server ended it)", true, probeFails(myErr(1305)), true, capYes},
+		{"1305 when closed", false, closing(myErr(1305)), true, capYes},
+		{"refused (a proxy)", false, probeFails(myErr(1064)), false, capYes},
+		{"the catch-all of TiDB and Vitess", true, probeFails(myErr(1105)), false, capYes},
+		{"refused when closed", false, closing(myErr(1295)), false, capYes},
+		{"transport error", false, probeFails(errTransport), false, capUnknown},
+		{"an unusable connection", false, probeFails(driver.ErrBadConn), false, capUnknown},
+		{"the probe ran out of time", false, probeFails(context.DeadlineExceeded), false, capUnknown},
+		{"transport error when closed", false, closing(errTransport), false, capUnknown},
+	} {
+		c, cn, mc := probeConn(func() (driver.Rows, error) { return goodProbe(), nil })
+		cn.inTx = tc.inTx
+		mc.tp = tc.tp
+		err := c.probe(context.Background(), cn, "8.4.0")
+		_, _, _, _, _, txBatches := c.capable()
+		if (err != nil) != (tc.state == capUnknown) || c.state != tc.state || txBatches != tc.txBatches {
+			t.Errorf("%s: err = %v, state %v, txBatches %v", tc.name, err, c.state, txBatches)
+		}
+	}
+}
+
+// ---- the guard against stacked statements ----
+
+// Over every text of up to four of these symbols: on a connector that keeps the caller's statements single, a text
+// stacks exactly when something but ASCII white space follows its first ';'. On one whose caller turned
+// multiStatements on, nothing does.
+func TestStacksOfEveryShortText(t *testing.T) {
+	t.Parallel()
+	single, multi := &connector{single: true, interpolate: true}, &connector{interpolate: true}
+	symbols := []string{"a", ";", " ", "\t", "\n", "\r", "\v", "\f", "'", "-", "\x00", " "}
+	var walk func(q string, more int)
+	walk = func(q string, more int) {
+		_, behind, found := strings.Cut(q, ";")
+		want := found && strings.Trim(behind, " \t\n\r\v\f") != ""
+		if got := single.stacks(q, nil); got != want || multi.stacks(q, nil) {
+			t.Fatalf("stacks(%q) = %v, want %v (multiStatements: %v)", q, got, want, multi.stacks(q, nil))
+		}
+		if more == 0 {
+			return
+		}
+		for _, s := range symbols {
+			walk(q+s, more-1)
+		}
+	}
+	walk("", 4)
+}
+
+// With interpolateParams an argument becomes part of the text: one that holds a ';', or is of a type the guard does
+// not know, stacks. Without it the driver binds arguments through a prepared statement.
+func TestStacksArguments(t *testing.T) {
+	t.Parallel()
+	type name string
+	for _, tc := range []struct {
+		args   []any
+		stacks bool
+	}{
+		{nil, false},
+		{[]any{nil, int64(1), uint64(2), 1.5, true, time.Unix(0, 0)}, false},
+		{[]any{"plain", []byte("bytes"), json.RawMessage(`{"a":1}`)}, false},
+		{[]any{"a;b"}, true},
+		{[]any{[]byte(";")}, true},
+		{[]any{json.RawMessage(`";"`)}, true},
+		{[]any{int(1)}, true},
+		{[]any{name("plain")}, true},
+		{[]any{struct{}{}}, true},
+		{[]any{int64(1), "ok", "; DROP TABLE t"}, true},
+	} {
+		args := make([]driver.NamedValue, len(tc.args))
+		for i, v := range tc.args {
+			args[i] = driver.NamedValue{Ordinal: i + 1, Value: v}
+		}
+		const q = "SELECT ?;"
+		if got := (&connector{single: true, interpolate: true}).stacks(q, args); got != tc.stacks {
+			t.Errorf("interpolated %#v: stacks = %v", tc.args, got)
+		}
+		if (&connector{single: true}).stacks(q, args) || (&connector{interpolate: true}).stacks(q, args) {
+			t.Errorf("%#v stacks although bound by the server, or allowed by the caller", tc.args)
+		}
+	}
+}
+
+// A statement that could stack is handed back to database/sql (driver.ErrSkip), which prepares it: nothing of it
+// reaches the driver's text protocol.
+func TestStackedStatementsAreSkipped(t *testing.T) {
+	t.Parallel()
+	semicolon := []driver.NamedValue{{Ordinal: 1, Value: "a;b"}}
+	for _, tc := range []struct {
+		name    string
+		query   string
+		args    []driver.NamedValue
+		skipped bool
+	}{
+		{"one statement", "DELETE FROM t", nil, false},
+		{"a trailing ';'", "DELETE FROM t; \n", nil, false},
+		{"two statements", "SELECT 1; DELETE FROM t", nil, true},
+		{"an argument with ';'", "SELECT ?", semicolon, true},
+	} {
+		fc := &fullConn{minConn: &minConn{script: []resp{{rows: rowsOf(one(int64(1)))}}}}
+		cn := &conn{Conn: fc, qc: fc, c: &connector{single: true, interpolate: true}}
+		_, eerr := cn.ExecContext(context.Background(), tc.query, tc.args)
+		_, qerr := cn.QueryContext(context.Background(), tc.query, tc.args)
+		sent := slices.Concat(fc.calls, fc.log())
+		if tc.skipped {
+			if eerr != driver.ErrSkip || qerr != driver.ErrSkip || len(sent) != 0 {
+				t.Errorf("%s: %v, %v, sent %q", tc.name, eerr, qerr, sent)
+			}
+		} else if eerr != nil || qerr != nil || !slices.Equal(sent, []string{"exec:" + tc.query, tc.query}) {
+			t.Errorf("%s: %v, %v, sent %q", tc.name, eerr, qerr, sent)
+		}
+	}
+}
+
+// A statement declined for its ';' that the server does not prepare (1295) fails with an *UnpreparableError naming
+// the way out, which still unwraps to the server's error. Any other failure, or a statement prepared without being
+// declined first (an explicit Prepare, which go-sql-driver refuses the same way), is the driver's error as it is.
+func TestUnpreparableDeclinedStatement(t *testing.T) {
+	t.Parallel()
+	const routine = "CREATE PROCEDURE p() BEGIN DO 1; DO 2; END"
+	exec := func(c *conn) error { _, err := c.ExecContext(context.Background(), routine, nil); return err }
+	query := func(c *conn) error { _, err := c.QueryContext(context.Background(), routine, nil); return err }
+	none := func(*conn) error { return driver.ErrSkip }
+	for _, tc := range []struct {
+		name    string
+		decline func(*conn) error
+		query   string
+		prepE   error
+		hinted  bool
+	}{
+		{"declined by Exec", exec, routine, myErr(1295), true},
+		{"declined by Query", query, routine, myErr(1295), true},
+		{"prepared without a decline", none, routine, myErr(1295), false},
+		{"another statement prepared", exec, "DO 1; DO 2", myErr(1295), false},
+		{"another server error", exec, routine, myErr(1064), false},
+		{"not the server's error", exec, routine, errTransport, false},
+	} {
+		mc := &minConn{prepE: tc.prepE}
+		cn := &conn{Conn: mc, qc: mc, c: &connector{single: true}}
+		if err := tc.decline(cn); err != driver.ErrSkip {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		_, err := cn.PrepareContext(context.Background(), tc.query)
+		var ue *UnpreparableError
+		var me *mysql.MySQLError
+		mine := errors.As(tc.prepE, &me)
+		if errors.As(err, &ue) != tc.hinted || !errors.Is(err, tc.prepE) || errors.As(err, &me) != mine {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if tc.hinted && (me.Number != 1295 || !strings.Contains(err.Error(), "multiStatements")) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if cn.declined != "" {
+			t.Errorf("%s: the decline outlives the prepare", tc.name)
+		}
+	}
+}
+
+// ---- transactions of the caller's ----
+
+// A connection knows whether a transaction begun through database/sql is open on it, until its Commit or Rollback,
+// whatever they return: only then does it run batches in it, and only outside one batches of their own transaction.
+func TestTransactionsAreTracked(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	begins := map[string]func(*conn) (driver.Tx, error){
+		"Begin":   (*conn).Begin,
+		"BeginTx": func(c *conn) (driver.Tx, error) { return c.BeginTx(ctx, driver.TxOptions{}) },
+	}
+	ends := map[string]func(driver.Tx) error{"Commit": driver.Tx.Commit, "Rollback": driver.Tx.Rollback}
+	for beginName, begin := range begins {
+		for endName, end := range ends {
+			for _, endErr := range []error{nil, errTransport} {
+				name := fmt.Sprintf("%s, %s returns %v", beginName, endName, endErr)
+				mc := &minConn{endE: endErr}
+				cn := newConn(mc)
+				outside := func() {
+					t.Helper()
+					pre := &genrt.Preamble{SQL: []string{"SAVEPOINT a"}}
+					plain := cn.ExecPipeline(ctx, selUpdOps(nil, nil))
+					after := cn.ExecPipelineAfter(ctx, pre, selUpdOps(nil, nil))
+					for _, err := range []error{plain, after} {
+						declined := err == errNotInTx && errors.Is(err, genrt.ErrWireNotApplicable)
+						if !declined || pre.Sent || pre.Done != 0 {
+							t.Fatalf("%s, outside a transaction: %v, preamble %+v", name, err, pre)
+						}
+					}
+				}
+				outside()
+				tx, err := begin(cn)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+				err = cn.ExecTxPipeline(ctx, nil, selUpdOps(nil, nil))
+				if !errors.Is(err, genrt.ErrWireNotApplicable) {
+					t.Fatalf("%s: a batch of its own transaction inside the caller's: %v", name, err)
+				}
+				if err := end(tx); !errors.Is(err, endErr) {
+					t.Fatalf("%s: %v", name, err)
+				}
+				outside()
+				if len(mc.log()) != 0 {
+					t.Fatalf("%s: sent %q", name, mc.log())
+				}
+			}
+		}
+	}
+	// a transaction that did not begin is not open
+	basic := &minConn{beginE: errTransport}
+	full := &fullConn{minConn: &minConn{beginE: errTransport}}
+	for name, cn := range map[string]*conn{"Begin": newConn(basic), "BeginTx": {Conn: full}} {
+		if tx, err := cn.Begin(); !errors.Is(err, errTransport) || tx != nil || cn.inTx {
+			t.Errorf("%s fails: tx %v, err %v, in a transaction %v", name, tx, err, cn.inTx)
+		}
+	}
+}
+
+// inTx is a connection in a transaction of the caller's, on mc.
+func inTx(t *testing.T, mc *minConn) *conn {
+	t.Helper()
+	cn := newConn(mc)
+	if _, err := cn.Begin(); err != nil {
+		t.Fatal(err)
+	}
+	return cn
+}
+
+// guardMarkerRe matches the marker that the end of a batch raises for the failed assertion of operation 1, on a
+// server that cannot prepare ROLLBACK TO SAVEPOINT.
+var guardMarkerRe = regexp.MustCompile(`WHEN 1 THEN '(sg:[A-Za-z0-9_-]{11}:1)'`)
+
+// Every way a batch in a transaction of the caller's can end, for the batch of selUpdOps: what is reported and to
+// which operation, what else is sent, how much of the preamble is known to have run, and whether the connection is
+// kept or closed because what the batch left of the transaction is unknown.
+func TestBatchInACallersTransaction(t *testing.T) {
+	t.Parallel()
+	const (
+		recovery = "SELECT @sqlgen_p,@sqlgen_b;DEALLOCATE PREPARE sqlgen_s;"
+		undo     = "ROLLBACK TO SAVEPOINT sqlgen_sp_a0_1;RELEASE SAVEPOINT sqlgen_sp_a0_1;SELECT @sqlgen_f,@sqlgen_n1;"
+	)
+	type outcome uint8
+	const (
+		kept     outcome = iota // the connection stays in the transaction
+		lost                    // closed, the error wraps driver.ErrBadConn
+		unsent                  // driver.ErrBadConn as is: the driver sent nothing
+		declined                // nothing ran: ErrWireNotApplicable, the preamble unsent, the runtime goes on sequentially
+	)
+	scanErr := errors.New("fake: scan")
+	row := []driver.Value{int64(1), int64(10)}
+	answered := func(sets ...fset) func(string) resp {
+		return func(string) resp { return resp{rows: rowsOf(sets...)} }
+	}
+	okAnswer := func(string) resp { return resp{rows: okSets()} }
+	failed := func(err error) func(string) resp { return func(string) resp { return resp{err: err} } }
+	closeFails := func(err error, sets ...fset) func(string) resp {
+		return func(string) resp { return resp{rows: &frows{sets: sets, closeErr: err}} }
+	}
+	guardFailed := answered(selSet(row), sumSet(int64(1), int64(0)))
+	// behind the SELECT's rows, as the summary's result set is asked for
+	behindRows := func(err error) func(string) resp {
+		return answered(selSet(row), fset{cols: []string{"f", "n"}, nextErr: err})
+	}
+	marker := func(q string) error {
+		m := guardMarkerRe.FindStringSubmatch(q)
+		if m == nil {
+			return fmt.Errorf("no marker in %q", q)
+		}
+		return syntaxErrorNear(m[1])
+	}
+	raised := func(q string) resp { return behindRows(marker(q))(q) }
+	rows := func(sets ...fset) resp { return resp{rows: rowsOf(sets...)} }
+	at := func(p int64) []resp { return []resp{rows(one(p, int64(0)))} } // batch 0 of the connection
+	undone := []resp{rows(sumSet(int64(1), int64(0)))}
+	for _, tc := range []struct {
+		name     string
+		prepares bool // the server prepares ROLLBACK TO SAVEPOINT
+		dies     bool // the driver closes the connection as the batch fails
+		batch    func(q string) resp
+		behind   []resp // the answers to what is sent behind the batch
+		scanErr  error
+		wantErr  error  // errors.Is
+		wantNum  uint16 // the server's error number
+		wantText string // with wantErr and wantNum all zero: no error
+		wantOp   int    // the operation an error is stored in, -1 for none
+		then     []string
+		done     int // statements of the preamble known to have run
+		outcome  outcome
+	}{
+		{name: "success", batch: okAnswer, wantOp: -1, done: 2},
+		{name: "a failed assertion in the summary", prepares: true, batch: guardFailed,
+			wantErr: sqlgen.ErrAssertionFailed, wantOp: 1, done: 2},
+		{name: "a failed assertion in the summary, and rows that do not scan", prepares: true, batch: guardFailed,
+			scanErr: scanErr, wantErr: scanErr, wantOp: 1, done: 2},
+		{name: "rows that do not scan", batch: okAnswer, scanErr: scanErr, wantErr: scanErr, wantOp: -1, done: 2},
+
+		{name: "a raised guard is undone", batch: raised, behind: undone,
+			wantErr: sqlgen.ErrAssertionFailed, wantOp: 1, then: []string{undo}, done: 2},
+		{name: "a raised guard behind rows that do not scan", batch: raised, behind: undone, scanErr: scanErr,
+			wantErr: scanErr, wantOp: 1, then: []string{undo}, done: 2},
+		{name: "undoing a guard is refused", batch: raised, behind: []resp{{err: myErr(1305)}},
+			wantNum: 1305, wantOp: -1, then: []string{undo}, done: 2, outcome: lost},
+		{name: "undoing a guard loses the connection", batch: raised, behind: []resp{{err: errTransport}},
+			wantErr: errTransport, wantOp: -1, then: []string{undo}, done: 2, outcome: lost},
+		{name: "the undoing answers no summary", batch: raised, behind: []resp{rows(fset{cols: []string{"f", "n"}})},
+			wantErr: io.EOF, wantOp: -1, then: []string{undo}, done: 2, outcome: lost},
+		{name: "the undoing's summary names no failure", batch: raised,
+			behind:  []resp{rows(sumSet(int64(-1), int64(1)))},
+			wantErr: errUnexpectedAnswer, wantOp: -1, then: []string{undo}, done: 2, outcome: lost},
+		{name: "the undoing's summary is not readable", batch: raised, behind: []resp{rows(sumSet(int64(1), "x"))},
+			wantErr: errUnexpectedAnswer, wantOp: -1, then: []string{undo}, done: 2, outcome: lost},
+		{name: "the undoing's answer fails behind the summary", batch: raised,
+			behind:  []resp{{rows: &frows{sets: []fset{sumSet(int64(1), int64(0))}, closeErr: errTransport}}},
+			wantErr: errTransport, wantOp: 1, then: []string{undo}, done: 2, outcome: lost},
+		// only the end of the batch, behind every operation's rows, raises a guard
+		{name: "the marker ahead of the rows is a database error",
+			batch:  func(q string) resp { return resp{err: marker(q)} },
+			behind: at(0), wantNum: 1064, wantOp: 0, then: []string{recovery}, done: 2},
+
+		{name: "a database error of the first operation", batch: failed(myErr(1062)), behind: at(0),
+			wantNum: 1062, wantOp: 0, then: []string{recovery}, done: 2},
+		{name: "a database error of the second", batch: behindRows(myErr(1213)), behind: at(1),
+			wantNum: 1213, wantOp: 1, then: []string{recovery}, done: 2},
+		{name: "a database error while rows are streamed",
+			batch:  answered(fset{cols: []string{"id", "v"}, rowErr: myErr(1062)}),
+			behind: at(0), wantNum: 1062, wantOp: 0, then: []string{recovery}, done: 2},
+		{name: "a database error ahead of the operations", batch: failed(myErr(1062)), behind: at(-1),
+			wantNum: 1062, wantOp: -1, then: []string{recovery}, done: 2},
+		{name: "the first statement of the preamble fails", batch: failed(myErr(1062)), behind: at(-3),
+			wantNum: 1062, wantOp: -1, then: []string{recovery}},
+		{name: "the second statement of the preamble fails", batch: failed(myErr(1062)), behind: at(-4),
+			wantNum: 1062, wantOp: -1, then: []string{recovery}, done: 1},
+		// TiDB parses the whole text first: @sqlgen_b still names an earlier batch (or none), nothing ran
+		{name: "the server refused the whole text", batch: failed(myErr(1064)),
+			behind:  []resp{rows(one(int64(3), int64(7)))},
+			wantErr: genrt.ErrWireNotApplicable, wantOp: -1, then: []string{recovery}, outcome: declined},
+		{name: "the server refused the whole text of a first batch", batch: failed(myErr(1064)),
+			behind:  []resp{rows(one(nil, nil))},
+			wantErr: genrt.ErrWireNotApplicable, wantOp: -1, then: []string{recovery}, outcome: declined},
+		{name: "the server had rolled the transaction back", batch: failed(myErr(1305)), behind: at(-2),
+			wantNum: 1305, wantText: "no longer open", wantOp: -1, then: []string{recovery}, outcome: lost},
+		{name: "the end of the batch fails", batch: behindRows(myErr(1105)), behind: at(2),
+			wantNum: 1105, wantText: "end of the batch", wantOp: -1, then: []string{recovery}, done: 2, outcome: lost},
+		{name: "the recovery is refused", batch: failed(myErr(1062)), behind: []resp{{err: myErr(1317)}},
+			wantNum: 1062, wantOp: -1, then: []string{recovery}, outcome: lost},
+		{name: "the recovery loses the connection", batch: failed(myErr(1062)), behind: []resp{{err: errTransport}},
+			wantNum: 1062, wantOp: -1, then: []string{recovery}, outcome: lost},
+		{name: "the server's error ends the connection, which cannot be asked", dies: true, batch: failed(myErr(1053)),
+			wantNum: 1053, wantOp: -1, outcome: lost},
+		{name: "the recovery answers no position", batch: failed(myErr(1062)), behind: []resp{rows(one("x", int64(0)))},
+			wantNum: 1062, wantOp: -1, then: []string{recovery}, outcome: lost},
+
+		// nothing says how far the batch ran: no recovery
+		{name: "no summary row", batch: answered(selSet(row), fset{cols: []string{"f", "n"}}),
+			wantText: "no summary row", wantOp: -1, outcome: lost},
+		{name: "a server error reading the summary",
+			batch:   answered(selSet(row), fset{cols: []string{"f", "n"}, rowErr: myErr(1317)}),
+			wantNum: 1317, wantOp: -1, outcome: lost},
+		{name: "a summary that is not numbers", batch: answered(selSet(row), sumSet(int64(-1), "x")),
+			wantText: "want an integer", wantOp: -1, outcome: lost},
+		{name: "a summary that names no operation", batch: answered(selSet(row), sumSet(int64(9), int64(1))),
+			wantText: "names operation 9", wantOp: -1, outcome: lost},
+		{name: "a server error behind the summary",
+			batch:   closeFails(myErr(1317), selSet(row), sumSet(int64(-1), int64(1))),
+			wantNum: 1317, wantOp: -1, outcome: lost},
+		{name: "fewer result sets than the batch has", batch: answered(selSet(row)),
+			wantText: "fewer result sets", wantOp: -1, outcome: lost},
+		{name: "a transport error", batch: failed(errTransport), wantErr: errTransport, wantOp: -1, outcome: lost},
+		{name: "the context ends while the batch runs", batch: failed(context.Canceled),
+			wantErr: context.Canceled, wantOp: -1, outcome: lost},
+
+		{name: "the driver found the connection closed", batch: failed(driver.ErrBadConn),
+			wantErr: driver.ErrBadConn, wantOp: -1, outcome: unsent},
+	} {
+		for _, withPre := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, preamble %v", tc.name, withPre), func(t *testing.T) {
+				t.Parallel()
+				mc := &minConn{script: slices.Clone(tc.behind)}
+				for i, r := range mc.script {
+					if fr, ok := r.rows.(*frows); ok {
+						own := *fr // rows are consumed: each run reads its own
+						mc.script[i].rows = &own
+					}
+				}
+				mc.route = func(q string) (driver.Rows, error, bool) {
+					if !strings.HasPrefix(q, "SET @sqlgen_ac=") {
+						return nil, nil, false
+					}
+					mc.dead = tc.dies
+					r := tc.batch(q)
+					return r.rows, r.err, true
+				}
+				cn := inTx(t, mc)
+				cn.c.savepoints = tc.prepares
+				ops := selUpdOps(tc.scanErr, nil)
+				var pre *genrt.Preamble
+				var err error
+				if withPre {
+					pre = &genrt.Preamble{SQL: []string{"SAVEPOINT a", "SAVEPOINT b"}}
+					err = cn.ExecPipelineAfter(context.Background(), pre, ops)
+				} else {
+					err = cn.ExecPipeline(context.Background(), ops)
+				}
+
+				succeeds := tc.wantErr == nil && tc.wantNum == 0 && tc.wantText == ""
+				if succeeds != (err == nil) || tc.wantErr != nil && !errors.Is(err, tc.wantErr) ||
+					tc.wantNum != 0 && !isMySQL(err, tc.wantNum) ||
+					tc.wantText != "" && !strings.Contains(err.Error(), tc.wantText) {
+					t.Fatalf("err = %v", err)
+				}
+				for i := range ops {
+					if (ops[i].Err != nil) != (i == tc.wantOp) {
+						t.Fatalf("ops[%d].Err = %v, want an error on operation %d", i, ops[i].Err, tc.wantOp)
+					}
+				}
+				if tc.wantOp >= 0 && tc.scanErr == nil && tc.outcome == kept && ops[tc.wantOp].Err != err {
+					t.Fatalf("returned %v, the operation holds %v", err, ops[tc.wantOp].Err)
+				}
+				if mc.closed != (tc.outcome == lost) || errors.Is(err, driver.ErrBadConn) != (tc.outcome == lost || tc.outcome == unsent) {
+					t.Fatalf("connection closed %v, err = %v", mc.closed, err)
+				}
+				if tc.outcome == unsent && err != driver.ErrBadConn {
+					t.Fatalf("err = %#v, want the driver's own", err)
+				}
+				q := mc.log()
+				if !slices.Equal(q[1:], tc.then) {
+					t.Fatalf("behind the batch: %q, want %q", q[1:], tc.then)
+				}
+				ahead, _, found := strings.Cut(q[0], "SET @sqlgen_p=-1;")
+				const check = "SET @sqlgen_ac=(SELECT 1 UNION ALL SELECT 1 FROM DUAL WHERE @@autocommit=0);" +
+					"SET @sqlgen_b=0,@sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;"
+				if !found || !strings.HasPrefix(ahead, check) ||
+					strings.Contains(q[0], "START TRANSACTION") || strings.Contains(q[0], "COMMIT") ||
+					strings.Contains(ahead, "SAVEPOINT a;") != withPre ||
+					strings.Contains(ahead, "SAVEPOINT b;") != withPre {
+					t.Fatalf("batch = %q", q[0])
+				}
+				if withPre && (pre.Sent != (tc.outcome != unsent && tc.outcome != declined) || pre.Done != tc.done) {
+					t.Fatalf("preamble: sent %v, done %d", pre.Sent, pre.Done)
+				}
+			})
+		}
+	}
+}
+
+// What the connection declines in a transaction of the caller's, or does not get to send, leaves the connection and
+// the transaction alone, and the preamble to the runtime.
+func TestBatchInACallersTransactionNotSent(t *testing.T) {
+	t.Parallel()
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name     string
+		setup    func(cn *conn, ops []genrt.PipelineOp)
+		ctx      context.Context
+		want     error
+		declined bool // the pipeline runs sequentially
+		sent     int  // queries that are not the batch
+	}{
+		{"the server runs no savepoints", func(cn *conn, _ []genrt.PipelineOp) { cn.c.txBatches = false },
+			context.Background(), errNoTxBatches, true, 0},
+		{"the session facts cannot be read", func(cn *conn, _ []genrt.PipelineOp) { cn.ready = false },
+			context.Background(), errTransport, true, 1},
+		{"an argument cannot be inlined", func(_ *conn, ops []genrt.PipelineOp) {
+			ops[1].Args = []any{make(chan int), int64(1)}
+		}, context.Background(), genrt.ErrWireNotApplicable, true, 0},
+		{"the batch does not fit", func(cn *conn, _ []genrt.PipelineOp) { cn.maxPacket = 16 },
+			context.Background(), genrt.ErrWireNotApplicable, true, 0},
+		{"the context has ended", func(*conn, []genrt.PipelineOp) {}, canceled, context.Canceled, false, 0},
+	} {
+		mc := &minConn{script: []resp{{err: errTransport}}}
+		cn := inTx(t, mc)
+		ops := selUpdOps(nil, nil)
+		tc.setup(cn, ops)
+		pre := &genrt.Preamble{SQL: []string{"SAVEPOINT a"}}
+		err := cn.ExecPipelineAfter(tc.ctx, pre, ops)
+		if !errors.Is(err, tc.want) || errors.Is(err, genrt.ErrWireNotApplicable) != tc.declined {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if len(mc.log()) != tc.sent || mc.closed || !cn.inTx || pre.Sent || pre.Done != 0 {
+			t.Errorf("%s: sent %q, closed %v, preamble %+v", tc.name, mc.log(), mc.closed, pre)
+		}
+	}
+}
+
+// Each batch of a connection names its savepoints apart from those of the batches before it, which stay in the
+// transaction after a database error. The rewrite of the real-engine tests sees each batch, not its recovery.
+func TestBatchesNameTheirSavepointsApart(t *testing.T) {
+	t.Parallel()
+	mc := &minConn{script: []resp{{rows: okSets()}, {err: myErr(1062)}, {rows: rowsOf(one(int64(0), int64(1)))}}}
+	cn := inTx(t, mc)
+	cn.c.rewrite = func(q string) string { return q + "/*seen*/" }
+	if err := cn.ExecPipeline(context.Background(), selUpdOps(nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := cn.ExecPipeline(context.Background(), selUpdOps(nil, nil)); !isMySQL(err, 1062) {
+		t.Fatal(err)
+	}
+	q := mc.log()
+	if len(q) != 3 || !strings.Contains(q[0], "SAVEPOINT sqlgen_sp_a0_1;") ||
+		!strings.Contains(q[1], "SAVEPOINT sqlgen_sp_a1_1;") {
+		t.Fatalf("queries = %q", q)
+	}
+	seen := func(i int) bool { return strings.HasSuffix(q[i], "/*seen*/") }
+	if !seen(0) || !seen(1) || seen(2) {
+		t.Fatalf("rewritten: %q", q)
+	}
+}
+
+// Through database/sql: a pipeline of a transaction the caller began runs there in one round trip, the first one on a
+// connection behind the session facts and the probes; a batch of unknown effect closes the connection.
+func TestPipelineOfACallersTransactionThroughDatabaseSQL(t *testing.T) {
+	t.Parallel()
+	for name, fail := range map[string]error{"the batch succeeds": nil, "the connection fails": errTransport} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			mc := capableConn()
+			mc.tp = func() (driver.Rows, error) { return rowsOf(fset{}), nil } // the probe runs in the transaction
+			mc.route = func(q string) (driver.Rows, error, bool) {
+				if !strings.HasPrefix(q, "SET @sqlgen_ac=") {
+					return nil, nil, false
+				}
+				if fail != nil {
+					return nil, fail, true
+				}
+				return summaryOf(q, map[string]int64{"@sqlgen_n0": 3}), nil, true
+			}
+			db := openFake(t, &connector{base: fakeConnector{conn: mc}, loc: time.UTC})
+			cache := genrt.NewStmtCache()
+			t.Cleanup(func() { _ = cache.Close() })
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			p := genrt.NewPipeline(ctx, db, cache, genrt.NewTxStmtCache(tx), true, genrt.EngineMySQL)
+			f := p.QueueExec(1, tryDesc, genrt.RenderInput{}, genrt.MakeVariantKey(1, 0, 0, 0), nil, nil, nil)
+			err = p.Flush()
+			lost := fail != nil
+			if !errors.Is(err, fail) || errors.Is(err, driver.ErrBadConn) != lost || mc.closed != lost {
+				t.Fatalf("Flush = %v, closed %v", err, mc.closed)
+			}
+			if fail == nil {
+				if n, err := f.RowsAffected(); n != 3 || err != nil {
+					t.Fatalf("RowsAffected = %d, %v", n, err)
+				}
+			}
+			// the session facts, four probes, the batch
+			if st := cache.Stats(); len(mc.log()) != 6 || mc.begins != 1 || st.SequentialPipelines != 0 {
+				t.Fatalf("queries %q, %d transactions, stats %+v", mc.log(), mc.begins, st)
+			}
+		})
 	}
 }

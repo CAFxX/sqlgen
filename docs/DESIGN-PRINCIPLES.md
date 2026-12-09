@@ -21,7 +21,10 @@ accepts. Reviewers and implementers are briefed with this file and [API-REVIEW-C
   sequential path observably. It must not differ silently.
 - A differential test that fails is a product bug. Relaxing its oracle needs a row in DOCS
   "Known divergences" that the owner has signed off.
-- Performance fallbacks must be observable (`CacheStats`).
+- Performance fallbacks must be observable: counted in `CacheStats` and logged once per reason and `Queries` at Warn (not on SQLite, nor under `WireOff`, which asks for it).
+  `CacheStats` counts pipelines and the path each took, not network turns: the turns around a pipeline that are not
+  fallbacks (a new pooled connection, pgx's ping, `InTx`'s `BEGIN` and `COMMIT`) are documented where they occur
+  (DOCS 3.4), not counted.
 
 ## 3. Misuse does not compile, or fails loudly
 - Values that belong to one statement have that statement's type: masks, orders, cursors, terms and params.

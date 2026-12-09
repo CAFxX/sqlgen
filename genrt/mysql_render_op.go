@@ -108,7 +108,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	counter := hasRes && !isSelect && guarded
 	if r.o.InTx && dec.AssertRows >= 0 {
 		r.b.WriteString("SAVEPOINT ")
-		r.b.WriteString(mysqlSavepointName(i))
+		r.b.WriteString(r.batch.savepointName(i))
 		r.b.WriteByte(';')
 		r.batch.flags[i] |= opSavepoint
 	}
@@ -129,8 +129,9 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	//
 	//
 	// The generated key an INSERT reports as LastInsertId is read the same way (LAST_INSERT_ID() after the
-	// statement, reset before it so that "no key generated" reads 0 as the OK packet does). A statement that
-	// reads LAST_INSERT_ID() itself would see the reset, so such a batch runs sequentially.
+	// statement, reset before it so that "no key generated" reads 0 as the OK packet does), and the session's
+	// value is restored behind it (writeLastIDReset). A statement that reads LAST_INSERT_ID() itself would see
+	// the reset, so such a batch runs sequentially.
 	var rowRec *ValRec
 	capID, resetID := false, false
 	op.lastID, op.lastIDKnown = 0, false
@@ -144,7 +145,8 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		vr := &dec.ValRecs[k]
 		if vr.LastInsertID {
 			if !resetID {
-				r.b.WriteString("DO LAST_INSERT_ID(" + mysqlNoID + ");")
+				r.writeLastIDReset(nil)
+				resetID = true
 			}
 			continue
 		}
@@ -258,6 +260,9 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		}
 		r.batch.sum = append(r.batch.sum, sumCol{kind: sumLastID, op: i, extra: idVal})
 	}
+	if resetID {
+		r.b.WriteString(mysqlRestoreID)
+	}
 	if dec.AssertRows >= 0 {
 		r.writeFailSet(i, op.Input.BranchGates, &dec.AssertRows)
 	}
@@ -290,18 +295,27 @@ const (
 	mysqlNoID = "9223372036854775807"
 	// mysqlReadID is the id an INSERT generated: its first one, or 0 when it generated none.
 	mysqlReadID = "IF(LAST_INSERT_ID()=" + mysqlNoID + ",0,LAST_INSERT_ID())"
+	// mysqlRestoreID gives the session back the LAST_INSERT_ID() it had before the reset (@sqlgen_lid) when the
+	// statement generated no key: the value the sequential path leaves. Otherwise it sets the value it has. The
+	// value to restore is never 0 (see writeLastIDReset), which TiDB would not take. The condition is in the
+	// argument: TiDB evaluates LAST_INSERT_ID(x) inside an IF whatever the condition.
+	mysqlRestoreID = "DO LAST_INSERT_ID(IF(LAST_INSERT_ID()=" + mysqlNoID + ",@sqlgen_lid,LAST_INSERT_ID()));"
 )
 
-// writeLastIDReset writes the statement that resets the server's LAST_INSERT_ID() to mysqlNoID before an
-// INSERT, when the operation's own If gates are open (a statement that does not run leaves the value alone).
+// writeLastIDReset writes the statements that reset the server's LAST_INSERT_ID() to mysqlNoID before an
+// INSERT, after saving the session's value in @sqlgen_lid (mysqlRestoreID gives it back). The reset happens when
+// the operation's own If gates are open (a statement that does not run leaves the value alone) and the value is not
+// 0: from 0, a statement that generates no key leaves 0, which reads as "none" already. Otherwise the value is set
+// to what it is (see mysqlRestoreID for why the condition is in the argument).
 func (r *mysqlBatchRender) writeLastIDReset(gates []BranchGate) {
-	if len(gates) == 0 && r.scope == "" {
-		r.b.WriteString("DO LAST_INSERT_ID(" + mysqlNoID + ");")
-		return
+	r.batch.resetsID = true
+	r.b.WriteString("SET @sqlgen_lid=LAST_INSERT_ID();DO LAST_INSERT_ID(IF(")
+	if len(gates) > 0 || r.scope != "" {
+		r.b.WriteByte('(')
+		r.writeOwnGates(gates)
+		r.b.WriteString(") AND ")
 	}
-	r.b.WriteString("DO IF(")
-	r.writeOwnGates(gates)
-	r.b.WriteString(",LAST_INSERT_ID(" + mysqlNoID + "),0);")
+	r.b.WriteString("@sqlgen_lid<>0," + mysqlNoID + ",@sqlgen_lid));")
 }
 
 // readsLastInsertID reports whether the statement's own SQL mentions LAST_INSERT_ID (a child INSERT that takes

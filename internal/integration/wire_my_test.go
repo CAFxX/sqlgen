@@ -3,7 +3,7 @@ package integration
 // The single-round-trip pipeline path (mysqlwire) must be observationally equivalent to the sequential
 // fallback: same final table state, same error kind, same IfChain.Taken(i) of every arm and the same future values,
 // on every MySQL-protocol engine and for every way of running a pipeline (PipelineTx, a standalone Flush, and a
-// Flush inside a user-managed transaction, which runs on the sequential path on the mysqlwire pool too).
+// Flush inside a user-managed transaction).
 
 import (
 	"context"
@@ -47,6 +47,16 @@ type myOutcome struct {
 	Taken  []bool    // IfChain.Taken(i) of every arm of each If chain queued by the myScenario
 	Report string    // values read from futures after a successful flush
 	Stats  [2]uint64 // WirePipelines, SequentialPipelines
+	// undoneOnWire: Err is a failed assertion whose operation's effect the wire path undoes (myUndoneOnWire)
+	undoneOnWire bool
+}
+
+// myUndoneOnWire reports whether err is a failed assertion on an operation that may have changed rows: in a
+// transaction the caller began, the sequential path keeps that operation's effect, the wire path undoes it (its
+// guard failed the statement on the server; DOCS.md, "Known divergences", row 1).
+func myUndoneOnWire(err error) bool {
+	var ae *sqlgen.AssertionError
+	return errors.As(err, &ae) && (!ae.GotKnown || ae.Got > 0)
 }
 
 func mySnapshot(t *testing.T, db *sql.DB) string {
@@ -410,13 +420,8 @@ func compareMyWireSeq(t *testing.T, pr myPair, mode myRunMode, sc myScenario) {
 	if seq.Err != wire.Err || seq.State != wire.State || seq.Report != wire.Report || !slices.Equal(seq.Taken, wire.Taken) {
 		t.Fatalf("wire pipeline diverges from sequential fallback:\n  sequential %+v\n  wire       %+v", seq, wire)
 	}
-	// the counters must tell the two paths apart; in a transaction the caller began the mysqlwire pool runs
-	// the pipeline on the sequential path too (its batches run on a companion connection, which cannot see
-	// that transaction), with the identical outcome checked above
+	// the counters must tell the two paths apart, in a transaction the caller began too
 	wantWire := [2]uint64{1, 0}
-	if mode.name == "user-managed tx" {
-		wantWire = [2]uint64{0, 1}
-	}
 	if seq.Stats != [2]uint64{0, 1} || wire.Stats != wantWire {
 		t.Fatalf("CacheStats{Wire,Sequential}: sequential run %v, wire run %v (want %v)", seq.Stats, wire.Stats, wantWire)
 	}
@@ -440,11 +445,12 @@ func TestRealEngineMySQLPipelineWireMatchesSequential(t *testing.T) {
 	})
 }
 
-// The mysqlwire pool keeps the configuration it was given: without multiStatements in the DSN a stacked
-// statement (the classic injection that appends "; DROP TABLE ...") is refused exactly like on the plain
-// driver and nothing of it runs (MySQL / MariaDB: syntax error 1064; TiDB: 8130, multi-statements
-// disabled), while sqlgen's own pipelines on the same pool still take the single-round-trip path (their
-// batches run on a companion connection that only ever sends sqlgen's rendered text).
+// The mysqlwire pool refuses stacked statements whatever its configuration: its connections negotiate
+// multi-statements for sqlgen's batches, so any text of the caller's that could hold a second statement (the
+// classic injection that appends "; DROP TABLE ...") is sent through the prepared-statement protocol, where the
+// server runs one statement only and refuses the rest (MySQL / MariaDB: syntax error 1064; TiDB: 8115 or 8130).
+// Nothing of it runs: in Exec and Query, in a transaction, with arguments, and with interpolateParams. A
+// semicolon inside a literal is not a second statement, and still runs.
 func TestRealEngineMySQLWirePoolRefusesStackedStatements(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -457,14 +463,52 @@ func TestRealEngineMySQLWirePoolRefusesStackedStatements(t *testing.T) {
 		wdb := openMyWire(t, e.dsn, true)
 		q := myq.New(wdb)
 		defer q.Close()
-		injected := "1; DROP TABLE sg_items"
-		_, err := wdb.ExecContext(ctx, "UPDATE sg_items SET score = score + 1 WHERE id = "+injected)
-		t.Logf("%s: stacked statement on the mysqlwire pool -> %v", e.name, err)
-		if n := myErrNum(err); n != 1064 && (e.family != famTiDB || n != 8130) {
-			t.Fatalf("a stacked statement on the mysqlwire pool: err = %v, want it refused", err)
+		interp, err := mysql.ParseDSN(e.dsn)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := mySnap(t, db); got != myPristine { // the table is still there, untouched
-			t.Fatalf("state after the refused statement: %s", got)
+		interp.InterpolateParams = true
+		ic, err := mysqlwire.Connector(interp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		idb := sql.OpenDB(ic)
+		defer idb.Close()
+		refused := func(what string, err error) {
+			t.Helper()
+			t.Logf("%s: %s -> %v", e.name, what, err)
+			if n := myErrNum(err); n != 1064 && (e.family != famTiDB || n != 8115 && n != 8130) {
+				t.Fatalf("%s: err = %v, want it refused", what, err)
+			}
+			if got := mySnap(t, db); got != myPristine { // the table is still there, untouched
+				t.Fatalf("state after %s: %s", what, got)
+			}
+		}
+		stacked := "UPDATE sg_items SET score = score + 1 WHERE id = 1; DROP TABLE sg_items"
+		_, err = wdb.ExecContext(ctx, stacked)
+		refused("Exec", err)
+		_, err = wdb.QueryContext(ctx, "SELECT 1; DROP TABLE sg_items")
+		refused("Query", err)
+		_, err = wdb.ExecContext(ctx, "UPDATE sg_items SET score = score + 1 WHERE id = ?; DROP TABLE sg_items", 1)
+		refused("Exec with an argument", err)
+		tx, err := wdb.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.ExecContext(ctx, stacked)
+		_ = tx.Rollback()
+		refused("Exec in a transaction", err)
+		_, err = idb.ExecContext(ctx, stacked)
+		refused("Exec with interpolateParams", err)
+		// interpolated, the argument would land inside a string literal: still refused rather than parsed here
+		_, err = idb.ExecContext(ctx, "UPDATE sg_items SET name = ? WHERE id = 1; DROP TABLE sg_items", "x';")
+		refused("Exec with interpolateParams and a string argument", err)
+		var s string
+		if err := wdb.QueryRowContext(ctx, "SELECT 'a;b'").Scan(&s); err != nil || s != "a;b" {
+			t.Fatalf("a semicolon inside a literal: %q, %v", s, err)
+		}
+		if err := idb.QueryRowContext(ctx, "SELECT ?", "c;d").Scan(&s); err != nil || s != "c;d" {
+			t.Fatalf("a semicolon inside an interpolated argument: %q, %v", s, err)
 		}
 		if err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { p.AddScoreOne(1, 1).AssertRows(1); return nil }); err != nil {
 			t.Fatal(err)

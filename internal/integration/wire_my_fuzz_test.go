@@ -418,12 +418,17 @@ func myFuzzRun(
 		_ = build(p)
 		err = flush()
 		// A failed assertion, an Abort or a database error leaves the transaction usable (MySQL does not
-		// abort a transaction on a statement error), and the mysqlwire pool runs the pipeline on the
-		// sequential path too: both pools must agree, on what the caller's COMMIT keeps as well.
+		// abort a transaction on a statement error): both pools must agree, on what the caller's COMMIT keeps
+		// as well, except behind a failed assertion on an operation that changed rows, whose effect the
+		// sequential path keeps and the wire path undoes (myUndoneOnWire).
 		_, lerr := tx.ExecContext(ctx, "SELECT 1")
 		cerr := tx.Commit()
+		state := mySnapshot(t, pr.admin)
+		if myUndoneOnWire(err) {
+			state = "not compared"
+		}
 		return myFuzzClassify(err) + "|later=" + myFuzzClassify(lerr) + "|commit=" + myFuzzClassify(cerr) +
-			"|" + mySnapshot(t, pr.admin) + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
+			"|" + state + "|" + g.describe(err), strings.Join(g.trace, "\n"), false
 	}
 	return myFuzzClassify(err) + "|" + mySnapshot(t, pr.admin) + "|" + g.describe(err),
 		strings.Join(g.trace, "\n"), false
@@ -474,7 +479,8 @@ func TestRealEngineMySQLPipelineDifferentialFuzz(t *testing.T) {
 				"%d had Try blocks, %d of them ran in one batch, %d blocks were rolled back",
 				fwd, ran, unresolved, tried, triedWire, rolledBack)
 			// the blocks must not keep the fuzzed pipelines off the single-round-trip path (some are, for their
-			// statements, as without blocks; and those in a transaction the caller began, as every pipeline)
+			// statements, as without blocks; and those in a transaction the caller began, where blocks run
+			// sequentially)
 			if tried > 0 && triedWire*3 < tried {
 				t.Errorf("only %d of %d pipelines with Try blocks ran in one batch", triedWire, tried)
 			}

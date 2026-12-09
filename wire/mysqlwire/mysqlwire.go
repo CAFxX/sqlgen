@@ -1,36 +1,36 @@
 // Package mysqlwire gives sqlgen's pipelines real single-round-trip execution on MySQL-protocol servers
-// (MySQL, MariaDB, ...) through the go-sql-driver/mysql driver.
+// (MySQL, MariaDB, TiDB, ...) through the go-sql-driver/mysql driver.
 //
-// It returns an ordinary *sql.DB. Everything that is not a sqlgen pipeline behaves exactly as with
-// go-sql-driver/mysql and the DSN you gave; a sqlgen PipelineTx or standalone Pipeline.Flush additionally
-// sends START TRANSACTION, all of its statements and COMMIT to the server in ONE network round-trip (one
-// multi-statement text). See the sqlgen DOCS.md, section 3.4, for when that path is taken, how to verify it
-// and how it differs from the PostgreSQL one.
+// It returns an ordinary *sql.DB. Everything that is not a sqlgen pipeline behaves as with go-sql-driver/mysql
+// and the DSN you gave; a sqlgen PipelineTx or standalone Pipeline.Flush additionally sends START TRANSACTION,
+// all of its statements and COMMIT to the server in ONE network round-trip (one multi-statement text), and a
+// pipeline in a transaction (InTx, Tx.Run, q.WithTx(tx).Pipeline) sends its statements in one round trip inside
+// that transaction. See the sqlgen DOCS.md, section 3.4, for when that path is taken, how to verify it and how it
+// differs from the PostgreSQL one.
 //
 //	db, err := mysqlwire.OpenDB("user:pass@tcp(host)/db")
 //	q := mydb.New(db)
 //	err = q.PipelineTx(ctx, nil, func(p *mydb.Pipeline) error { ...; return nil })
 //
-// # Two kinds of connection
+// # Your statements stay single statements
 //
-//   - The connections of the *sql.DB keep your configuration as it is: multiStatements stays off unless
-//     your DSN turns it on, so a SQL injection in a hand-written query cannot stack a second statement.
-//   - Several statements in one packet need multiStatements=true, so the batches run on a companion
-//     connection with the same configuration and multiStatements on. Each pooled connection opens its
-//     companion the first time it runs a pipeline and closes it when database/sql closes the connection
-//     (SetMaxOpenConns, SetMaxIdleConns, SetConnMaxLifetime, SetConnMaxIdleTime and DB.Close apply to
-//     both). Only the batches sqlgen renders run there, never your SQL.
-//   - A pipeline in a transaction you began (q.WithTx(tx).Pipeline(ctx)) runs on that transaction's
-//     connection, statement by statement (the sequential path).
+// Several statements in one packet need the session to allow them (go-sql-driver's multiStatements), so the
+// pooled connections negotiate it. Your own SQL still cannot carry a second, stacked statement, unless your DSN
+// turns multiStatements on itself: a text that reaches the server through the text protocol never holds a ';'
+// byte but a trailing one, and the server splits statements only there. Every other text (and, with
+// interpolateParams, every query whose arguments hold a ';' or are of a type the guard does not know) runs as a
+// server-side prepared statement, which the server runs as exactly one statement or refuses (error 1064). Only
+// the batches sqlgen renders, which never contain your SQL, run as several statements.
+//
 //   - The arguments of a pipeline are sent INLINED as literals (the protocol has no way to bind
 //     parameters of a multi-statement text), rendered by the sqlgen runtime according to rules that were
 //     verified against the prepared-statement path; see genrt.MySQLFlavor.writeLiteral. An argument that
 //     cannot be inlined (an unsupported Go type, NaN) makes the pipeline run on the sequential path.
-//   - Per companion it reads max_allowed_packet and the character set once, and per connector it probes
-//     once that the server runs the statement sequences the pipelines are made of (a proxy in front of
-//     the server may not). A batch larger than max_allowed_packet, a failed probe or a companion that
-//     cannot be opened makes the pipeline run on the sequential path (CacheStats.SequentialPipelines
-//     counts it); nothing is lost but the round-trip saving.
+//   - Per connection, before its first pipeline, it reads max_allowed_packet and the character set (one round
+//     trip), and per connector it probes once that the server runs the statement sequences the pipelines are made
+//     of (a proxy in front of the server may not). A batch larger than max_allowed_packet or a failed probe makes
+//     the pipeline run on the sequential path (CacheStats.SequentialPipelines counts it); nothing is lost but the
+//     round-trip saving.
 package mysqlwire
 
 import (
@@ -38,9 +38,11 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,22 +75,38 @@ func NewConnector(dsn string) (driver.Connector, error) {
 	return Connector(cfg)
 }
 
-// Connector returns a driver.Connector for sql.OpenDB. The pooled connections use a copy of cfg exactly
-// as given (multiStatements included); their pipeline companions use another copy with MultiStatements
-// on. cfg itself is not modified. The pooled connections implement wire.TxPipeliner.
+// Connector returns a driver.Connector for sql.OpenDB. The pooled connections use a copy of cfg with
+// MultiStatements on; when cfg has it off, the connections keep every statement of yours a single statement
+// (see the package documentation). cfg itself is not modified. The connector is wrapped by sqlgen.WrapConnector,
+// through which sqlgen reaches the connections' wire.TxPipeliner, wire.Pipeliner, wire.PreamblePipeliner and
+// wire.Flavored; sql.Conn.Raw hands out that wrapper, which forwards wire.TxPipeliner and wire.Pipeliner but neither
+// of the other two.
 func Connector(cfg *mysql.Config) (driver.Connector, error) {
+	c, err := newConnector(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return genrt.WrapConnector(c), nil
+}
+
+func newConnector(cfg *mysql.Config) (*connector, error) {
 	mc := cfg.Clone()
 	mc.MultiStatements = true
-	user, uerr := mysql.NewConnector(cfg.Clone())
-	multi, merr := mysql.NewConnector(mc)
-	if uerr != nil || merr != nil {
-		return nil, cmp.Or(uerr, merr)
+	base, err := mysql.NewConnector(mc)
+	if err != nil {
+		return nil, err
 	}
 	loc := mc.Loc
 	if loc == nil {
 		loc = time.UTC
 	}
-	return &connector{user: user, multi: multi, loc: loc, maxPacket: mc.MaxAllowedPacket}, nil
+	return &connector{
+		base:        base,
+		single:      !cfg.MultiStatements,
+		interpolate: cfg.InterpolateParams,
+		loc:         loc,
+		maxPacket:   mc.MaxAllowedPacket,
+	}, nil
 }
 
 type capState uint8
@@ -100,10 +118,11 @@ const (
 )
 
 type connector struct {
-	user      driver.Connector // the pooled connections: the configuration as given
-	multi     driver.Connector // the companions: the same with MultiStatements on
-	loc       *time.Location
-	maxPacket int // the driver's own limit (maxAllowedPacket); <= 0: none
+	base        driver.Connector // the configuration as given, with MultiStatements on
+	single      bool             // the caller's statements must stay single statements (stacks)
+	interpolate bool             // the driver interpolates arguments into the text (interpolateParams)
+	loc         *time.Location
+	maxPacket   int // the driver's own limit (maxAllowedPacket); <= 0: none
 
 	mu        sync.Mutex
 	state     capState
@@ -112,12 +131,15 @@ type connector struct {
 	forward   bool // the server runs forwarded values (genrt.MySQLFlavor.Forwarding)
 	// savepoints: the server prepares ROLLBACK TO SAVEPOINT (genrt.MySQLFlavor.PreparesSavepoints).
 	savepoints bool
+	// txBatches: the server runs SAVEPOINT and RELEASE SAVEPOINT, which a batch in a transaction the caller began
+	// is made of.
+	txBatches bool
 
-	// While what the server runs is unknown (capUnknown), one attempt at a time opens a companion and probes it
-	// (probing: the one in flight), and after an attempt whose init or probe ended with no verdict (noVerdict)
-	// none does before retryAt: a server that keeps failing that way is not dialled by every pipeline
-	// (startAttempt). now is the clock (nil: time.Now); tests set it.
-	probing *attempt
+	// While what the server runs is unknown (capUnknown), one connection at a time probes it (probing: the attempt
+	// in flight), and after an attempt whose init or probe ended with no verdict (noVerdict) none does before
+	// retryAt: a server that keeps failing that way is not probed by every pipeline (startAttempt). now is the clock
+	// (nil: time.Now); tests set it.
+	probing chan struct{} // closed when the attempt in flight ends
 	retryAt time.Time
 	now     func() time.Time
 
@@ -125,30 +147,14 @@ type connector struct {
 	rewrite func(string) string
 }
 
-// retryInterval is how long, after a companion's probe or init ended with no verdict, the pipelines of the connector
-// run sequentially without opening one: a server that is short of a resource, shutting down or killing sessions is
-// not dialled, initialised and probed by every pipeline. One attempt per interval at most, and the first success
-// or verdict ends it.
+// retryInterval is how long, after a probe or init that ended with no verdict, the pipelines of the connector run
+// sequentially without probing: a server that is short of a resource, shutting down or killing sessions is not
+// probed by every pipeline. One attempt per interval at most, and the first success or verdict ends it.
 const retryInterval = 5 * time.Second
 
-// attempt is one opening and probing of a companion while what the server runs is unknown.
-type attempt struct {
-	done      chan struct{} // closed when it ends
-	abandoned bool          // it ended as attemptAbandoned; set before done is closed
-}
-
-// attemptEnd is how an attempt ended.
-type attemptEnd uint8
-
-const (
-	attemptEnded        attemptEnd = iota // in any way but the two below
-	attemptInconclusive                   // its init or probe failed with no verdict: the cool-down starts
-	attemptAbandoned                      // the prober's own context ended its dial: no waiter counts it
-)
-
-// errProbing and errCoolingDown are why no companion is opened while what the server runs is unknown (the pipeline
-// runs sequentially, filed under genrt.FallbackProbing: see userConn.pipeline): another attempt is probing the server
-// after the one waited for, or the last one was inconclusive and retryInterval has not passed.
+// errProbing and errCoolingDown are why a connection does not probe the server while what it runs is unknown (the
+// pipeline runs sequentially, filed under genrt.FallbackProbing: see conn.prepare): another connection is still
+// probing it after the one waited for, or the last attempt was inconclusive and retryInterval has not passed.
 var (
 	errProbing     = errors.New("mysqlwire: another connection is still probing the server")
 	errCoolingDown = errors.New("mysqlwire: the last attempt to probe the server was inconclusive, not trying again yet")
@@ -161,20 +167,18 @@ func (c *connector) clock() time.Time {
 	return time.Now()
 }
 
-// startAttempt decides whether a companion may be opened now. Once what the server runs is known, any number may.
-// Before, one attempt at a time probes it (probing: the caller ends it with endAttempt): the others wait for its
-// verdict, for one attempt at most (errProbing behind it; an abandoned one, which says nothing about the server, is
-// not counted) and no longer than ctx, rather than dial and probe too or run sequentially; during the cool-down none
-// is opened (errCoolingDown).
+// startAttempt decides whether a connection may read its session facts (init) now. Once what the server runs is
+// known, any number may. Before, one attempt at a time probes it (probing: the caller ends it with endAttempt): the
+// others wait for its verdict, for one attempt at most (errProbing behind it) and no longer than ctx, rather than
+// probe too or run sequentially; during the cool-down none does (errCoolingDown).
 func (c *connector) startAttempt(ctx context.Context) (probing bool, err error) {
-	for waited := false; ; {
+	for waited := false; ; waited = true {
 		inFlight, probing, err := c.claimAttempt(waited)
 		if inFlight == nil {
 			return probing, err
 		}
 		select {
-		case <-inFlight.done:
-			waited = !inFlight.abandoned
+		case <-inFlight:
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
@@ -182,7 +186,7 @@ func (c *connector) startAttempt(ctx context.Context) (probing bool, err error) 
 }
 
 // claimAttempt is one step of startAttempt: the attempt to wait for (inFlight), or the decision.
-func (c *connector) claimAttempt(waited bool) (inFlight *attempt, probing bool, err error) {
+func (c *connector) claimAttempt(waited bool) (inFlight chan struct{}, probing bool, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
@@ -195,56 +199,26 @@ func (c *connector) claimAttempt(waited bool) (inFlight *attempt, probing bool, 
 	case c.clock().Before(c.retryAt):
 		return nil, false, errCoolingDown
 	}
-	c.probing = &attempt{done: make(chan struct{})}
+	c.probing = make(chan struct{})
 	return nil, true, nil
 }
 
 // endAttempt ends the attempt that startAttempt began, and starts the cool-down when it was inconclusive and what the
 // server runs is still unknown.
-func (c *connector) endAttempt(end attemptEnd) {
+func (c *connector) endAttempt(inconclusive bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.probing.abandoned = end == attemptAbandoned
-	close(c.probing.done)
+	close(c.probing)
 	c.probing = nil
-	if end == attemptInconclusive && c.state == capUnknown {
+	if inconclusive && c.state == capUnknown {
 		c.retryAt = c.clock().Add(retryInterval)
 	}
 }
 
-// Driver is the pooled connections' driver, marked so that the runtime can tell a pipeline that runs in a
-// transaction the caller began (sequentially, see DOCS "Known divergences") from a *sql.DB that has no wire driver.
-func (c *connector) Driver() driver.Driver { return genrt.MarkWireDriver(c.user.Driver()) }
-
-// Connect opens a pooled connection: a plain go-sql-driver connection (no extra round-trip) that runs
-// pipelines on a companion it opens when the first one runs.
+// Connect opens a pooled connection (no extra round-trip): it reads what its pipelines need when the first one runs.
 func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
-	dc, err := c.user.Connect(ctx)
+	dc, err := c.base.Connect(ctx)
 	if err != nil {
-		return nil, err
-	}
-	return &userConn{Conn: dc, c: c}, nil
-}
-
-// connectPipe opens a companion: a multi-statement connection that runs batches only. It returns nil,
-// with nothing left open, when the server cannot run pipelines; err is a failure to connect, or errProbing or
-// errCoolingDown (startAttempt).
-func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
-	probing, err := c.startAttempt(ctx)
-	if err != nil {
-		return nil, err
-	}
-	end := attemptEnded
-	if probing {
-		defer func() { c.endAttempt(end) }()
-	}
-	dc, err := c.multi.Connect(ctx)
-	if err != nil {
-		// Only the dial runs under the caller's context (init and the probes do not): what failed once that has
-		// ended says nothing about the server.
-		if ctx.Err() != nil {
-			end = attemptAbandoned
-		}
 		return nil, err
 	}
 	qc, ok := dc.(driver.QueryerContext)
@@ -252,18 +226,11 @@ func (c *connector) connectPipe(ctx context.Context) (*conn, error) {
 		_ = dc.Close()
 		return nil, fmt.Errorf("mysqlwire: unexpected connection type %T", dc)
 	}
-	cn := &conn{Conn: dc, qc: qc, c: c}
-	if err := cn.init(ctx); err != nil {
-		_ = dc.Close()
-		end = attemptInconclusive
-		return nil, err
-	}
-	if !cn.pipelining {
-		_ = dc.Close()
-		return nil, nil
-	}
-	return cn, nil
+	return &conn{Conn: dc, qc: qc, c: c}, nil
 }
+
+// Driver is the pooled connections' driver.
+func (c *connector) Driver() driver.Driver { return c.base.Driver() }
 
 // refuse remembers that the server cannot run pipelines, unless the probe already decided.
 func (c *connector) refuse() {
@@ -274,7 +241,7 @@ func (c *connector) refuse() {
 	}
 }
 
-// refused reports whether the server is known not to run pipelines (no companion is opened then).
+// refused reports whether the server is known not to run pipelines.
 func (c *connector) refused() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -284,9 +251,10 @@ func (c *connector) refused() bool {
 // probe checks, once per connector, that the server runs the statement sequences pipelines consist of
 // (user variables, ROW_COUNT, FOUND_ROWS, a server-side prepared statement, several statements in one
 // text) and learns whether it has RETURNING. A server that rejects it (a proxy in front of MySQL, an old
-// version) is remembered as not capable; an error that is no verdict (noVerdict; the savepoint probe, the last, has
-// its own rule) is not remembered and fails the Connect. It runs within an attempt (startAttempt), so one at a time,
-// and decides everything at once at its end.
+// version) is remembered as not capable; an error that is no verdict (noVerdict; the savepoint probes, the last, have
+// their own rule) is not remembered and fails the pipeline's init. It runs within an attempt (startAttempt), so one at
+// a time, and decides everything at once at its end. It may run inside a transaction of the caller's: nothing it
+// sends ends or changes one.
 func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 	c.mu.Lock()
 	known := c.state != capUnknown
@@ -314,9 +282,11 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 		return nil
 	}
 	// Forwarded values assign a user variable inside an expression (deprecated by MySQL 8.0, so a later
-	// server may refuse it) and reset LAST_INSERT_ID with DO. A server that refuses either keeps the
-	// pipelines that forward values on the sequential path; the others are unaffected.
-	const fq = "DO LAST_INSERT_ID(0);SELECT (@sqlgen_probe_v:=2),LAST_INSERT_ID();"
+	// server may refuse it) and set LAST_INSERT_ID with DO. A server that refuses either keeps the
+	// pipelines that forward values on the sequential path; the others are unaffected. The probe sets
+	// LAST_INSERT_ID to the value it has: the session's is left alone.
+	const fq = "DO LAST_INSERT_ID(LAST_INSERT_ID());" +
+		"SELECT (@sqlgen_probe_v:=2),LAST_INSERT_ID(LAST_INSERT_ID())-LAST_INSERT_ID();"
 	two := make([]driver.Value, 2)
 	ferr := readProbe(pctx, cn, fq, two)
 	v, vok := summaryInt(two[0])
@@ -327,32 +297,42 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 	if noVerdict(ferr) {
 		return ferr
 	}
-	// A server that prepares ROLLBACK TO SAVEPOINT (MariaDB, TiDB) undoes a Try block inside the batch; MySQL
-	// refuses it (1295), and a batch takes one more round trip per block it rolls back. That way needs nothing more
-	// than what the server has just passed, so any error it answers here declines the other, one that is no verdict
-	// elsewhere included: a server that fails this every time (1105, say) would never be decided otherwise. Only an
-	// error that is not the server's (transport, the probe's time) leaves it unknown.
+	// A server that prepares ROLLBACK TO SAVEPOINT (MariaDB, TiDB) undoes a Try block, or an operation of a
+	// transaction of the caller's whose assertion failed, inside the batch; MySQL refuses it (1295), and a batch takes
+	// one more round trip for each. That way needs nothing more than what the server has just passed, so any error it
+	// answers here declines the other, one that is no verdict elsewhere included: a server that fails this every time
+	// (1105, say) would never be decided otherwise. Only an error that is not the server's (transport, the probe's
+	// time) leaves it unknown.
 	const sq = "PREPARE sqlgen_s FROM 'ROLLBACK TO SAVEPOINT sqlgen_probe';DEALLOCATE PREPARE sqlgen_s;"
-	srows, serr := cn.qc.QueryContext(pctx, sq, nil)
-	if serr == nil {
-		serr = srows.Close()
-	}
+	serr := runProbe(pctx, cn, sq)
 	if serr != nil && !errors.As(serr, new(*mysql.MySQLError)) {
 		return serr
+	}
+	// A batch in a transaction of the caller's takes savepoints, and checks with them that the transaction is open.
+	// Outside a transaction the RELEASE fails with 1305 (the savepoint is gone at once; inside one the server may have
+	// ended the caller's), inside one both succeed: only that server runs those batches. Any other answer (a server
+	// error, success outside a transaction, as with autocommit off or a proxy that ignores savepoints there) keeps
+	// those pipelines sequential; the rule for errors is that of the probe above.
+	const tq = "SAVEPOINT sqlgen_probe;RELEASE SAVEPOINT sqlgen_probe;"
+	terr := runProbe(pctx, cn, tq)
+	var me *mysql.MySQLError
+	if terr != nil && !errors.As(terr, &me) {
+		return terr
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state, c.returning, c.tidb = capYes, hasReturning(version), isTiDB(version)
 	c.forward, c.savepoints = ferr == nil, serr == nil
+	c.txBatches = cn.inTx && terr == nil || terr != nil && me.Number == 1305
 	return nil
 }
 
-// noVerdict reports whether err, the failure of init or of a probe other than that of savepoints (see probe), says
+// noVerdict reports whether err, the failure of init or of a probe other than those of savepoints (see probe), says
 // nothing lasting about what the server runs. Only the server errors that say it cannot or may not run what the probes
 // ask for are verdicts, kept for the connector's lifetime (see verdictErrors); everything else is no verdict: a
 // transport error, and any error a healthy server answers for a moment (shutting down, a killed query or session, a
 // time or quota limit, out of memory or of prepared statements, ...). The connector then probes again with a later
-// companion.
+// pipeline.
 func noVerdict(err error) bool {
 	if errors.Is(err, errUnexpectedAnswer) {
 		return false
@@ -392,6 +372,15 @@ func readProbe(ctx context.Context, cn *conn, q string, dests ...[]driver.Value)
 	return err
 }
 
+// runProbe runs the probe q on cn, which returns no rows, and returns its error.
+func runProbe(ctx context.Context, cn *conn, q string) error {
+	rows, err := cn.qc.QueryContext(ctx, q, nil)
+	if err != nil {
+		return err
+	}
+	return rows.Close()
+}
+
 func readFirstRows(rows driver.Rows, dests [][]driver.Value) error {
 	for i, dest := range dests {
 		if i > 0 {
@@ -418,10 +407,10 @@ func unexpectedIfEOF(err error) error {
 	return err
 }
 
-func (c *connector) capable() (ok, returning, tidb, forward, savepoints bool) {
+func (c *connector) capable() (ok, returning, tidb, forward, savepoints, txBatches bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.state == capYes, c.returning, c.tidb, c.forward, c.savepoints
+	return c.state == capYes, c.returning, c.tidb, c.forward, c.savepoints, c.txBatches
 }
 
 // isTiDB reports whether the server version string names TiDB (e.g. "8.0.11-TiDB-v8.5.8").
@@ -444,123 +433,109 @@ func hasReturning(version string) bool {
 	return major > 10 || (major == 10 && minor >= 5)
 }
 
-// userConn is a pooled connection: the go-sql-driver connection with the configuration as given (every
-// driver interface is forwarded to it) that also runs sqlgen's own transactions, on its companion.
-type userConn struct {
-	driver.Conn
-	c    *connector
-	pipe *conn // the companion, opened by the first pipeline and closed with this connection
-}
-
-var (
-	_ wire.TxPipeliner  = (*userConn)(nil)
-	_ wire.Flavored     = (*userConn)(nil)
-	_ wire.TryPipeliner = (*userConn)(nil)
-)
-
-// WireFlavor tells the runtime that this connection renders its own statement sequences.
-func (u *userConn) WireFlavor() genrt.WireFlavor { return genrt.WireFlavorMySQL }
-
-// RunsTryBlocks implements wire.TryPipeliner: the Try blocks of a pipeline run in its batch, in one round trip
-// on MariaDB and TiDB, and in one more per block rolled back on MySQL (genrt.MySQLBatch.TryResume).
-func (u *userConn) RunsTryBlocks() bool { return true }
-
-// errNotCapable declines a pipeline on a server that cannot run the batches.
-var errNotCapable = genrt.NotApplicable(genrt.FallbackServer, "mysqlwire: the server does not run the pipeline statement sequences")
-
-// ExecTxPipeline sends START TRANSACTION (with the isolation level and read-only mode of txOpts), ops and
-// COMMIT in one round-trip, on the companion; the pooled connection itself sends nothing. The companion is
-// opened by the first call (and again when it was closed: by the server, or by a broken batch).
-func (u *userConn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []genrt.PipelineOp) error {
-	if txOpts == nil {
-		txOpts = &sql.TxOptions{}
+// stacks reports whether the text protocol could run query, with args, as more than one statement on a connection
+// that allows several: then it must run as a prepared statement, which the server runs as one statement or refuses.
+// Only a ';' separates statements, so a text without one (but at its end) is one statement whatever it says, and
+// an interpolated argument can bring one only as a string or bytes; an argument of a type not known here counts as
+// one. On a connector whose caller allowed several statements nothing stacks: the caller asked for it.
+func (c *connector) stacks(query string, args []driver.NamedValue) bool {
+	if !c.single {
+		return false
 	}
-	for retried := false; ; retried = true {
-		p, err := u.pipeline(ctx)
-		if err != nil {
-			return err
+	body := strings.TrimRight(query, " \t\n\r\v\f")
+	if strings.IndexByte(strings.TrimSuffix(body, ";"), ';') >= 0 {
+		return true
+	}
+	if len(args) == 0 || !c.interpolate {
+		return false // the driver sends arguments through a prepared statement itself
+	}
+	return slices.ContainsFunc(args, func(a driver.NamedValue) bool {
+		switch v := a.Value.(type) {
+		case nil, int64, uint64, float64, bool, time.Time:
+			return false
+		case string:
+			return strings.IndexByte(v, ';') >= 0
+		case []byte:
+			return slices.Contains(v, ';')
+		case json.RawMessage:
+			return slices.Contains(v, ';')
 		}
-		err = p.exec(ctx, txOpts, ops)
-		// Only a batch of which nothing was sent may go out again: not one whose COMMIT may have reached the
-		// server, whatever the error wraps.
-		var ce *genrt.CommitError
-		badConn := errors.Is(err, driver.ErrBadConn) && !errors.As(err, &ce) && !errors.Is(err, sqlgen.ErrCommittedResultUnreadable)
-		if badConn || !valid(p.Conn) {
-			u.dropPipe() // the next attempt or pipeline opens a new companion
-		}
-		if badConn {
-			// The driver found the companion closed (wait_timeout, a server restart) before it sent anything:
-			// once with a new companion, then the sequential path.
-			if !retried {
-				continue
-			}
-			return genrt.NotApplicableCause(genrt.FallbackServer, err, "mysqlwire: the pipeline connection is unusable")
-		}
-		return err
-	}
+		return true
+	})
 }
 
-// pipeline returns the companion, opening it when there is none. Its errors wrap
-// genrt.ErrWireNotApplicable: nothing was sent, the pipeline runs sequentially on this connection.
-func (u *userConn) pipeline(ctx context.Context) (*conn, error) {
-	if u.pipe != nil && !valid(u.pipe.Conn) {
-		u.dropPipe()
-	}
-	if u.pipe != nil {
-		return u.pipe, nil
-	}
-	if u.c.refused() {
-		return nil, errNotCapable
-	}
-	p, err := u.c.connectPipe(ctx)
-	if errors.Is(err, errProbing) || errors.Is(err, errCoolingDown) {
-		return nil, genrt.NotApplicableCause(genrt.FallbackProbing, err, "mysqlwire: what the server runs is not known yet")
-	}
-	if err != nil {
-		return nil, genrt.NotApplicableCause(genrt.FallbackServer, err, "mysqlwire: opening the pipeline connection")
-	}
-	if p == nil {
-		return nil, errNotCapable
-	}
-	u.pipe = p
-	return p, nil
-}
-
-func (u *userConn) dropPipe() {
-	if u.pipe != nil {
-		_ = u.pipe.Close()
-		u.pipe = nil
-	}
-}
-
-// Close closes the connection and its companion.
-func (u *userConn) Close() error {
-	u.dropPipe()
-	return u.Conn.Close()
-}
-
-func valid(dc driver.Conn) bool {
-	if v, ok := dc.(driver.Validator); ok {
-		return v.IsValid()
-	}
-	return true
-}
-
-// conn is a companion: a multi-statement connection that runs the batches of one pooled connection and
-// nothing else.
+// conn is a pooled connection: the go-sql-driver connection (every driver interface is forwarded to it, your
+// statements through stacks), which also runs sqlgen's batches. database/sql uses a connection from one goroutine at
+// a time, so its fields need no lock.
 type conn struct {
 	driver.Conn
 	qc driver.QueryerContext
 	c  *connector
 
-	maxPacket  int // statement size limit: the smaller of the server's and the driver's
-	charset    string
-	version    string
-	pipelining bool // this connection can run pipelines (see init)
+	inTx    bool   // a transaction begun through BeginTx is open
+	batches uint64 // batches sent in transactions of the caller's: numbers each (genrt.MySQLRenderOptions.Batch)
+	// declined is the statement of the caller's that ExecContext or QueryContext last declined because it could
+	// stack statements: database/sql prepares it next (PrepareContext).
+	declined string
+
+	ready     bool // init ran: what follows is known
+	maxPacket int  // statement size limit: the smaller of the server's and the driver's
+	charset   string
 }
 
-// init reads the session facts the renderer and the size check need, in one round-trip when the
-// companion is opened, so that its first batch already costs one round-trip only.
+var (
+	_ wire.TxPipeliner       = (*conn)(nil)
+	_ wire.PreamblePipeliner = (*conn)(nil)
+	_ wire.Flavored          = (*conn)(nil)
+	_ wire.TryPipeliner      = (*conn)(nil)
+)
+
+// WireFlavor tells the runtime that this connection renders its own statement sequences.
+func (c *conn) WireFlavor() genrt.WireFlavor { return genrt.WireFlavorMySQL }
+
+// RunsTryBlocks implements wire.TryPipeliner: the Try blocks of a pipeline run in its batch, in one round trip
+// on MariaDB and TiDB, and in one more per block rolled back on MySQL (genrt.MySQLBatch.TryResume). In a
+// transaction of the caller's a pipeline with Try blocks runs sequentially (genrt.RenderMySQLBatch declines it).
+func (c *conn) RunsTryBlocks() bool { return true }
+
+// errNotCapable declines a pipeline on a server that cannot run the batches.
+var errNotCapable = genrt.NotApplicable(genrt.FallbackServer, "mysqlwire: the server does not run the pipeline statement sequences")
+
+// prepare readies c for its first batch: it reads the session facts the renderer and the size check need (one round
+// trip, once per connection) and, once per connector, probes what the server runs. Its errors wrap
+// genrt.ErrWireNotApplicable: nothing of the pipeline was sent, and it runs sequentially.
+func (c *conn) prepare(ctx context.Context) error {
+	if c.ready {
+		return nil
+	}
+	if c.c.refused() {
+		return errNotCapable
+	}
+	probing, err := c.c.startAttempt(ctx)
+	if errors.Is(err, errProbing) || errors.Is(err, errCoolingDown) {
+		return genrt.NotApplicableCause(genrt.FallbackProbing, err, "mysqlwire: what the server runs is not known yet")
+	}
+	if err != nil {
+		return genrt.NotApplicableCause(genrt.FallbackProbing, err, "mysqlwire: waiting for the probe of the server")
+	}
+	inconclusive := false
+	if probing {
+		defer func() { c.c.endAttempt(inconclusive) }()
+	}
+	if err := c.init(ctx); err != nil {
+		inconclusive = true
+		return genrt.NotApplicableCause(genrt.FallbackServer, err, "mysqlwire: reading the session's settings")
+	}
+	if ok, _, _, _, _, _ := c.c.capable(); !ok {
+		return errNotCapable
+	}
+	c.ready = true
+	return nil
+}
+
+// init reads the session facts the renderer and the size check need, in one round-trip, and probes the server
+// (connector.probe) when what it runs is not known yet. A server that refuses what it asks for is remembered as
+// not capable (nil error); an error that is no verdict is returned.
 func (c *conn) init(ctx context.Context) error {
 	ictx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -584,16 +559,11 @@ func (c *conn) init(ctx context.Context) error {
 		c.maxPacket = lim
 	}
 	c.charset = asString(dest[1])
-	c.version = asString(dest[2])
-	if err := c.c.probe(ctx, c, c.version); err != nil {
-		return err
-	}
-	c.pipelining, _, _, _, _ = c.c.capable()
-	return nil
+	return c.c.probe(ctx, c, asString(dest[2]))
 }
 
-// initError decides whether a failed init is a failure to connect (a transport error) or a server that
-// cannot run pipelines (it refused the query; noVerdict).
+// initError decides whether a failed init is a failure that says nothing lasting (a transport error, noVerdict) or a
+// server that cannot run pipelines (it refused the query).
 func (c *conn) initError(err error) error {
 	if noVerdict(err) {
 		return err
@@ -632,76 +602,181 @@ func summaryInt(v driver.Value) (int64, bool) {
 
 // --- plain driver.Conn behaviour of a pooled connection, forwarded ---------------------------------
 
-func (u *userConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	if bt, ok := u.Conn.(driver.ConnBeginTx); ok {
-		return bt.BeginTx(ctx, opts)
+// BeginTx begins a transaction and tracks it: a batch inside it runs there (ExecPipeline).
+func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	var tx driver.Tx
+	var err error
+	if bt, ok := c.Conn.(driver.ConnBeginTx); ok {
+		tx, err = bt.BeginTx(ctx, opts)
+	} else {
+		tx, err = c.Conn.Begin() // what database/sql does for a driver without BeginTx
 	}
-	return u.Conn.Begin() // what database/sql does for a driver without BeginTx
+	if err != nil {
+		return nil, err
+	}
+	c.inTx = true
+	return &trackedTx{Tx: tx, c: c}, nil
 }
 
-func (u *userConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	if ex, ok := u.Conn.(driver.ExecerContext); ok {
-		return ex.ExecContext(ctx, query, args)
-	}
-	return nil, driver.ErrSkip
+// Begin is BeginTx with the default options.
+func (c *conn) Begin() (driver.Tx, error) { return c.BeginTx(context.Background(), driver.TxOptions{}) }
+
+// trackedTx is a transaction of the caller's on c: it ends with its Commit or Rollback, whatever they return.
+type trackedTx struct {
+	driver.Tx
+	c *conn
 }
 
-func (u *userConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if qc, ok := u.Conn.(driver.QueryerContext); ok {
-		return qc.QueryContext(ctx, query, args)
+func (t *trackedTx) Commit() error   { t.c.inTx = false; return t.Tx.Commit() }
+func (t *trackedTx) Rollback() error { t.c.inTx = false; return t.Tx.Rollback() }
+
+// ExecContext runs a statement of the caller's; one that could stack statements is declined (driver.ErrSkip), so
+// that database/sql runs it as a prepared statement.
+func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.c.stacks(query, args) {
+		c.declined = query
+		return nil, driver.ErrSkip
 	}
-	return nil, driver.ErrSkip
+	ex, ok := c.Conn.(driver.ExecerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	return ex.ExecContext(ctx, query, args)
 }
 
-func (u *userConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
-	if p, ok := u.Conn.(driver.ConnPrepareContext); ok {
-		return p.PrepareContext(ctx, query)
+// QueryContext is ExecContext for a query.
+func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if c.c.stacks(query, args) {
+		c.declined = query
+		return nil, driver.ErrSkip
 	}
-	return u.Conn.Prepare(query)
+	return c.qc.QueryContext(ctx, query, args)
 }
 
-func (u *userConn) Ping(ctx context.Context) error {
-	if p, ok := u.Conn.(driver.Pinger); ok {
+// PrepareContext prepares a statement. A statement ExecContext or QueryContext declined that the server does not
+// prepare (1295) fails with an *UnpreparableError that says why it was prepared.
+func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	declined := c.declined == query
+	c.declined = ""
+	var s driver.Stmt
+	var err error
+	if p, ok := c.Conn.(driver.ConnPrepareContext); ok {
+		s, err = p.PrepareContext(ctx, query)
+	} else {
+		s, err = c.Conn.Prepare(query)
+	}
+	if me := (*mysql.MySQLError)(nil); declined && errors.As(err, &me) && me.Number == errUnpreparable {
+		return nil, &UnpreparableError{Err: err}
+	}
+	return s, err
+}
+
+// errUnpreparable is the server's error for a statement it does not run as a prepared statement.
+const errUnpreparable = 1295
+
+// UnpreparableError is the error of a statement of yours that holds a ';' (or, with interpolateParams, an argument
+// that does) and that the server does not run as a prepared statement (1295): CREATE PROCEDURE, FUNCTION, TRIGGER or
+// EVENT with a body, LOCK TABLES with a comment, LOAD DATA with a ';' in a literal. The pool's connections run several
+// statements per text, so such a text goes through the prepared protocol, which runs one statement or none. Run such
+// statements (migrations included) on a separate sql.DB opened with go-sql-driver/mysql, or on a mysqlwire pool
+// whose DSN turns multiStatements on. Err is the server's error: errors.As finds its *mysql.MySQLError.
+type UnpreparableError struct {
+	Err error
+}
+
+func (e *UnpreparableError) Error() string {
+	return e.Err.Error() + " (mysqlwire: the statement holds a ';', so it was sent as a prepared statement, which the " +
+		"server does not take for it: run it on a sql.DB of go-sql-driver/mysql, or on a mysqlwire pool whose DSN " +
+		"turns multiStatements on)"
+}
+
+func (e *UnpreparableError) Unwrap() error { return e.Err }
+
+func (c *conn) Ping(ctx context.Context) error {
+	if p, ok := c.Conn.(driver.Pinger); ok {
 		return p.Ping(ctx)
 	}
 	return nil
 }
 
-func (u *userConn) ResetSession(ctx context.Context) error {
-	if r, ok := u.Conn.(driver.SessionResetter); ok {
+func (c *conn) ResetSession(ctx context.Context) error {
+	if r, ok := c.Conn.(driver.SessionResetter); ok {
 		return r.ResetSession(ctx)
 	}
 	return nil
 }
 
-func (u *userConn) IsValid() bool { return valid(u.Conn) }
+func (c *conn) IsValid() bool { return valid(c.Conn) }
 
-func (u *userConn) CheckNamedValue(nv *driver.NamedValue) error {
-	if v, ok := u.Conn.(driver.NamedValueChecker); ok {
+func (c *conn) CheckNamedValue(nv *driver.NamedValue) error {
+	if v, ok := c.Conn.(driver.NamedValueChecker); ok {
 		return v.CheckNamedValue(nv)
 	}
 	return driver.ErrSkip
 }
 
+func valid(dc driver.Conn) bool {
+	if v, ok := dc.(driver.Validator); ok {
+		return v.IsValid()
+	}
+	return true
+}
+
 // --- pipelines ------------------------------------------------------------------------------------
 
-// exec renders ops as one batch that begins and commits its own transaction and runs it.
-func (c *conn) exec(ctx context.Context, txOpts *sql.TxOptions, ops []genrt.PipelineOp) error {
-	_, returning, tidb, forward, savepoints := c.c.capable()
-	flavor := genrt.MySQLFlavor{Loc: c.c.loc, Charset: c.charset, Returning: returning, HexLiteralIsNumber: tidb, Forwarding: forward, PreparesSavepoints: savepoints}
-	batch, err := genrt.RenderMySQLBatch(ops, genrt.MySQLRenderOptions{Flavor: &flavor, TxOpts: txOpts})
+// flavor is how batches are rendered for this connection's server and session.
+func (c *conn) flavor() *genrt.MySQLFlavor {
+	_, returning, tidb, forward, savepoints, _ := c.c.capable()
+	return &genrt.MySQLFlavor{Loc: c.c.loc, Charset: c.charset, Returning: returning, HexLiteralIsNumber: tidb, Forwarding: forward, PreparesSavepoints: savepoints}
+}
+
+// fits declines a batch larger than the server takes in one packet (it would close the connection).
+func (c *conn) fits(b *genrt.MySQLBatch) error {
+	if 1+len(b.SQL) > c.maxPacket {
+		return genrt.NotApplicable(genrt.FallbackPacketSize, "mysqlwire: batch of %d bytes exceeds max_allowed_packet (%d)", len(b.SQL), c.maxPacket)
+	}
+	return nil
+}
+
+// text is what is sent for a round trip of a batch.
+func (c *conn) text(q string) string {
+	if c.c.rewrite != nil {
+		return c.c.rewrite(q)
+	}
+	return q
+}
+
+// ExecTxPipeline sends START TRANSACTION (with the isolation level and read-only mode of txOpts), ops and
+// COMMIT in one round-trip.
+func (c *conn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []genrt.PipelineOp) error {
+	if c.inTx {
+		return genrt.NotApplicable(genrt.FallbackOther, "mysqlwire: the connection is in a transaction already")
+	}
+	if txOpts == nil {
+		txOpts = &sql.TxOptions{}
+	}
+	if err := c.prepare(ctx); err != nil {
+		return err
+	}
+	batch, err := genrt.RenderMySQLBatch(ops, genrt.MySQLRenderOptions{Flavor: c.flavor(), TxOpts: txOpts})
 	if err != nil {
 		return err
 	}
-	if 1+len(batch.SQL) > c.maxPacket {
-		return genrt.NotApplicable(genrt.FallbackPacketSize, "mysqlwire: batch of %d bytes exceeds max_allowed_packet (%d)", len(batch.SQL), c.maxPacket)
+	if err := c.fits(batch); err != nil {
+		return err
 	}
-	return c.send(ctx, batch, ops)
+	err = c.send(ctx, batch, ops)
+	if errors.Is(err, driver.ErrBadConn) && !errors.As(err, new(*genrt.CommitError)) && !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) {
+		// The driver found the connection closed (wait_timeout, a server restart) before it sent anything: the
+		// pipeline runs sequentially on another one, and database/sql discards this one.
+		return genrt.NotApplicableCause(genrt.FallbackServer, err, "mysqlwire: the connection is unusable")
+	}
+	return err
 }
 
-// send runs the batch and delivers the answers. On MySQL a batch stops at the end of each Try block that is to be
-// undone, and goes on in one more round trip (genrt.MySQLBatch.TryResume); each goes on past one more block, so
-// there are at most as many as the batch has blocks, plus one.
+// send runs the batch of a transaction of its own and delivers the answers. On MySQL a batch stops at the end of
+// each Try block that is to be undone, and goes on in one more round trip (genrt.MySQLBatch.TryResume); each goes on
+// past one more block, so there are at most as many as the batch has blocks, plus one.
 func (c *conn) send(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.PipelineOp) error {
 	var (
 		d      delivery
@@ -710,9 +785,7 @@ func (c *conn) send(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipeli
 	)
 	text, at := b.SQL, 0
 	for {
-		if c.c.rewrite != nil {
-			text = c.c.rewrite(text)
-		}
+		text = c.text(text)
 		if err := ctx.Err(); err != nil {
 			// Nothing of this round trip is sent, the COMMIT included: nothing is committed. A batch stopped behind
 			// the end of a block left its transaction open, which the next batch's START TRANSACTION would commit.
@@ -725,7 +798,7 @@ func (c *conn) send(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipeli
 		var rows driver.Rows
 		rows, err = c.qc.QueryContext(ctx, text, nil)
 		if at == 0 && errors.Is(err, driver.ErrBadConn) {
-			return err // the driver sent nothing (see userConn.ExecTxPipeline)
+			return err // the driver sent nothing (see ExecTxPipeline)
 		}
 		failed = -1
 		if err == nil {
@@ -765,6 +838,160 @@ func (c *conn) send(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipeli
 	return nil
 }
 
+// ExecPipeline runs ops in one round trip in the transaction of the caller's that is open on the connection
+// (InTx, Tx.Run, q.WithTx(tx).Pipeline): see ExecPipelineAfter.
+func (c *conn) ExecPipeline(ctx context.Context, ops []genrt.PipelineOp) error {
+	return c.ExecPipelineAfter(ctx, nil, ops)
+}
+
+// errNotInTx and errNoTxBatches decline a batch the runtime hands over outside a transaction begun through BeginTx,
+// and on a server that does not run what a batch in a transaction is made of.
+var (
+	errNotInTx     = genrt.NotApplicable(genrt.FallbackOther, "mysqlwire: no transaction begun through database/sql is open on the connection")
+	errNoTxBatches = genrt.NotApplicable(genrt.FallbackServer, "mysqlwire: the server does not run SAVEPOINT and RELEASE SAVEPOINT")
+)
+
+// ExecPipelineAfter runs pre (nil: none) and ops in one round trip in the transaction of the caller's that is open on
+// the connection, and leaves it as the sequential path would: the writes of the operations before a failed one stay,
+// the failed one's are undone (its assertion failed: it is rolled back to its savepoint; a database error: the server
+// undid the statement, or the whole transaction). Nothing of the batch ever runs outside that transaction (see
+// genrt.RenderMySQLBatch, InTx), and when what a failure left is unknown the connection is closed, which rolls the
+// transaction back on the server: the caller's next statement fails rather than run outside it. Such an error wraps
+// driver.ErrBadConn.
+func (c *conn) ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops []genrt.PipelineOp) error {
+	if !c.inTx {
+		return errNotInTx
+	}
+	if err := c.prepare(ctx); err != nil {
+		return err
+	}
+	if _, _, _, _, _, ok := c.c.capable(); !ok {
+		return errNoTxBatches
+	}
+	o := genrt.MySQLRenderOptions{Flavor: c.flavor(), InTx: true, Batch: c.batches}
+	if pre != nil {
+		o.Preamble = pre.SQL
+	}
+	b, err := genrt.RenderMySQLBatch(ops, o)
+	if err != nil {
+		return err
+	}
+	if err := c.fits(b); err != nil {
+		return err
+	}
+	c.batches++
+	text := c.text(b.SQL)
+	if err := ctx.Err(); err != nil {
+		return err // nothing is sent
+	}
+	done := func(p int) {
+		if pre != nil {
+			pre.Done = b.PreambleDone(p)
+		}
+	}
+	if pre != nil {
+		pre.Sent = true
+	}
+	rows, err := c.qc.QueryContext(ctx, text, nil)
+	if errors.Is(err, driver.ErrBadConn) {
+		if pre != nil {
+			pre.Sent = false // the driver sent nothing; the connection is gone, and the transaction with it
+		}
+		return err
+	}
+	var d delivery
+	failed := -1
+	if err == nil {
+		failed, err = c.deliver(ctx, rows, b, ops, &d)
+	}
+	var se *answerError
+	var me *mysql.MySQLError
+	switch {
+	case errors.As(err, new(*summaryError)):
+		return c.lose(err)
+	case err == nil || errors.As(err, &se):
+		// The batch ran to its summary row.
+		done(-1)
+		if se != nil {
+			// The rows of an operation did not scan; the sequential path stops there, the batch ran on (DOCS, Known
+			// divergences): the transaction holds what the later operations wrote.
+			return se.err
+		}
+		if failed >= 0 {
+			return ops[failed].Err
+		}
+		return nil
+	case errors.As(err, &me):
+		if op, raised := b.GuardRaised(me.Number, me.Message); raised && d.sets == len(b.ResultSetOps()) {
+			return c.undoGuard(ctx, b, ops, op, d.firstErr, done)
+		}
+		p, known := c.recover(ctx, b)
+		switch {
+		case !known:
+			return c.lose(fmt.Errorf("the connection could not tell what the failed batch left: %w", err))
+		case p == posNotRun:
+			// TiDB parses the whole text before it runs any of it: nothing ran, and the sequential path runs the
+			// operations one by one, failing (or not) where they would.
+			if pre != nil {
+				pre.Sent = false
+			}
+			return genrt.NotApplicableCause(genrt.FallbackServer, err, "mysqlwire: the server refused the batch before running any of it")
+		case b.NotInTx(p):
+			done(p)
+			return c.lose(fmt.Errorf("the transaction was no longer open on the server (it rolled it back on its own), so nothing of the pipeline ran: %w", err))
+		case p == b.CommitPos():
+			done(p)
+			return c.lose(fmt.Errorf("the end of the batch failed, so what it undid or read is unknown: %w", err))
+		case p >= 0 && p < len(ops):
+			ops[p].Err = err
+		}
+		done(p)
+		return err // the transaction is as the error left it, as on the sequential path
+	}
+	// A transport, protocol or context error: what ran of the batch is unknown, and the driver may have kept the
+	// connection.
+	return c.lose(err)
+}
+
+// undoGuard ends a batch in a transaction of the caller's that the end stopped because the assertion of operation op
+// failed (on a server that cannot prepare ROLLBACK TO SAVEPOINT): it rolls back to op's savepoint, releases the
+// batch's, and reads the summary row, all in one round trip. scanErr is the first error of scanning an operation's
+// rows.
+func (c *conn) undoGuard(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.PipelineOp, op int, scanErr *answerError, done func(int)) error {
+	done(-1) // the guard is raised at the end of the batch: the preamble has run
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	rows, err := c.qc.QueryContext(rctx, c.text(b.RecoverySQL(op)), nil)
+	if err != nil {
+		return c.lose(fmt.Errorf("undoing the operation whose assertion failed: %w", err))
+	}
+	dest := make([]driver.Value, b.SummaryLen())
+	nerr := rows.Next(dest)
+	row := make([]any, len(dest))
+	for i, v := range dest {
+		row[i] = v
+	}
+	f := -1
+	if nerr == nil {
+		f, _ = b.Apply(ops, row) // before Close, which may reuse the memory the values point into; the error is op's
+	}
+	if err := errors.Join(nerr, rows.Close()); err != nil || f != op {
+		return c.lose(fmt.Errorf("reading the summary behind the undoing of operation %d: %w", op, cmp.Or(err, errUnexpectedAnswer)))
+	}
+	if scanErr != nil {
+		return scanErr.err // the sequential path stops at the scan first (see send)
+	}
+	return ops[op].Err
+}
+
+// lose ends what is left of the caller's transaction after a batch whose effect on it is unknown: it closes the
+// connection (the server rolls the transaction back, and the caller's next statement on it fails rather than run on
+// its own) and returns err marked as the loss of the connection.
+func (c *conn) lose(err error) error {
+	_ = c.Conn.Close()
+	return fmt.Errorf("mysqlwire: %w: %w", driver.ErrBadConn, err)
+}
+
 // answerError marks a failure to read the answers of a batch, as opposed to one of the batch itself: the scan
 // of an operation's rows, or anything that failed once the server had confirmed the COMMIT.
 type answerError struct{ err error }
@@ -772,17 +999,25 @@ type answerError struct{ err error }
 func (e *answerError) Error() string { return e.err.Error() }
 func (e *answerError) Unwrap() error { return e.err }
 
+// summaryError marks a failure to read the summary row of a batch in a transaction of the caller's: nothing says
+// how far the batch ran, whatever the error says (a server error there names no operation).
+type summaryError struct{ err error }
+
+func (e *summaryError) Error() string { return "mysqlwire: reading the summary row: " + e.err.Error() }
+func (e *summaryError) Unwrap() error { return e.err }
+
 // delivery is how far the answers of a batch have been read, over its round trips.
 type delivery struct {
-	sets     int   // the result sets of operations read (genrt.MySQLBatch.ResultSetOps)
-	firstErr error // the first *answerError: the rest is drained, not scanned
+	sets     int          // the result sets of operations read (genrt.MySQLBatch.ResultSetOps)
+	firstErr *answerError // the first scan error: the rest is drained, not scanned
 }
 
 // deliver reads the result sets of one round trip of the batch (the rows of the operations that return rows
 // from d.sets on, then the summary row) and closes rows. A returned error is a driver error (the batch itself
 // failed, or the connection did; d.sets result sets were read before it) or an *answerError: scan errors of an
 // operation, returned after the rest has been drained, and what failed behind a confirmed COMMIT. failed is
-// the operation whose guard failed, -1 for none.
+// the operation whose guard failed, -1 for none. In a transaction of the caller's a failure to read the summary
+// row is a driver error: nothing says how far the batch ran.
 func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *genrt.MySQLBatch, ops []genrt.PipelineOp, d *delivery) (failed int, err error) {
 	failed = -1
 	next := func() error {
@@ -828,69 +1063,86 @@ func (c *conn) deliver(ctx context.Context, rows driver.Rows, b *genrt.MySQLBatc
 		}
 		op.RowCount = n
 	}
-	firstErr := d.firstErr
-	if b.HasSummary() {
-		if len(sets) > first {
-			if err := next(); err != nil {
-				_ = rows.Close()
-				return -1, err
-			}
-		}
-		// The summary is selected behind the end of the batch: the server has run that end once it answers,
-		// and the end of a batch without a guard is a plain COMMIT. With a guard it may have been a ROLLBACK,
-		// which the summary row tells.
-		plainCommit := !b.UsesPrepare()
-		// committed is the error of a failure behind the confirmed COMMIT; an earlier scan error says more.
-		committed := func(err error) error { return cmp.Or(firstErr, error(&answerError{err})) }
-		dest := make([]driver.Value, b.SummaryLen())
-		if err := rows.Next(dest); err != nil {
-			// A reply that ends without any result set (no columns) never reached the summary: nothing says the
-			// end of the batch ran.
-			reached := err != io.EOF || len(rows.Columns()) > 0
-			_ = rows.Close()
-			if err == io.EOF {
-				err = fmt.Errorf("mysqlwire: the batch produced no summary row")
-			}
-			if plainCommit && reached {
-				return -1, committed(err)
-			}
-			// Whether the batch committed (or, behind a failed guard, rolled back) is unknown whatever the code of
-			// this failure says.
-			return -1, fmt.Errorf("%w: %w", sqlgen.ErrCommitOutcomeUnknown, err)
-		}
-		row := make([]any, len(dest))
-		for i, v := range dest {
-			row[i] = v
-		}
-		f, aerr := b.Apply(ops, row) // before Close, which may reuse the memory the values point into
-		cerr := rows.Close()
-		passed := f < 0 && aerr == nil // no guard failed: the end was the COMMIT
-		unread := f < 0 && aerr != nil // the summary cannot be read
-		switch {
-		case cerr != nil && (plainCommit || passed):
-			return -1, committed(cerr)
-		case cerr != nil:
+	var firstErr error
+	if d.firstErr != nil {
+		firstErr = d.firstErr
+	}
+	if !b.HasSummary() {
+		if cerr := rows.Close(); cerr != nil {
 			return -1, cerr
-		case unread && plainCommit:
-			return -1, committed(aerr)
-		case unread:
-			return -1, aerr
 		}
-		return f, firstErr // the summary says whether the batch committed (no failed guard)
+		return -1, firstErr
 	}
-	if cerr := rows.Close(); cerr != nil {
+	if len(sets) > first {
+		if err := next(); err != nil {
+			_ = rows.Close()
+			return -1, err
+		}
+	}
+	dest := make([]driver.Value, b.SummaryLen())
+	nerr := rows.Next(dest)
+	if nerr != nil {
+		// A reply that ends without any result set (no columns) never reached the summary: nothing says the
+		// end of the batch ran.
+		reached := nerr != io.EOF || len(rows.Columns()) > 0
+		_ = rows.Close()
+		if nerr == io.EOF {
+			nerr = fmt.Errorf("mysqlwire: the batch produced no summary row")
+		}
+		switch {
+		case !b.OwnsTx():
+			return -1, &summaryError{nerr}
+		case reached && !b.UsesPrepare():
+			// The summary is selected behind the end of the batch: the server has run that end once it answers,
+			// and the end of a batch without a guard is a plain COMMIT.
+			return -1, committed(firstErr, nerr)
+		}
+		// Whether the batch committed (or, behind a failed guard, rolled back) is unknown whatever the code of
+		// this failure says.
+		return -1, fmt.Errorf("%w: %w", sqlgen.ErrCommitOutcomeUnknown, nerr)
+	}
+	row := make([]any, len(dest))
+	for i, v := range dest {
+		row[i] = v
+	}
+	f, aerr := b.Apply(ops, row) // before Close, which may reuse the memory the values point into
+	cerr := rows.Close()
+	unread := f < 0 && aerr != nil // the summary cannot be read (with f >= 0, aerr is that operation's failure)
+	if !b.OwnsTx() {
+		if unread || cerr != nil {
+			return -1, &summaryError{cmp.Or(cerr, aerr)}
+		}
+		return f, firstErr
+	}
+	// With a guard the end may have been a ROLLBACK, which the summary row tells.
+	plainCommit := !b.UsesPrepare()
+	passed := f < 0 && aerr == nil // no guard failed: the end was the COMMIT
+	switch {
+	case cerr != nil && (plainCommit || passed):
+		return -1, committed(firstErr, cerr)
+	case cerr != nil:
 		return -1, cerr
+	case unread && plainCommit:
+		return -1, committed(firstErr, aerr)
+	case unread:
+		return -1, aerr
 	}
-	return -1, firstErr
+	return f, firstErr // the summary says whether the batch committed (no failed guard)
 }
 
-// fail leaves the connection clean after a failed batch and translates err for the runtime.
+// committed is the error of a failure behind the confirmed COMMIT of a batch: an earlier scan error says more.
+func committed(scanErr, err error) error {
+	return cmp.Or(scanErr, error(&answerError{err}))
+}
+
+// fail leaves the connection clean after a failed batch of a transaction of its own and translates err for the
+// runtime.
 func (c *conn) fail(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.PipelineOp, err error) error {
 	var me *mysql.MySQLError
 	if !errors.As(err, &me) {
 		// Transport, protocol or context error. The COMMIT may already have been processed, so the outcome
 		// is unknown: report it as a commit-time failure (never retried). A failure to read the answers of a
-		// batch whose end is known never gets here (see send). The transaction may still be open on a companion
+		// batch whose end is known never gets here (see send). The transaction may still be open on a connection
 		// the driver kept (a context that ended as the driver was about to send a round trip behind the end of a
 		// block, an answer that did not parse): it is rolled back as below.
 		c.rollback(ctx, b)
@@ -911,36 +1163,40 @@ func (c *conn) fail(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipeli
 	return err
 }
 
-// rollback leaves no transaction of the failed batch b open on the companion: it rolls it back (recover), or
-// closes the companion when that fails (the server rolls back the transaction of a closed session; a new companion
-// replaces it). p and known are recover's; known is false when the companion was closed, or the driver had
-// closed it already.
+// rollback leaves no transaction of the failed batch b open on the connection: it rolls it back (recover), or
+// closes the connection when that fails (the server rolls back the transaction of a closed session; database/sql
+// discards the connection). p and known are recover's; known is false when the connection was closed, or the driver
+// had closed it already.
 func (c *conn) rollback(ctx context.Context, b *genrt.MySQLBatch) (p int, known bool) {
 	if !valid(c.Conn) {
 		return 0, false
 	}
 	if p, known = c.recover(ctx, b); !known {
-		_ = c.Close()
+		_ = c.Conn.Close()
 	}
 	return p, known
 }
 
-// recover rolls back the batch's transaction and reads which operation was running (@sqlgen_p). known is
-// false when that could not be determined (the companion is in trouble).
+// recover runs the batch's recovery (genrt.MySQLBatch.RecoverySQL: for a transaction of its own a ROLLBACK first)
+// and reads which operation was running (@sqlgen_p). known is false when that could not be determined (the
+// connection is in trouble).
 func (c *conn) recover(ctx context.Context, b *genrt.MySQLBatch) (p int, known bool) {
+	if !valid(c.Conn) {
+		return 0, false
+	}
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	q := "ROLLBACK;SELECT @sqlgen_p;"
-	if b.UsesPrepare() || b.HasTryBlocks() {
-		// A failed COMMIT, or a failed end of a Try block, leaves the prepared statement behind; any other failure
-		// does not have one, and the DEALLOCATE then fails with error 1243 (TiDB: 8111), which is ignored below.
-		q += "DEALLOCATE PREPARE sqlgen_s;"
-	}
-	rows, err := c.qc.QueryContext(rctx, q, nil)
+	// A failed COMMIT, or a failed end of a Try block or of a batch that undoes an assertion, leaves the prepared
+	// statement behind; any other failure does not have one, and the DEALLOCATE then fails with error 1243 (TiDB:
+	// 8111), which is ignored below.
+	rows, err := c.qc.QueryContext(rctx, b.RecoverySQL(-1), nil)
 	if err != nil {
 		return 0, false
 	}
-	dest := make([]driver.Value, 1)
+	dest := make([]driver.Value, 1, 2)
+	if !b.OwnsTx() {
+		dest = dest[:2] // and @sqlgen_b
+	}
 	nerr := rows.Next(dest)
 	cerr := rows.Close()
 	var me *mysql.MySQLError
@@ -950,9 +1206,16 @@ func (c *conn) recover(ctx context.Context, b *genrt.MySQLBatch) (p int, known b
 	if nerr != nil {
 		return 0, false
 	}
+	if !b.OwnsTx() && !b.RecoveryRan(dest[1]) {
+		return posNotRun, true
+	}
 	n, ok := summaryInt(dest[0])
 	return int(n), ok
 }
+
+// posNotRun is the position recover reports for a batch in a transaction of the caller's that the server refused as a
+// whole: nothing of it ran.
+const posNotRun = math.MinInt
 
 // setRows exposes the current result set of a multi-result driver.Rows as a driver.Rows of its own, so
 // that it can be scanned like the result of a single query. Close does not close the underlying rows.

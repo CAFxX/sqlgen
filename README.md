@@ -64,11 +64,11 @@ options (an `UPDATE` or `DELETE` whose filter could vanish with them is refused)
 composable sub-queries, deadlock-avoiding presorting, automatic transaction retries, and single-roundtrip
 `Pipeline`/`PipelineTx` with server-side assertions, conditions on a returned row that the YAML declares (`conds:`, called as typed methods: `GetAccountWhere(fut).CanDebit(cur, amount)`) and `If`/`ElseIf`/`Else` chains: with the `pgxwire` driver on PostgreSQL,
 CockroachDB or YugabyteDB, or the `mysqlwire` driver on MySQL, MariaDB or TiDB, a whole transaction (`BEGIN`, every statement,
-`COMMIT`) is one network round-trip, measured, with `CacheStats` counters to verify it, also when a later statement uses a
+`COMMIT`) is one network round-trip on warm connections, measured (a new pooled connection and pgx's ping cost more: DOCS.md 3.4), with `CacheStats` counters to verify it, also when a later statement uses a
 value an earlier one produced (`:order_id:Arg[int64]` fed by `order.Arg()`, the id an `INSERT ... RETURNING` generated; on
 `pgxwire` such a statement shape costs one describe round trip the first time it is seen). Independently generated packages share one pipeline
 (`pkg.WrapPipeline(p)`; `*sqlgen.Pipeline` is the shared handle, with its own `If`, `Try` and `Abort`, for code that belongs to none of them). `Try`/`Else` blocks undo a part of a
-pipeline and let the rest go on, still in one round trip on `pgxwire` (a statement at a time on `mysqlwire`). A two-tier adaptive statement cache
+pipeline and let the rest go on, still in one round trip on `pgxwire`, and in the one batch on `mysqlwire`, which pays one more round trip for each block it rolls back on MySQL. A two-tier adaptive statement cache
 (rendered SQL, then prepared statements) keeps hot statements prepared without any caller bookkeeping.
 
 The types, nullability and keys the SQL declares are checked against a real database by `sqlgen-verify`, which
@@ -97,8 +97,8 @@ PostgreSQL 15 and 18, CockroachDB, YugabyteDB 2025.2, MySQL 8.4 and 9.7, MariaDB
 (`modernc.org/sqlite`). Every engine runs the whole suite per push; a nightly workflow adds a larger-scale fuzz soak. See "Engine support" in DOCS.md for what each engine supports. The single-roundtrip pipeline path has one
 driver per wire protocol, each a nested module so the main module keeps its two dependencies:
 `github.com/CAFxX/sqlgen/wire/pgxwire` (PostgreSQL 15, 18, CockroachDB and YugabyteDB) and `github.com/CAFxX/sqlgen/wire/mysqlwire`
-(MySQL 8.4, 9.7, MariaDB 10.11, 12.3 and TiDB; your pool keeps `multiStatements` off, the batches run on a private companion connection, see DOCS.md 3.4). Both are verified to take
-exactly one network turn per `PipelineTx`, first-seen statements included (on `pgxwire`, a statement shape whose
+(MySQL 8.4, 9.7, MariaDB 10.11, 12.3 and TiDB; the batches run on your pool's connections, in your transaction too, while your own statements stay single statements, see DOCS.md 3.4). Both are verified to take
+exactly one network turn per `PipelineTx` on a warm connection, first-seen statements included (on `pgxwire`, a statement shape whose
 forwarded values or gated rows need the server's parameter types costs one describe turn the first time); every other engine and driver (SQLite,
 a plain `*sql.DB`) runs the equivalent sequential path, as does any batch a wire driver declines (for example one
 larger than MySQL's `max_allowed_packet`).

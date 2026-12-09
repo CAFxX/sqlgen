@@ -24,13 +24,23 @@ func TestMySQLBatchReportsTheGeneratedKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"SET @sqlgen_p=0;DO LAST_INSERT_ID(9223372036854775807);INSERT INTO orders (customer) VALUES ('a');SET @sqlgen_n0=ROW_COUNT();SET @sqlgen_l0=IF(LAST_INSERT_ID()=9223372036854775807,0,LAST_INSERT_ID());",
+		"SET @sqlgen_p=0;" + mysqlLastIDReset +
+			"INSERT INTO orders (customer) VALUES ('a');SET @sqlgen_n0=ROW_COUNT();" +
+			"SET @sqlgen_l0=IF(LAST_INSERT_ID()=9223372036854775807,0,LAST_INSERT_ID());" + mysqlRestoreID,
 		"SET @sqlgen_p=1;UPDATE orders SET a = 1, b = 2 WHERE id = 3;SET @sqlgen_n1=ROW_COUNT();",
 		"SELECT @sqlgen_n0,@sqlgen_l0,@sqlgen_n1;",
 	} {
 		if !strings.Contains(b.SQL, want) {
 			t.Fatalf("batch lacks\n%s\nin\n%s", want, b.SQL)
 		}
+	}
+	// a failed batch may have stopped between a reset and its restore: the recovery restores
+	if q := b.RecoverySQL(-1); !strings.HasSuffix(q, mysqlRestoreID) {
+		t.Fatalf("recovery %q does not restore LAST_INSERT_ID()", q)
+	}
+	if u, err := RenderMySQLBatch(ops[1:], MySQLRenderOptions{Flavor: fl}); err != nil ||
+		strings.Contains(u.SQL+u.RecoverySQL(-1), "LAST_INSERT_ID") {
+		t.Fatalf("a batch without INSERTs touches LAST_INSERT_ID(): %v", err)
 	}
 	if _, err := b.Apply(ops, []any{int64(1), int64(42), int64(5)}); err != nil {
 		t.Fatal(err)
@@ -50,6 +60,11 @@ func TestMySQLBatchReportsTheGeneratedKey(t *testing.T) {
 	}
 }
 
+// mysqlLastIDReset is what comes before an INSERT outside If arms: the session's LAST_INSERT_ID() is saved, then
+// reset unless it is 0 (mysqlRestoreID gives it back behind the statement).
+const mysqlLastIDReset = "SET @sqlgen_lid=LAST_INSERT_ID();" +
+	"DO LAST_INSERT_ID(IF(@sqlgen_lid<>0,9223372036854775807,@sqlgen_lid));"
+
 // An INSERT inside an If arm resets the key only when its gates are open; one that reads LAST_INSERT_ID()
 // itself cannot share a batch with the reset (it would see 0), so the batch is not applicable.
 func TestMySQLBatchKeyResetIsGated(t *testing.T) {
@@ -62,7 +77,9 @@ func TestMySQLBatchKeyResetIsGated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "DO IF(@sqlgen_c1=1,LAST_INSERT_ID(9223372036854775807),0);"; !strings.Contains(b.SQL, want) {
+	const want = "SET @sqlgen_lid=LAST_INSERT_ID();" +
+		"DO LAST_INSERT_ID(IF((@sqlgen_c1=1) AND @sqlgen_lid<>0,9223372036854775807,@sqlgen_lid));"
+	if !strings.Contains(b.SQL, want) {
 		t.Fatalf("batch lacks %s in\n%s", want, b.SQL)
 	}
 

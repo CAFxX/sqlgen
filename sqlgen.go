@@ -169,13 +169,15 @@ type WireMode = genrt.WireMode
 const (
 	// WirePreferred (the default): run the pipeline in a single round trip when the connection and the batch
 	// allow it, otherwise statement by statement with identical results; the fallback is counted
-	// (CacheStats.SequentialPipelines, CacheStats.FallbackReasons).
+	// (CacheStats.SequentialPipelines, CacheStats.FallbackReasons) and the first one of each reason is logged
+	// at Warn through log/slog's default logger, with the fix (not on SQLite, which has no single round trip).
 	WirePreferred = genrt.WirePreferred
 	// WireRequired: a pipeline that would fall back runs nothing and its flush returns an error that wraps
 	// ErrWireNotApplicable and says why.
 	WireRequired = genrt.WireRequired
 	// WireOff: run every pipeline statement by statement, also where a single round trip is available, with
-	// the same results and errors, counted under FallbackWireOff: the way to measure what the round trip saves.
+	// the same results and errors, counted under FallbackWireOff and not logged: the way to say that this is
+	// intended, or to measure what the round trip saves.
 	WireOff = genrt.WireOff
 )
 
@@ -201,8 +203,6 @@ const (
 	// FallbackNotWireConn: the connections are not sqlgen wire connections (a plain database/sql driver,
 	// SQLite, a *sql.DB not opened through pgxwire or mysqlwire).
 	FallbackNotWireConn = genrt.FallbackNotWireConn
-	// FallbackUserTx: the pipeline runs in a transaction you began, on a driver that cannot run a batch in it.
-	FallbackUserTx = genrt.FallbackUserTx
 	// FallbackStatement: a statement of the batch has no single-round-trip form.
 	FallbackStatement = genrt.FallbackStatement
 	// FallbackArgument: an argument cannot be sent in the batch.

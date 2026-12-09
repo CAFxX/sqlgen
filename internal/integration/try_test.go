@@ -167,12 +167,13 @@ func TestRealEngineTryBlocks(t *testing.T) {
 			if !wire {
 				continue
 			}
-			// pgxwire: every run of every use (tryProgram, then refusedInABlock). mysqlwire: none, and none for the
-			// blocks: it runs blocks, but falls back for the transactions the caller began, and the fixture's
-			// hand-written statements have no place for the gates its blocks need (the generated ones do: the
-			// differential fuzz and the turn counts run them).
-			if runs, tried := uint64(2*len(tryUses)), st.FallbackReasons[sqlgen.FallbackTry]; e.isPG() && (st.WirePipelines != runs || tried != 0) ||
-				!e.isPG() && (st.WirePipelines != 0 || tried != 0) {
+			// pgxwire: every run of every use (tryProgram, then refusedInABlock). mysqlwire: none: it runs blocks
+			// sequentially in a transaction the caller began (FallbackTry), and in one of its own the fixture's
+			// hand-written statements have no place for the gates its blocks need (FallbackStatement; the generated
+			// ones do: the differential fuzz and the turn counts run them).
+			runs, tried := uint64(2*len(tryUses)), st.FallbackReasons[sqlgen.FallbackTry]
+			if e.isPG() && (st.WirePipelines != runs || tried != 0) || !e.isPG() && (st.WirePipelines != 0 ||
+				tried == 0 || tried+st.FallbackReasons[sqlgen.FallbackStatement] != runs) {
 				t.Errorf("wire: %d pipelines with blocks took the wire path, %d fell back for them (%v)", st.WirePipelines, tried, st.FallbackReasons)
 			}
 			f.tryRoundTrips(t, e, admin, db, turns, 5000)
