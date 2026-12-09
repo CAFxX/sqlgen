@@ -317,7 +317,11 @@ func TestPropertyMySQLConditionsFollowTheModel(t *testing.T) {
 
 	flavor := &MySQLFlavor{Forwarding: true}
 	var columns, gated int
-	for seed := range uint64(120) {
+	seeds := uint64(120)
+	if raceReduced {
+		seeds = 30 // one goroutine on one connection: the race detector has nothing to find in more
+	}
+	for seed := range seeds {
 		m := &modelPipeline{rng: rand.New(rand.NewPCG(seed, 29))}
 		p := NewPipeline(context.Background(), nil, NewStmtCache(), nil, false, EngineMySQL)
 		m.build(p, nil, 2)
@@ -352,7 +356,7 @@ func TestPropertyMySQLConditionsFollowTheModel(t *testing.T) {
 			}
 		}
 	}
-	if columns < 100 || gated < 100 {
+	if least := int(seeds) * 5 / 6; columns < least || gated < least { // 100 of 120 seeds
 		t.Fatalf("the pipelines generated read %d columns under %d gates: too few to mean anything", columns, gated)
 	}
 }

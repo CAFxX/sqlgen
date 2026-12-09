@@ -1654,7 +1654,11 @@ func TestWTinyLFUScanFloodResistance(t *testing.T) {
 		}
 	}
 
-	for i := 0; i < 10_000; i++ {
+	floods := 10_000
+	if raceReduced {
+		floods = 2_500 // still 15 times the prepared cap; one goroutine
+	}
+	for i := 0; i < floods; i++ {
 		oneOffID := uint64(10_000 + i)
 		vk := MakeVariantKey(2, 0, 0, 0, oneOffID)
 		sqlStr := fmt.Sprintf("SELECT id FROM items WHERE id = ? AND %d = %d", oneOffID, oneOffID)

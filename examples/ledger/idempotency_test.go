@@ -136,7 +136,11 @@ func (m *model) sweep(org, fromID, toID int64, key string) (int64, error) {
 func TestRandomSubmissions(t *testing.T) {
 	t.Parallel()
 	const accounts = 3 // per organization; the id above them is unknown
-	for seed := range uint64(16) {
+	seeds := uint64(16)
+	if raceReduced {
+		seeds = 4 // each seed is one goroutine on a database of its own: the race detector has nothing to find in more
+	}
+	for seed := range seeds {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()

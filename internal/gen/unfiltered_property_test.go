@@ -199,8 +199,11 @@ func (g *writeGen) insert(source string) (string, bool) {
 // run on SQLite against seeded tables; the statements whose filter the guard's rule proves must generate.
 func TestUnfilteredWriteGuardProperty(t *testing.T) {
 	t.Parallel()
-	const shards, perShard = 8, 250
-	for shard := range uint64(shards) {
+	shards, perShard := uint64(8), 250
+	if raceReduced {
+		shards = 2 // one goroutine per shard: nothing more for the race detector
+	}
+	for shard := range shards {
 		t.Run(fmt.Sprint(shard), func(t *testing.T) {
 			t.Parallel()
 			db, err := sql.Open("sqlite", ":memory:")
