@@ -6,8 +6,6 @@ import (
 	"database/sql/driver"
 	"errors"
 	"os"
-	"reflect"
-	goruntime "runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -95,7 +93,7 @@ func TestCondValueAndOpName(t *testing.T) {
 
 // ---- tests that need a server (any of the configured engines) ----
 
-func rawConn(t *testing.T) (*conn, func()) {
+func rawConn(t testing.TB) (*conn, func()) {
 	t.Helper()
 	dsn := firstDSN(t)
 	cfg, err := pgx.ParseConfig(dsn)
@@ -173,43 +171,38 @@ func TestFailTranslatesByStatementRole(t *testing.T) {
 	ctx := context.Background()
 	op := &genrt.PipelineOp{Decorators: genrt.OpDecorators{AssertRows: 1}}
 	refs := []stmtRef{{role: roleBegin}, {role: roleOp, op: op}, {role: roleCond, op: op}, {role: roleCommit}}
-	ok := &pgconn.Result{}
 	// the guard's own error: invalid_text_representation carrying the assertion marker
 	serverErr := &pgconn.PgError{Code: "22P02", Message: `invalid input syntax for type integer: "sqlgen:assert:0"`}
 
-	// the failed statement is the first one without a clean result
-	if err := c.fail(ctx, pg, false, refs, firstFailed(nil), serverErr); err == nil || errors.Is(err, sqlgen.ErrAssertionFailed) {
+	// the error is translated by the role of the statement that failed, refs[failed]
+	if err := c.fail(ctx, pg, false, refs, 0, serverErr); err == nil || errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("BEGIN failing must pass the server error through, got %v", err)
 	}
-	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok}), serverErr); !errors.Is(err, sqlgen.ErrAssertionFailed) {
+	if err := c.fail(ctx, pg, false, refs, 1, serverErr); !errors.Is(err, sqlgen.ErrAssertionFailed) {
 		t.Fatalf("the guard's error on an asserting op is an assertion failure, got %v", err)
-	}
-	failedRes := &pgconn.Result{Err: serverErr}
-	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, failedRes}), serverErr); !errors.Is(err, sqlgen.ErrAssertionFailed) {
-		t.Fatalf("a failed result is the statement that failed, got %v", err)
 	}
 	// a genuine overflow of the user's own statement is NOT the guard: it passes through unchanged
 	overflow := &pgconn.PgError{Code: "22003", Message: "bigint out of range"}
-	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok}), overflow); err != overflow {
+	if err := c.fail(ctx, pg, false, refs, 1, overflow); err != overflow {
 		t.Fatalf("a genuine overflow must surface as the database error, got %v", err)
 	}
-	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, ok, ok}), serverErr); err == nil {
+	if err := c.fail(ctx, pg, false, refs, 3, serverErr); err == nil {
 		t.Fatal("expected the commit error")
 	} else if _, isCommit := err.(*genrt.CommitError); !isCommit {
 		t.Fatalf("a failing COMMIT must be a *CommitError, got %T", err)
 	}
-	if err := c.fail(ctx, pg, false, refs, firstFailed([]*pgconn.Result{ok, ok}), serverErr); err != serverErr {
+	if err := c.fail(ctx, pg, false, refs, 2, serverErr); err != serverErr {
 		t.Fatalf("a failing condition read-back is passed through, got %v", err)
 	}
-	if err := c.fail(ctx, pg, false, refs[:1], firstFailed([]*pgconn.Result{ok}), serverErr); err != serverErr {
+	if err := c.fail(ctx, pg, false, refs[:1], 1, serverErr); err != serverErr {
 		t.Fatalf("an error past the last statement is passed through, got %v", err)
 	}
 	// transport errors: a commit-time failure inside a transaction, plain otherwise
 	transport := errors.New("connection reset")
-	if err := c.fail(ctx, pg, false, refs, firstFailed(nil), transport); err != transport {
+	if err := c.fail(ctx, pg, false, refs, 0, transport); err != transport {
 		t.Fatalf("got %v", err)
 	}
-	if err := c.fail(ctx, pg, true, refs, firstFailed(nil), transport); !errors.Is(err, transport) {
+	if err := c.fail(ctx, pg, true, refs, 0, transport); !errors.Is(err, transport) {
 		t.Fatalf("got %v", err)
 	} else if _, isCommit := err.(*genrt.CommitError); !isCommit {
 		t.Fatalf("a transport error inside a transaction has an unknown outcome and must not be retried: %T", err)
@@ -259,7 +252,7 @@ func TestFailClosesAConnectionThatCannotBeRolledBack(t *testing.T) {
 		}
 	}
 
-	got := c.fail(ctx, pg, true, nil, firstFailed(nil), &pgconn.PgError{Code: "40001"})
+	got := c.fail(ctx, pg, true, nil, 0, &pgconn.PgError{Code: "40001"})
 	if got == nil || !pg.IsClosed() || !errors.Is(c.ResetSession(ctx), driver.ErrBadConn) {
 		t.Fatalf("err = %v, closed = %v", got, pg.IsClosed())
 	}
@@ -298,7 +291,7 @@ func TestFatalErrorAheadOfTheCommitIsTheBatchsError(t *testing.T) {
 }
 
 // firstDSN returns the DSN of the first selected engine (SQLGEN_ENGINES, as in the integration module).
-func firstDSN(t *testing.T) string {
+func firstDSN(t testing.TB) string {
 	t.Helper()
 	sel := strings.Split(strings.TrimSpace(os.Getenv("SQLGEN_ENGINES")), ",")
 	for _, e := range [][2]string{{"postgres15", "SQLGEN_POSTGRES15_DSN"}, {"postgres18", "SQLGEN_POSTGRES18_DSN"}, {"cockroach", "SQLGEN_COCKROACH_DSN"}, {"yugabyte", "SQLGEN_YUGABYTE_DSN"}} {
@@ -381,61 +374,6 @@ func TestSettingsChecksPlacement(t *testing.T) {
 	}
 	if mentionsSetting("SELECT date, extra, bytea FROM t WHERE d = 'datestyl'") {
 		t.Error("a column is not a setting")
-	}
-}
-
-// The front of a batch is encoded once and appended to in place: that gives the bytes encoding the whole
-// batch anew would, as long as pgconn.Batch only appends to what it holds, and it costs a batch no buffer.
-//
-//sqlgen:serial counts the bytes the process allocates
-func TestBatchFront(t *testing.T) {
-	var names []string
-	for f := range reflect.TypeFor[pgconn.Batch]().Fields() {
-		names = append(names, f.Name)
-	}
-	if want := []string{"buf", "statementDescriptions", "resultFormats", "err"}; !slices.Equal(names, want) {
-		t.Fatalf("pgconn.Batch holds %v, not %v: is a copy of one still independent of it?", names, want)
-	}
-	wire := func(b *pgconn.Batch) string { return string(reflect.ValueOf(b).Elem().FieldByName("buf").Bytes()) }
-	encode := func(b pgconn.Batch, sqls ...string) pgconn.Batch {
-		for _, q := range sqls {
-			b.ExecParams(q, nil, nil, nil, nil)
-		}
-		return b
-	}
-	c := &conn{}
-	for begin, front := range map[string][]string{
-		"BEGIN": {"BEGIN", checkSettings},
-		"":      {"SAVEPOINT " + settingsSavepoint, checkSettings, "RELEASE SAVEPOINT " + settingsSavepoint},
-	} {
-		for _, rest := range [][]string{{"SELECT 1"}, {"SELECT 22", "SELECT 333", checkSettings, "COMMIT"}, {"SELECT 4"}} {
-			got, want := encode(c.front(begin), rest...), encode(pgconn.Batch{}, append(slices.Clone(front), rest...)...)
-			kept := c.fronts[begin]
-			if alone := encode(pgconn.Batch{}, front...); wire(&got) != wire(&want) || wire(&kept) != wire(&alone) {
-				t.Fatalf("%q then %q: encoded %q, front now %q", begin, rest, wire(&got), wire(&kept))
-			}
-		}
-	}
-
-	// bytes allocated by encoding a one-statement batch
-	cost := func(f func()) uint64 {
-		defer goruntime.GOMAXPROCS(goruntime.GOMAXPROCS(1))
-		const runs = 200
-		var before, after goruntime.MemStats
-		f()
-		goruntime.ReadMemStats(&before)
-		for range runs {
-			f()
-		}
-		goruntime.ReadMemStats(&after)
-		return (after.TotalAlloc - before.TotalAlloc) / runs
-	}
-	var sink pgconn.Batch
-	unchecked := cost(func() { sink = encode(pgconn.Batch{}, "BEGIN", "SELECT 1", "COMMIT") })
-	checked := cost(func() { sink = encode(c.front("BEGIN"), "SELECT 1", "COMMIT") })
-	goruntime.KeepAlive(&sink)
-	if checked > unchecked+100 {
-		t.Errorf("a batch with the settings check allocates %d bytes, one without %d", checked, unchecked)
 	}
 }
 
