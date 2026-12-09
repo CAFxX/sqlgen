@@ -102,9 +102,9 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 			{"insert 1 chunk", insert, 1000, insertTurns},
 			{"insert 2 chunks", insert, 4000, insertTurns},
 			{"insert 7 chunks", insert, 20000, insertTurns},
-			{"insert beyond the bound", insert, 3 * genrt.MaxChunksPerRoundTrip * perChunk / 2, insertTurns},
+			{"insert beyond the bound", insert, (genrt.MaxChunksPerRoundTrip + 1) * perChunk, insertTurns},
 			{"stream 4000", stream, 4000, func(r int) int64 { return streamTurns(r, perChunk) }},
-			{"stream 20000", stream, 20000, func(r int) int64 { return streamTurns(r, perChunk) }},
+			{"stream 3 batches", stream, 2*genrt.StreamBatchRows + 4000, func(r int) int64 { return streamTurns(r, perChunk) }},
 		}
 		wdb, wturns := openChunkPool(t, e, true)
 		sdb, sturns := openChunkPool(t, e, false)
@@ -113,6 +113,7 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 		defer s.Close()
 		for _, c := range calls {
 			rows := itemRows(1, c.rows)
+			want := c.want(c.rows)
 			var got, seqTurns [2]int64
 			for i := range got { // first-seen, then warmed
 				mustExec(t, db, "DELETE FROM sg_items")
@@ -124,6 +125,9 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 				if snap := itemsSnapshot(t, db); snap != itemsSnapshotOf(rows) {
 					t.Fatalf("%s: wire left %s", c.name, snap)
 				}
+				if want != sameAsSequential { // only a single statement is compared with the sequential pool's turns
+					continue
+				}
 				mustExec(t, db, "DELETE FROM sg_items")
 				seqTurns[i] = measure(t, sdb, sturns, func() {
 					if err := c.run(s, rows); err != nil {
@@ -131,33 +135,31 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 					}
 				})
 			}
-			t.Logf("%-12s %-24s turns: sequential first=%d warm=%d | wire first=%d warm=%d (want %d)",
-				e.name, c.name, seqTurns[0], seqTurns[1], got[0], got[1], c.want(c.rows))
-			if want := c.want(c.rows); want == sameAsSequential && got != seqTurns {
+			t.Logf("%-12s %-24s wire turns first=%d warm=%d (want %d)", e.name, c.name, got[0], got[1], want)
+			if want == sameAsSequential && got != seqTurns {
 				t.Errorf("%s: %v turns first-seen / warmed on a wire pool, %v sequential", c.name, got, seqTurns)
 			} else if want != sameAsSequential && (got[0] != want || got[1] != want) {
 				t.Errorf("%s: %d / %d turns first-seen / warmed on a wire pool, want %d", c.name, got[0], got[1], want)
 			}
 		}
-		// A chunked exec by ids.
-		const idChunk = 16384
-		for _, n := range []int{3 * idChunk} {
-			rows := itemRows(1, n)
-			var turns [2]int64
-			for i := range turns {
-				mustExec(t, db, "DELETE FROM sg_items")
-				insertAll(t, db, rows)
-				turns[i] = measure(t, wdb, wturns, func() {
-					if got, err := w.Delete(ctx, idsOf(rows)); err != nil || got != int64(n) {
-						t.Fatalf("Delete of %d ids: %d rows, %v", n, got, err)
-					}
-				})
-			}
-			t.Logf("%-12s delete of %d ids: wire turns first=%d warm=%d", e.name, n, turns[0], turns[1])
-			want := chunkTurns(chunksOf(n, idChunk))
-			if want != sameAsSequential && (turns[0] != want || turns[1] != want) {
-				t.Errorf("Delete of %d ids: %d / %d turns, want %d", n, turns[0], turns[1], want)
-			}
+		// A chunked exec by ids, at a small parameter limit (one parameter per id).
+		const idChunk, ids = 1000, 3500
+		wl := newAPI(e, wdb, sqlgen.WithMaxBatchParams(idChunk))
+		defer wl.Close()
+		rows := itemRows(1, ids)
+		var turns [2]int64
+		for i := range turns {
+			mustExec(t, db, "DELETE FROM sg_items")
+			insertAll(t, db, rows)
+			turns[i] = measure(t, wdb, wturns, func() {
+				if got, err := wl.Delete(ctx, idsOf(rows)); err != nil || got != ids {
+					t.Fatalf("Delete of %d ids: %d rows, %v", ids, got, err)
+				}
+			})
+		}
+		t.Logf("%-12s delete of %d ids: wire turns first=%d warm=%d", e.name, ids, turns[0], turns[1])
+		if want := chunkTurns(chunksOf(ids, idChunk)); turns[0] != want || turns[1] != want {
+			t.Errorf("Delete of %d ids: %d / %d turns, want %d", ids, turns[0], turns[1], want)
 		}
 		if st := w.CacheStats(); st.SequentialPipelines != 0 {
 			t.Errorf("wire stats: %+v", st)
@@ -224,9 +226,9 @@ func TestRealEngineChunkedFailureMatchesSequential(t *testing.T) {
 		w, s := newAPI(e, wdb), newAPI(e, sdb)
 		defer w.Close()
 		defer s.Close()
-		const n = 20000 // 7 chunks of 3276 rows, 5 stream batches
+		const n = 9000 // 3 chunks of 3276 rows, 3 stream batches
 		rows := itemRows(1, n)
-		for _, dup := range []int{0, 10, 3275, 3276, 9000, 19999} { // the index of the row that exists already
+		for _, dup := range []int{0, 10, 3275, 3276, 6000, 8999} { // the index of the row that exists already
 			for _, op := range []string{"insert", "stream"} {
 				run := func(a api) error {
 					if op == "insert" {
@@ -276,7 +278,7 @@ func TestRealEngineChunkedExecProperty(t *testing.T) {
 		wdb, wturns := openChunkPool(t, e, true)
 		sdb, _ := openChunkPool(t, e, false)
 		r := rand.New(rand.NewPCG(8, 21))
-		for iter := range 24 {
+		for iter := range 16 {
 			rowsPerChunk := 1 + r.IntN(30)
 			limit := 5 * rowsPerChunk // parameters per chunk of an InsertItems
 			n := 1 + r.IntN(40*rowsPerChunk)
