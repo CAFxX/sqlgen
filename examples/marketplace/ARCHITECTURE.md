@@ -1148,8 +1148,9 @@ as a deployment opens it; it holds a write retried after a conflict, and one pol
 its row fails, and so does a count below it: a change that saves a round trip lowers the row. Left out of the rows,
 because no operation determines them: connecting; the first use of a statement, which never recurs (a pool that prepares
 or describes a statement a second time on a connection fails its test, so a cache that stopped hitting is caught
-whatever the rows say); the driver's ping of a connection idle for over a second, which one row pins by waiting past
-that second; how often DBOS polls; and a worker's start and close. Of DBOS's pool only the transactions that name a
+whatever the rows say); the driver's ping of a connection idle for over a minute (pgx's own driver pings after a
+second: one row waits past that second to pin that pgxwire does not); how often DBOS polls; and a worker's start and
+close. Of DBOS's pool only the transactions that name a
 workflow of the operation count.
 
 ## 10. Testing

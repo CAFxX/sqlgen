@@ -64,7 +64,7 @@ options (an `UPDATE` or `DELETE` whose filter could vanish with them is refused)
 composable sub-queries, deadlock-avoiding presorting, automatic transaction retries, and single-roundtrip
 `Pipeline`/`PipelineTx` with server-side assertions, conditions on a returned row that the YAML declares (`conds:`, called as typed methods: `GetAccountWhere(fut).CanDebit(cur, amount)`) and `If`/`ElseIf`/`Else` chains: with the `pgxwire` driver on PostgreSQL,
 CockroachDB or YugabyteDB, or the `mysqlwire` driver on MySQL, MariaDB or TiDB, a whole transaction (`BEGIN`, every statement,
-`COMMIT`) is one network round-trip on warm connections, measured (a new pooled connection and pgx's ping cost more: DOCS.md 3.4), with `CacheStats` counters to verify it, also when a later statement uses a
+`COMMIT`) is one network round-trip on warm connections, measured (a new pooled connection, and one idle for over a minute, cost more: DOCS.md 3.4), with `CacheStats` counters to verify it, also when a later statement uses a
 value an earlier one produced (`:order_id:Arg[int64]` fed by `order.Arg()`, the id an `INSERT ... RETURNING` generated; on
 `pgxwire` such a statement shape costs one describe round trip the first time it is seen). Independently generated packages share one pipeline
 (`pkg.WrapPipeline(p)`; `*sqlgen.Pipeline` is the shared handle, with its own `If`, `Try` and `Abort`, for code that belongs to none of them). `Try`/`Else` blocks undo a part of a
@@ -119,7 +119,7 @@ item, or backorder it when it is short, and flag what is left, in one transactio
 ```
 
 ```go
-q := store.New(sql.OpenDB(pgxwire.Connector(cfg)), sqlgen.WithObserver(sqlgen.TraceTo(os.Stderr)))
+q := store.New(pgxwire.OpenDBConfig(cfg), sqlgen.WithObserver(sqlgen.TraceTo(os.Stderr)))
 err := q.PipelineTx(ctx, nil, func(p *store.Pipeline) error {
 	p.Try(func(p *store.Pipeline) {
 		p.TakeStock(qty, id).AssertRows(1) // short of stock: the block is undone, its Else runs
@@ -134,8 +134,8 @@ err := q.PipelineTx(ctx, nil, func(p *store.Pipeline) error {
 
 Every statement is queued, and the server picks: an arm's statement carries its condition, a `Try` is a savepoint
 the server rolls back to when an assertion fails. The trace says what ran. On PostgreSQL 18, once its statements
-are hot, on a connection used again within a second (pgx pings a connection idle for longer before handing it out:
-one more turn), as `TestReadmeTraces` runs it, failing if this drifts. With 20 to take of 10 in stock, the block is
+are hot (also on a connection that sat idle for over a second, where pgx's own driver would ping it first), as
+`TestReadmeTraces` runs it, failing if this drifts. With 20 to take of 10 in stock, the block is
 rolled back (what ran in it is marked, the rest skipped) and its `Else` runs:
 
 <!-- trace:wire-short -->

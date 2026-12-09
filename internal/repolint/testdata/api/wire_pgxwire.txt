@@ -1,4 +1,10 @@
 package pgxwire
 
-func Connector(cfg *pgx.ConnConfig, opts ...stdlib.OptionOpenDB) driver.Connector
-func OpenDB(dsn string) (*sql.DB, error)
+const DefaultPingAfterIdle = time.Minute
+func Connector(cfg *pgx.ConnConfig, opts ...Option) driver.Connector
+func DefaultMaxIdleConns() int
+func OpenDB(dsn string, opts ...Option) (*sql.DB, error)
+func OpenDBConfig(cfg *pgx.ConnConfig, opts ...Option) *sql.DB
+func WithPingAfterIdle(d time.Duration) Option
+func WithStdlib(opts ...stdlib.OptionOpenDB) Option
+type Option func(*options)

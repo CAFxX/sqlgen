@@ -734,6 +734,9 @@ type turnConn struct {
 	t *TurnCounter
 }
 
+// NetConn returns the connection c counts, as *tls.Conn's does: a driver may look at the socket under it.
+func (c *turnConn) NetConn() net.Conn { return c.Conn }
+
 func (c *turnConn) Write(p []byte) (int, error) {
 	if c.t.sink.Load() != nil {
 		c.t.wrote.Store(true)
