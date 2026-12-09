@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -22,11 +21,18 @@ import (
 func (c *conn) RunsTryBlocks() bool { return true }
 
 // batchBuilder collects the statements of a batch: into a pgconn.Batch, sent with one Sync, or, for a batch with
-// Try blocks (segmented), as a list sent in pipeline mode with a Sync behind each segment.
+// Try blocks or with its COMMIT in a segment of its own (segmented, see exec), as a list sent in pipeline mode with
+// a Sync behind each segment.
 type batchBuilder struct {
 	batch     pgconn.Batch
 	segmented bool
+	tries     bool // the batch has Try blocks
 	stmts     []queuedStmt
+	// bytes, values and formats hold the copies of the arguments of a segmented batch's statements, all of them:
+	// a copy handed out stays valid when a later one moves the room to a larger array.
+	bytes   []byte
+	values  [][]byte
+	formats []int16
 }
 
 // queuedStmt is a statement of a segmented batch, or (sync) the end of a segment.
@@ -45,28 +51,38 @@ func (b *batchBuilder) exec(sql string, values [][]byte, formats []int16) {
 		b.batch.ExecParams(sql, values, nil, formats, nil)
 		return
 	}
-	b.stmts = append(b.stmts, queuedStmt{sql: sql, values: cloneValues(values), formats: slices.Clone(formats)})
+	b.stmts = append(b.stmts, queuedStmt{sql: sql, values: b.copyValues(values), formats: b.copyFormats(formats)})
 }
 
-// cloneValues copies values into one allocation; a nil value (NULL) stays nil, an empty one empty.
-func cloneValues(values [][]byte) [][]byte {
+// copyValues copies values into the builder's room; a nil value (NULL) stays nil, an empty one empty.
+func (b *batchBuilder) copyValues(values [][]byte) [][]byte {
 	if values == nil {
 		return nil
 	}
-	n := 0
+	if b.bytes == nil {
+		b.bytes = make([]byte, 0, 256) // not nil: an empty value is sliced from it
+	}
+	at := len(b.values)
 	for _, v := range values {
-		n += len(v)
-	}
-	buf := make([]byte, 0, n)
-	out := make([][]byte, len(values))
-	for i, v := range values {
-		if v != nil {
-			at := len(buf)
-			buf = append(buf, v...)
-			out[i] = buf[at:len(buf):len(buf)]
+		if v == nil {
+			b.values = append(b.values, nil)
+			continue
 		}
+		start := len(b.bytes)
+		b.bytes = append(b.bytes, v...)
+		b.values = append(b.values, b.bytes[start:len(b.bytes):len(b.bytes)])
 	}
-	return out
+	return b.values[at:len(b.values):len(b.values)]
+}
+
+// copyFormats copies formats into the builder's room.
+func (b *batchBuilder) copyFormats(formats []int16) []int16 {
+	if formats == nil {
+		return nil
+	}
+	at := len(b.formats)
+	b.formats = append(b.formats, formats...)
+	return b.formats[at:len(b.formats):len(b.formats)]
 }
 
 // hasTry reports whether the runtime lowered Try blocks into ops.
@@ -153,14 +169,28 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 	var (
 		skipping   bool // the server skips the rest of the segment
 		recovering bool // an error raised on purpose is not recovered from yet
+		// atCommit is the transaction status when the server reached the segment of the COMMIT (0: not yet).
+		// Unless it is 'T' (aborted, or never begun) the COMMIT commits nothing whatever it answers: the outcome is
+		// known, and the failure ahead of it stays the batch's even when the connection is lost behind it.
+		atCommit byte
+		doomed   bool
 	)
 	for i := range refs {
 		ref := &refs[i]
 		if ref.role == roleSync {
 			if serr := readSync(pl); serr != nil {
+				if err != nil && (doomed || !b.tries || endsSession(err)) {
+					// The failure recorded already decides the outcome: the transaction was gone at the COMMIT,
+					// or, without Try blocks to recover from it, aborted, or the session ended with it.
+					return results, failed, err
+				}
 				return results, i, serr
 			}
 			results, skipping = append(results, nil), false
+			if i+1 < len(refs) && refs[i+1].role == roleCommit {
+				atCommit = pg.TxStatus()
+				doomed = atCommit != 'T'
+			}
 			continue
 		}
 		if skipping {
@@ -169,6 +199,15 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 		}
 		res, rerr := readPipelined(pl, refs, i)
 		results = append(results, res)
+		if ref.role == roleCommit && doomed {
+			// What a COMMIT answers then (ROLLBACK for an aborted transaction, COMMIT behind a BEGIN that failed, an
+			// error) confirms nothing and says nothing the failure ahead of it does not: it counts as skipped.
+			results[i], skipping = skipped, true
+			if err == nil && !recovering {
+				failed, err = i, fmt.Errorf("pgxwire: the transaction was not open at its COMMIT (status %q)", atCommit)
+			}
+			continue // a lost connection meets the Sync behind it, where the outcome stays known
+		}
 		if rerr == nil {
 			// the first statement the server runs after an error starts a segment: the recovery, if any
 			recovering = false
@@ -193,6 +232,17 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 		return results, len(refs) - 1, errors.New("pgxwire: the batch did not recover from an error its Try blocks raised")
 	}
 	return results, failed, err
+}
+
+// endsSession reports whether err is a server error that ended the session (FATAL, PANIC), and with it any
+// transaction open there.
+func endsSession(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	severity := cmp.Or(pgErr.SeverityUnlocalized, pgErr.Severity) // Severity may be translated
+	return severity == "FATAL" || severity == "PANIC"
 }
 
 // noSavepoint reports whether err says that the savepoint a statement names does not exist.

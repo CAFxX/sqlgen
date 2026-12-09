@@ -31,8 +31,9 @@ func TestCrossPackagePipelineMd(t *testing.T) {
 		crossSetup(t, db)
 		seqDB, _ := crossOpen(t, e, false)
 		wireDB, turns := crossOpen(t, e, true)
-		seq := crossRunMd(t, db, seqDB, nil)
-		wire := crossRunMd(t, db, wireDB, func(fn func()) int64 { return measure(t, wireDB, turns, fn) })
+		seq := crossRunMd(t, db, seqDB, nil, 0)
+		measured := func(fn func()) int64 { return measure(t, wireDB, turns, fn) }
+		wire := crossRunMd(t, db, wireDB, measured, crossFailTurns(e))
 		if seq != wire {
 			t.Fatalf("the paths disagree\n--- sequential\n%s\n--- single round trip\n%s", seq, wire)
 		}
@@ -184,16 +185,14 @@ func crossCheckoutMd(ctx context.Context, q *xordmd.Queries, id int64, sku strin
 }
 
 // crossRun runs every scenario on qdb and returns what it observed, each step followed by the tables as
-// a separate connection (db) sees them. turns, when set, measures a step on the single-round-trip path.
-func crossRunMd(t *testing.T, db, qdb *sql.DB, turns func(func()) int64) string {
+// a separate connection (db) sees them. turns, when set, measures a step on the single-round-trip path, where a
+// batch that fails costs failTurns (crossFailTurns).
+func crossRunMd(t *testing.T, db, qdb *sql.DB, turns func(func()) int64, failTurns int64) string {
 	ctx := ctxT(t)
 	crossReset(t, db)
 	q := xordmd.New(qdb)
 	defer q.Close()
 	var log strings.Builder
-	// A batch that fails costs one more round trip on pgxwire (its ROLLBACK; DOCS "Failure semantics"),
-	// none on mysqlwire (the batch chooses COMMIT or ROLLBACK itself).
-	const failTurns = 1
 	// First-seen, pgxwire describes the ledger entry's statement once (its forwarded stock_after is cast to
 	// the parameter's server type; CacheStats.WireDescribes): one more round trip, never again.
 	const firstSeenTurns = 1

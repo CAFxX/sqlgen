@@ -15,9 +15,9 @@ import (
 
 // The buying side: a buyer's cart and the checkout that turns it into an order. The buyer is the
 // party id of the session, like the tenant. Every use case is one transaction in one round trip,
-// and so is every refusal of the checkout's block; a refusal that fails the whole transaction (a
-// constraint, or an assertion of a change of the cart) takes a second, the ROLLBACK of the failed
-// transaction.
+// and so is every refusal: one of the checkout's block is rolled back to its savepoint, and one
+// that fails the whole transaction (a constraint, or an assertion of a change of the cart) is
+// rolled back by the batch's COMMIT.
 
 // PutInCart sets the quantity of a listing in the buyer's cart and returns the cart's new revision
 // (what the buyer's checkout names): orders.NotOnSale, orders.CartFull (orders.AsRefusal).

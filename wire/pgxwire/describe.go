@@ -44,7 +44,11 @@ const describeSavepoint = "sqlgen_describe"
 
 // RoundsFloat4OnlyInBinary implements wire.ParamDescriber: CockroachDB, which announces itself with the
 // crdb_version parameter status at startup, keeps a REAL as a float64 and rounds only a binary float4.
-func (c *conn) RoundsFloat4OnlyInBinary() bool {
+func (c *conn) RoundsFloat4OnlyInBinary() bool { return c.isCockroach() }
+
+// isCockroach reports whether the server is CockroachDB, which announces itself with the crdb_version parameter
+// status at startup.
+func (c *conn) isCockroach() bool {
 	return c.Conn.Conn().PgConn().ParameterStatus("crdb_version") != ""
 }
 
