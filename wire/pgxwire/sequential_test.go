@@ -15,6 +15,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -298,6 +299,10 @@ func TestSequentialConnectionClosedUnderACall(t *testing.T) {
 	})
 }
 
+// streamRows is the size of the result TestSequentialRowsStream reads: some 700 KB of messages, far past what the
+// connection buffers hold, and few enough rows for a run under the race detector to take seconds.
+const streamRows = 20000
+
 // Rows are read as they arrive: a large result streams, a failure in the middle of it is the iteration's, and
 // the connection is clean afterwards, as after rows closed early.
 func TestSequentialRowsStream(t *testing.T) {
@@ -307,7 +312,8 @@ func TestSequentialRowsStream(t *testing.T) {
 		db, n := onePool(t, e, 0)
 		cache := genrt.NewStmtCache()
 		t.Cleanup(func() { _ = cache.Close() })
-		series := stmtDesc("Series", "SELECT g, 10 % (", "::int - g) FROM generate_series(1, 100000) AS g", 1)
+		series := stmtDesc("Series", "SELECT g, 10 % (",
+			"::int - g) FROM generate_series(1, "+strconv.Itoa(streamRows)+") AS g", 1)
 		count := func(limit int, early int) (int, error) {
 			in := genrt.RenderInput{}
 			rows, call, err := cache.Query(ctx, db, nil, true, genrt.MakeVariantKey(series.StmtID, 0, 0, 0),
@@ -330,11 +336,11 @@ func TestSequentialRowsStream(t *testing.T) {
 			return got, rows.Err()
 		}
 		// past the last row, and within 2^24: CockroachDB would read a larger int as a float (TypedArgs)
-		const past = 100001
+		const past = streamRows + 1
 		for range 3 {
 			turns, _, err := n.measure(func() error {
 				got, err := count(past, -1)
-				if err == nil && got != 100000 {
+				if err == nil && got != streamRows {
 					err = fmt.Errorf("%d rows", got)
 				}
 				return err
@@ -347,7 +353,8 @@ func TestSequentialRowsStream(t *testing.T) {
 			t.Fatalf("closed early after %d rows: %v", got, err)
 		}
 		// PostgreSQL sends every row before the failing one; CockroachDB may fail before sending the last of them
-		if got, err := count(50001, -1); pgCode(err) != "22012" || got > 50000 || got < 50000 && !e.crdb {
+		const half = streamRows / 2
+		if got, err := count(half+1, -1); pgCode(err) != "22012" || got > half || got < half && !e.crdb {
 			t.Fatalf("failing in the middle: %d rows, %v", got, err)
 		}
 		if got, err := count(1, -1); pgCode(err) != "22012" || got != 0 {
@@ -366,7 +373,7 @@ func TestSequentialRowsStream(t *testing.T) {
 		}
 		genrt.ReleaseRows(nil, 0, &rows, &call, nil)
 		poolIdle(t, db)
-		if got, err := count(past, -1); err != nil || got != 100000 {
+		if got, err := count(past, -1); err != nil || got != streamRows {
 			t.Fatalf("after a cancelled stream: %d rows, %v", got, err)
 		}
 	})

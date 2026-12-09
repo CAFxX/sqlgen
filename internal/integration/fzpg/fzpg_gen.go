@@ -3037,13 +3037,15 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *FzRow) error { return scanFzByKeysRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *FzRow, colMask, _ uint64) error {
+			return scanFzByKeysRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3432,13 +3434,15 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *FzRow) error { return scanFzByIDsRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *FzRow, colMask, _ uint64) error {
+			return scanFzByIDsRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil

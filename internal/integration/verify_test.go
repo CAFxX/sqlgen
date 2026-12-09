@@ -165,6 +165,9 @@ func sqliteDB(t *testing.T, ddl ...string) (*sql.DB, string) {
 
 func TestVerifyRepoConfigsAreClean(t *testing.T) {
 	t.Parallel()
+	if pgxwirePools {
+		t.Skip("sqlgen-verify opens its own connections: the run on the default pools is this run")
+	}
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		verifySchema(t, e, db)
 		ctx := verifyCtx(t)
