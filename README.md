@@ -89,49 +89,103 @@ engineering specification.
 ## See what runs
 
 `sqlgen.WithObserver` hands you a `Trace` of every unit of work (a call, a pipeline, a transaction): each
-statement as it was sent, whether it ran prepared, its rows, the transaction's outcome, and the network turns it
-took (counted by `pgxwire`); argument values only with `sqlgen.WithObservedArgs`. `sqlgen.TraceTo(w)` prints them.
-A transfer between two items that reads both back, with `AddScoreOne` an `exec` statement
-(`UPDATE items SET score = score + :delta:int64 WHERE id = :id:int64`) and `ItemsByIDs` a `many` one
-(`... WHERE id IN (:ids:[]int64 ASC) ORDER BY id`):
+statement as it was sent, whether it ran prepared, its rows, where it sits among the `If` arms and `Try` blocks
+around it and whether it ran or was skipped, the transaction's outcome, and the network turns it took (counted by
+`pgxwire`); argument values only with `sqlgen.WithObservedArgs`. `sqlgen.TraceTo(w)` prints them. Take stock of an
+item, or backorder it when it is short, and flag what is left, in one transaction: a `Try` that may fail with its
+`Else`, and an `If` / `ElseIf` / `Else` chain that decides on the row it read, whose condition the YAML declares
+(`conds:`) and whose SQL the server evaluates:
+
+```yaml
+  - name: TakeStock             # no row changes when the item has less than qty
+    kind: exec
+    sql: UPDATE items SET score = score - :qty:int64 WHERE id = :id:int64 AND score >= :qty:int64
+
+  - name: SetStatus
+    kind: exec
+    sql: UPDATE items SET status = :status:string WHERE id = :id:int64
+
+  - name: GetItem               # one row, with two conditions on it
+    kind: one
+    result_type: Item
+    sql: |
+      SELECT id:int64, org_id:int64, name:string, score:int64, status:string
+      FROM items WHERE id = :id:int64
+    conds:
+      - name: SoldOut
+        sql: score = 0
+      - name: LowStock
+        sql: score < :threshold:int64
+```
 
 ```go
 q := store.New(sql.OpenDB(pgxwire.Connector(cfg)), sqlgen.WithObserver(sqlgen.TraceTo(os.Stderr)))
-var items *sqlgen.SliceFuture[store.Item]
 err := q.PipelineTx(ctx, nil, func(p *store.Pipeline) error {
-	p.AddScoreOne(-10, 1)
-	p.AddScoreOne(10, 2)
-	items = p.ItemsByIDs([]int64{1, 2})
+	p.Try(func(p *store.Pipeline) {
+		p.TakeStock(qty, id).AssertRows(1) // short of stock: the block is undone, its Else runs
+		left := store.GetItemWhere(p.GetItem(id).AssertFound())
+		p.If(left.SoldOut(), func(p *store.Pipeline) { p.SetStatus("soldout", id) }).
+			ElseIf(left.LowStock(10), func(p *store.Pipeline) { p.SetStatus("restock", id) }).
+			Else(func(p *store.Pipeline) { p.SetStatus("ok", id) })
+	}).Else(func(p *store.Pipeline) { p.SetStatus("backordered", id) })
 	return nil
 })
 ```
 
-On PostgreSQL 18, once its statements are hot, on a connection used again within a second (pgx pings a connection idle for longer before handing it out: one more turn), as `TestReadmeTraces` runs it, failing if this drifts:
+Every statement is queued, and the server picks: an arm's statement carries its condition, a `Try` is a savepoint
+the server rolls back to when an assertion fails. The trace says what ran. On PostgreSQL 18, once its statements
+are hot, on a connection used again within a second (pgx pings a connection idle for longer before handing it out:
+one more turn), as `TestReadmeTraces` runs it, failing if this drifts. With 20 to take of 10 in stock, the block is
+rolled back (what ran in it is marked, the rest skipped) and its `Else` runs:
 
-<!-- trace:wire -->
+<!-- trace:wire-short -->
 ```text
-PipelineTx: one batch, 3 statements, 1 network turn, committed, 2.033ms
+PipelineTx: one batch, 6 statements, 1 network turn, committed, 1.806ms
   BEGIN
-  store.AddScoreOne: UPDATE items SET score = score + $1 WHERE id = $2  [1 row, prepared]
-  store.AddScoreOne: UPDATE items SET score = score + $1 WHERE id = $2  [1 row, prepared]
-  store.ItemsByIDs: SELECT id, org_id, name, score, status FROM items WHERE id IN ($1, $2) ORDER BY id  [2 rows, prepared]
+  store.TakeStock: WITH _sqlgen_op AS (UPDATE items SET score = score - $1 WHERE id = $2 AND score >= $3 RETU...  [Try, rolled back, error: sqlgen: pipeline assertion failed on statement "store.TakeStock", operation 0: expected 1 rows ...]
+  store.GetItem: WITH _sqlgen_op AS (SELECT id, org_id, name, score, status , CASE WHEN (score = 0) THEN 1 ELS...  [Try, skipped]
+  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'true') AND (id =...  [Try > If, skipped, prepared]
+  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND curre...  [Try > ElseIf, skipped, prepared]
+  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND curre...  [Try > Else, skipped, prepared]
+  store.SetStatus: UPDATE items SET status = $1 WHERE id = $2  [Try Else, 1 row, prepared]
   COMMIT
 ```
 
-The same transaction with `sqlgen.WithWire(sqlgen.WireOff)`, one statement at a time as `database/sql` runs it:
+With 4 to take of 10, the block stands and the chain picks its `ElseIf` (6 are left, fewer than 10):
 
-<!-- trace:sequential -->
+<!-- trace:wire-low -->
 ```text
-PipelineTx: one statement at a time (wire-off), 3 statements, 5 network turns, committed, 6.966ms
+PipelineTx: one batch, 6 statements, 1 network turn, committed, 1.902ms
   BEGIN
-  store.AddScoreOne: UPDATE items SET score = score + $1 WHERE id = $2  [1 row, prepared]
-  store.AddScoreOne: UPDATE items SET score = score + $1 WHERE id = $2  [1 row, prepared]
-  store.ItemsByIDs: SELECT id, org_id, name, score, status FROM items WHERE id IN ($1, $2) ORDER BY id  [2 rows, prepared]
+  store.TakeStock: WITH _sqlgen_op AS (UPDATE items SET score = score - $1 WHERE id = $2 AND score >= $3 RETU...  [Try, 1 row]
+  store.GetItem: WITH _sqlgen_op AS (SELECT id, org_id, name, score, status , CASE WHEN (score = 0) THEN 1 ELS...  [Try, 1 row]
+  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'true') AND (id =...  [Try > If, skipped, prepared]
+  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND curre...  [Try > ElseIf, 1 row, prepared]
+  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND curre...  [Try > Else, skipped, prepared]
+  store.SetStatus: UPDATE items SET status = $1 WHERE id = $2  [Try Else, skipped, prepared]
   COMMIT
 ```
 
-Both are atomic and both run prepared statements, without a `Prepare` call in sight. The single round trip takes
-one network turn where the other takes one per statement plus `BEGIN` and `COMMIT`: the durations above are on a
+Whichever way the block and the chain go (the other arms are picked alike), the transaction takes one turn through
+`pgxwire`, and six one statement at a time with `sqlgen.WithWire(sqlgen.WireOff)`:
+
+<!-- trace:turns -->
+```text
+network turns          stock fits   stock short
+one batch (pgxwire)    1            1
+WireOff                6            6
+```
+
+`mysqlwire` sends the same transaction as one batch too, whose `Try` costs one more round trip on MySQL when it is
+rolled back (MariaDB and TiDB keep to one; DOCS.md 3.4), here on MySQL 8.4:
+
+<!-- trace:turns-mysql -->
+```text
+network turns          stock fits   stock short
+mysqlwire, MySQL 8.4   1            2
+```
+
+All of it is atomic and runs prepared statements, without a `Prepare` call in sight. The durations above are on a
 local server, and each turn adds a network round trip to them anywhere else.
 
 ## Status

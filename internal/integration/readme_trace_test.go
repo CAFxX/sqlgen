@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,20 +18,33 @@ import (
 	"github.com/CAFxX/sqlgen/internal/integration/pgq"
 )
 
-// transfer is the use case of the README's "See what runs": move 10 points from item 1 to item 2 and read both
-// back, atomically.
-func transfer(ctx context.Context, q *pgq.Queries) ([]pgq.Item, error) {
-	var items *sqlgen.SliceFuture[pgq.Item]
-	err := q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
-		p.AddScoreOne(-10, 1)
-		p.AddScoreOne(10, 2)
-		items = p.ItemsByIDs([]int64{1, 2})
+// sell is the use case of the README's "See what runs", in one PipelineTx: take qty of the stock (the score) of an
+// item, or backorder it when it is short, and flag what is left. The README shows this code with store for pgq.
+func sell(ctx context.Context, q *pgq.Queries, id, qty int64) error {
+	return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
+		p.Try(func(p *pgq.Pipeline) {
+			p.TakeStock(qty, id).AssertRows(1) // short of stock: no row changes, and the block is rolled back
+			left := pgq.GetItemWhere(p.GetItem(id).AssertFound())
+			p.If(left.SoldOut(), func(p *pgq.Pipeline) { p.SetStatus("soldout", id) }).
+				ElseIf(left.LowStock(10), func(p *pgq.Pipeline) { p.SetStatus("restock", id) }).
+				Else(func(p *pgq.Pipeline) { p.SetStatus("ok", id) })
+		}).Else(func(p *pgq.Pipeline) { p.SetStatus("backordered", id) })
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return items.Get()
+}
+
+// sellMy is sell for the MySQL flavor.
+func sellMy(ctx context.Context, q *myq.Queries, id, qty int64) error {
+	return q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
+		p.Try(func(p *myq.Pipeline) {
+			p.TakeStock(qty, id).AssertRows(1)
+			left := myq.GetItemWhere(p.GetItem(id).AssertFound())
+			p.If(left.SoldOut(), func(p *myq.Pipeline) { p.SetStatus("soldout", id) }).
+				ElseIf(left.LowStock(10), func(p *myq.Pipeline) { p.SetStatus("restock", id) }).
+				Else(func(p *myq.Pipeline) { p.SetStatus("ok", id) })
+		}).Else(func(p *myq.Pipeline) { p.SetStatus("backordered", id) })
+		return nil
+	})
 }
 
 // The turns a trace reports are the turns an independent counter (testdb.CountTurns) sees, for random units of
@@ -235,67 +250,184 @@ func readmeBlock(name string) *regexp.Regexp {
 	return regexp.MustCompile("(?s)<!-- trace:" + name + " -->\n```text\n(.*?)```")
 }
 
-// The traces the README shows are what Trace.String renders for transfer on PostgreSQL 18 through pgxwire, warmed,
-// on the single round trip and with WireOff (statement by statement, as database/sql alone runs them). Only the
-// durations may differ, and the table and package take the README's names. SQLGEN_UPDATE_README=1 rewrites them.
-func TestReadmeTraces(t *testing.T) {
-	t.Parallel()
+// checkReadme fails when the block <!-- trace:name --> of the README differs from text (but for durations);
+// SQLGEN_UPDATE_README=1 rewrites it instead.
+func checkReadme(t *testing.T, name, text string) {
+	t.Helper()
 	const path = "../../README.md"
 	readme, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	m := readmeBlock(name).FindSubmatchIndex(readme)
+	if m == nil {
+		t.Fatalf("README.md has no <!-- trace:%s --> block", name)
+	}
+	shown := string(readme[m[2]:m[3]])
+	if durations.ReplaceAllString(shown, "D") == durations.ReplaceAllString(text, "D") {
+		return
+	}
+	if os.Getenv("SQLGEN_UPDATE_README") == "" {
+		t.Errorf("README.md's %s block is stale (SQLGEN_UPDATE_README=1 rewrites it); it is now:\n%s", name, text)
+		return
+	}
+	updated := string(readme[:m[2]]) + text + string(readme[m[3]:])
+	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// sale is one outcome of sell on the seeded items (the stock of item i is 10i): the item and quantity sold, what the
+// item holds afterwards, and which of the six statements of sell ran (in the order it queues them).
+type sale struct {
+	name    string
+	id, qty int64
+	stock   int64  // the item's score afterwards
+	status  string // the item's status afterwards
+	ran     [6]bool
+}
+
+var (
+	// The branch of each statement of sell, in queue order.
+	saleBranches = [6]string{"Try", "Try", "Try > If", "Try > ElseIf", "Try > Else", "Try Else"}
+	sales        = []sale{
+		{name: "short", id: 1, qty: 20, stock: 10, status: "backordered",
+			ran: [6]bool{true, false, false, false, false, true}},
+		{name: "soldout", id: 1, qty: 10, stock: 0, status: "soldout", ran: [6]bool{true, true, true}},
+		{name: "low", id: 1, qty: 4, stock: 6, status: "restock", ran: [6]bool{true, true, false, true}},
+		{name: "ok", id: 2, qty: 5, stock: 15, status: "ok", ran: [6]bool{true, true, false, false, true}},
+	}
+)
+
+// checkSale checks the Trace of sell for sc: what each statement is, where it sits, and whether it ran or was skipped,
+// with the rows it changed, and that the Try block's failure is marked on the statement it rolled back.
+func checkSale(t *testing.T, tr *sqlgen.Trace, sc sale) {
+	t.Helper()
+	if tr.Kind != sqlgen.TracePipelineTx || tr.Tx != sqlgen.TxCommitted || tr.Err != nil || len(tr.Statements) != 6 {
+		t.Fatalf("%s: want a committed PipelineTx of 6 statements:\n%s", sc.name, tr)
+	}
+	for i, st := range tr.Statements {
+		failed := sc.name == "short" && i == 0 // the assertion the Try block catches
+		switch {
+		case st.Branch != saleBranches[i], st.Skipped == sc.ran[i]:
+			t.Fatalf("%s: statement %d is in %q and skipped %v, want %q and %v:\n%s",
+				sc.name, i, st.Branch, st.Skipped, saleBranches[i], !sc.ran[i], tr)
+		case st.RolledBack != failed, (st.Err != nil) != failed:
+			t.Fatalf("%s: statement %d: rolled back %v, error %v:\n%s", sc.name, i, st.RolledBack, st.Err, tr)
+		case sc.ran[i] && !failed && st.Rows != 1, !sc.ran[i] && st.Rows != -1:
+			t.Fatalf("%s: statement %d: %d rows:\n%s", sc.name, i, st.Rows, tr)
+		case strings.HasPrefix(st.Name, "myq.") && strings.Contains(st.SQL, "current_setting"):
+			t.Fatalf("%s: statement %d shows another engine's gate:\n%s", sc.name, i, tr)
+		}
+	}
+}
+
+// The README's "See what runs": the traces and turn counts it shows are those of sell, on PostgreSQL 18 through pgxwire
+// (the single round trip, and WireOff) and on MySQL 8.4 through mysqlwire, warmed, as the single-database tests run
+// it. Only the durations may differ, and the table and package take the README's names. Beyond what the README
+// shows, every outcome of sell (the Try block rolled back, and each arm of its If chain) is checked: what it left in
+// the database, which statements ran, and the same turns for all the outcomes that keep the block.
+// SQLGEN_UPDATE_README=1 rewrites the blocks.
+func TestReadmeTraces(t *testing.T) {
+	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
-		if e.name != "postgres18" {
-			t.Skip("the README shows PostgreSQL 18")
+		if e.name != "postgres18" && e.name != "mysql84" {
+			t.Skip("the README shows PostgreSQL 18 and MySQL 8.4")
 		}
 		seedItems(t, db)
 		ctx := ctxT(t)
-		updated := string(readme)
-		for _, mode := range []struct {
-			name string
-			wire sqlgen.WireMode
-		}{{"wire", sqlgen.WirePreferred}, {"sequential", sqlgen.WireOff}} {
-			wdb, turns := countingDB(t, e.dsn, true)
-			var seen traces
-			q := pgq.New(wdb, sqlgen.WithWire(mode.wire), sqlgen.WithObserver(seen.add))
-			run := func() int64 {
-				return measure(t, wdb, turns, func() {
-					if items, err := transfer(ctx, q); err != nil || len(items) != 2 {
-						t.Fatal(items, err)
-					}
-				})
-			}
-			for range 4 { // until its statements are prepared
-				run()
-			}
-			seen.take()
-			n := run()
-			q.Close()
-			got := seen.take()
-			if len(got) != 1 || int64(got[0].Turns) != n {
-				t.Fatalf("%s: %d traces, want 1 of the %d turns counted", mode.name, len(got), n)
-			}
-			text := strings.NewReplacer("sg_items", "items", "pgq.", "store.").Replace(got[0].String())
-			m := readmeBlock(mode.name).FindStringSubmatchIndex(updated)
-			if m == nil {
-				t.Fatalf("README.md has no <!-- trace:%s --> block", mode.name)
-			}
-			shown := updated[m[2]:m[3]]
-			if durations.ReplaceAllString(shown, "D") == durations.ReplaceAllString(text, "D") {
-				continue
-			}
-			if os.Getenv("SQLGEN_UPDATE_README") == "" {
-				t.Errorf("README.md's %s trace is stale (SQLGEN_UPDATE_README=1 rewrites it); it is now:\n%s",
-					mode.name, text)
-				continue
-			}
-			updated = updated[:m[2]] + text + updated[m[3]:]
-		}
-		if updated != string(readme) {
-			if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+		readItem := func(id int64) (score int64, status string) {
+			row := db.QueryRowContext(ctx, "SELECT score, status FROM sg_items WHERE id = "+strconv.FormatInt(id, 10))
+			if err := row.Scan(&score, &status); err != nil {
 				t.Fatal(err)
 			}
+			return score, status
+		}
+		reset := func() { mustExec(t, db, "UPDATE sg_items SET score = id * 10, status = 'new'") }
+		// run is the unit under test for one path: it sells and gives back the turns it took and its Trace.
+		type path struct {
+			name string
+			run  func(sc sale) (turns int64, tr *sqlgen.Trace)
+		}
+		var paths []path
+		openPG := func(name string, wire sqlgen.WireMode) path {
+			wdb, turns := countingDB(t, e.dsn, true)
+			var seen traces
+			q := pgq.New(wdb, sqlgen.WithWire(wire), sqlgen.WithObserver(seen.add))
+			t.Cleanup(func() { _ = q.Close() })
+			return path{name, func(sc sale) (int64, *sqlgen.Trace) {
+				reset()
+				n := measure(t, wdb, turns, func() {
+					if err := sell(ctx, q, sc.id, sc.qty); err != nil {
+						t.Fatal(sc.name, err)
+					}
+				})
+				got := seen.take()
+				if len(got) != 1 || int64(got[0].Turns) != n {
+					t.Fatalf("%s: %d traces, want 1 of the %d turns counted: %v", sc.name, len(got), n, got)
+				}
+				return n, got[0]
+			}}
+		}
+		if e.isPG() {
+			paths = []path{openPG("wire", sqlgen.WirePreferred), openPG("sequential", sqlgen.WireOff)}
+		} else {
+			wdb, turns := myOpenCounted(t, e.dsn, true, nil)
+			var seen traces
+			q := myq.New(wdb, sqlgen.WithObserver(seen.add))
+			t.Cleanup(func() { _ = q.Close() })
+			paths = []path{{"wire", func(sc sale) (int64, *sqlgen.Trace) {
+				reset()
+				n := measure(t, wdb, turns, func() {
+					if err := sellMy(ctx, q, sc.id, sc.qty); err != nil {
+						t.Fatal(sc.name, err)
+					}
+				})
+				got := seen.take()
+				if len(got) != 1 {
+					t.Fatalf("%s: %d traces, want 1: %v", sc.name, len(got), got)
+				}
+				return n, got[0]
+			}}}
+		}
+		table := ""
+		for _, pth := range paths {
+			for range 4 { // until its statements are prepared
+				for _, sc := range sales {
+					pth.run(sc)
+				}
+			}
+			var fits, short int64 = -1, 0
+			for _, sc := range sales {
+				n, tr := pth.run(sc)
+				checkSale(t, tr, sc)
+				if score, status := readItem(sc.id); score != sc.stock || status != sc.status {
+					t.Fatalf("%s %s: the item holds score %d, status %q", pth.name, sc.name, score, status)
+				}
+				switch {
+				case sc.name == "short":
+					short = n
+				case fits < 0:
+					fits = n
+				case fits != n:
+					t.Fatalf("%s: the outcomes that keep the Try block take %d and %d turns", pth.name, fits, n)
+				}
+				if e.isPG() && pth.name == "wire" && (sc.name == "short" || sc.name == "low") {
+					text := strings.NewReplacer("sg_items", "items", "pgq.", "store.").Replace(tr.String())
+					checkReadme(t, "wire-"+sc.name, text)
+				}
+			}
+			label := map[string]string{"wire": "one batch (pgxwire)", "sequential": "WireOff"}[pth.name]
+			if !e.isPG() {
+				label = "mysqlwire, MySQL 8.4"
+			}
+			table += fmt.Sprintf("%-22s %-12d %d\n", label, fits, short)
+		}
+		table = "network turns          stock fits   stock short\n" + table
+		if e.isPG() {
+			checkReadme(t, "turns", table)
+		} else {
+			checkReadme(t, "turns-mysql", table)
 		}
 	})
 }

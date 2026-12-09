@@ -7,10 +7,17 @@ import (
 )
 
 // ifResult records which arm of an If chain ran; executePipelineOps resolves it after a successful run.
+// ifArm is an arm of a chain: the gates its operations carry, and the positions [begin, end) in the pipeline's
+// queue of the operations queued in it (those of the arms and blocks nested in it too).
+type ifArm struct {
+	gates      []BranchGate
+	begin, end int
+}
+
 type ifResult struct {
-	base     []BranchGate   // the gates of the scope the chain was queued in
-	arms     [][]BranchGate // each arm's gates: base, the earlier arms' conditions false, its own true
-	taken    int            // the arm that ran (-1: none); valid once resolved
+	base     []BranchGate // the gates of the scope the chain was queued in
+	arms     []ifArm      // each arm's gates: base, the earlier arms' conditions false, its own true; and its operations
+	taken    int          // the arm that ran (-1: none); valid once resolved
 	skipped  bool
 	resolved bool
 }
@@ -102,10 +109,12 @@ func (c *IfChain[P]) arm(what string, cond *PipelineCond, fn func(P)) {
 		p.branchStack = append(p.branchStack, BranchGate{CondID: id, WantTrue: true, Cond: &cc})
 		c.negs = append(c.negs, BranchGate{CondID: id, WantTrue: false, Cond: &cc})
 	}
-	c.res.arms = append(c.res.arms, p.cloneGates())
+	arm := ifArm{gates: p.cloneGates(), begin: len(p.opPtrs)}
 	if fn != nil {
 		queueScoped(p, scopeArm, fn, c.handle)
 	}
+	arm.end = len(p.opPtrs)
+	c.res.arms = append(c.res.arms, arm)
 	p.branchStack = p.branchStack[:n]
 	c.end = p.mark()
 }

@@ -153,8 +153,8 @@ func (p *Pipeline) executePipelineOps(ctx context.Context, wireMode bool) error 
 			r.skipped = true
 			continue
 		}
-		for i, g := range r.arms {
-			if evalGatesGo(g, x.conds) {
+		for i, a := range r.arms {
+			if evalGatesGo(a.gates, x.conds) {
 				r.taken = i
 				break
 			}

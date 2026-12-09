@@ -42,6 +42,12 @@ statements:
         sql: score >= 30
       - name: ScoreAtLeast31
         sql: score >= 31
+      - name: SoldOut
+        doc: no stock left
+        sql: score = 0
+      - name: LowStock
+        doc: less stock than the threshold
+        sql: score < :threshold:int64
       - name: ScoreNonNegative
         doc: true of every row of the test data (no score is negative)
         sql: score >= 0
@@ -103,6 +109,12 @@ statements:
         sql: score >= 30
       - name: ScoreAtLeast31
         sql: score >= 31
+      - name: SoldOut
+        doc: no stock left
+        sql: score = 0
+      - name: LowStock
+        doc: less stock than the threshold
+        sql: score < :threshold:int64
       - name: ScoreNonNegative
         doc: true of every row of the test data (no score is negative)
         sql: score >= 0
@@ -169,6 +181,12 @@ statements:
         sql: score >= 30
       - name: ScoreAtLeast31
         sql: score >= 31
+      - name: SoldOut
+        doc: no stock left
+        sql: score = 0
+      - name: LowStock
+        doc: less stock than the threshold
+        sql: score < :threshold:int64
       - name: ScoreNonNegative
         doc: true of every row of the test data (no score is negative)
         sql: score >= 0
@@ -210,6 +228,17 @@ statements:
     kind: exec
     sql: |
       UPDATE sg_items SET score = score + :delta:int64 WHERE id = :id:int64
+
+  # The README's "See what runs" (TestReadmeTraces): an item's score is its stock.
+  - name: TakeStock
+    kind: exec
+    sql: |
+      UPDATE sg_items SET score = score - :qty:int64 WHERE id = :id:int64 AND score >= :qty:int64
+
+  - name: SetStatus
+    kind: exec
+    sql: |
+      UPDATE sg_items SET status = :status:string WHERE id = :id:int64
 
   - name: DeleteItems
     kind: exec

@@ -532,6 +532,8 @@ type TraceStatement struct {
 	Args		[]any
 	Prepared	bool
 	Skipped		bool
+	Branch		string
+	RolledBack	bool
 	Rows		int64
 	Err		error
 }

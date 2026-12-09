@@ -109,10 +109,10 @@ func (e *obsEnv) bump(ctx context.Context, tc *TxStmtCache, args ...any) error {
 	return err
 }
 
-func (e *obsEnv) queue(p *Pipeline, args ...any) {
+func (e *obsEnv) queue(p *Pipeline, args ...any) *ExecFuture {
 	ab := AcquireArgsCap(len(args))
 	*ab = append(*ab, args...)
-	p.QueueExec(obsDesc.StmtID, obsDesc, RenderInput{}, obsKey, nil, ab, nil)
+	return p.QueueExec(obsDesc.StmtID, obsDesc, RenderInput{}, obsKey, nil, ab, nil)
 }
 
 // flush runs a pipeline of n statements in tc's transaction (nil: its own).
@@ -309,6 +309,71 @@ func TestObserveFailedPipelineSkipsTheRest(t *testing.T) {
 	}
 	if cfg.commitCalls.Load() != 0 || cfg.rollbackCalls.Load() != 1 {
 		t.Fatalf("commits %d, rollbacks %d", cfg.commitCalls.Load(), cfg.rollbackCalls.Load())
+	}
+}
+
+// Each statement of a pipeline says where it sits among the If arms and Try blocks around it (Branch), whether it ran
+// or was skipped, and whether a Try block undid it (RolledBack), however the arms nest: the arm of a chain by its
+// position, a Try inside an arm, an arm inside a Try, a Try inside a Try, and the Else of a Try.
+func TestObserveBranchesAndRolledBackBlocks(t *testing.T) {
+	t.Parallel()
+	e := newObsEnv(t, &mockDriverConfig{})
+	run := func(p *Pipeline) error {
+		q := func(p *Pipeline) *ExecFuture { return e.queue(p, int64(0), int64(1)) }
+		q(p) // 0: outside everything
+		try(p, func(p *Pipeline) {
+			f := q(p) // 1
+			ifThen(p, f.RowsEq(2), func(p *Pipeline) { q(p) /* 2 */ }).
+				ElseIf(f.RowsEq(1), func(p *Pipeline) {
+					try(p, func(p *Pipeline) { q(p) /* 3 */ })
+					g := q(p) // 4
+					ifThen(p, g.RowsEq(2), func(p *Pipeline) { q(p) /* 5 */ }).Else(func(p *Pipeline) { q(p) /* 6 */ })
+				}).
+				ElseIf(f.Found(), func(p *Pipeline) { q(p) /* 7 */ }).
+				Else(func(p *Pipeline) { q(p) /* 8 */ })
+		}).Else(func(p *Pipeline) { q(p) /* 9 */ })
+		try(p, func(p *Pipeline) {
+			q(p)               // 10: succeeds, and is undone with the block
+			q(p).AssertRows(2) // 11: fails, and the block is rolled back
+			try(p, func(p *Pipeline) { q(p) /* 12 */ })
+			q(p) // 13
+		}).Else(func(p *Pipeline) {
+			f := q(p) // 14
+			ifThen(p, f.RowsEq(1), func(p *Pipeline) { q(p) /* 15 */ })
+		})
+		return nil
+	}
+	if err := RunPipelineTx(context.Background(), e.db, e.cache, nil, true, EnginePostgres, nil, nil, run); err != nil {
+		t.Fatal(err)
+	}
+	tr := e.log.one(t)
+	type want struct {
+		branch  string
+		skipped bool
+		rolled  bool
+		failed  bool // the statement the block caught
+	}
+	wants := []want{
+		{"", false, false, false}, {"Try", false, false, false}, {"Try > If", true, false, false},
+		{"Try > ElseIf > Try", false, false, false}, {"Try > ElseIf", false, false, false},
+		{"Try > ElseIf > If", true, false, false}, {"Try > ElseIf > Else", false, false, false},
+		{"Try > ElseIf 2", true, false, false}, {"Try > Else", true, false, false}, {"Try Else", true, false, false},
+		{"Try", false, true, false}, {"Try", false, true, true}, {"Try > Try", true, false, false},
+		{"Try", true, false, false}, {"Try Else", false, false, false}, {"Try Else > If", false, false, false},
+	}
+	if len(tr.Statements) != len(wants) {
+		t.Fatalf("%d statements, want %d:\n%s", len(tr.Statements), len(wants), tr)
+	}
+	for i, w := range wants {
+		st := tr.Statements[i]
+		got := want{st.Branch, st.Skipped, st.RolledBack, st.Err != nil}
+		if got != w {
+			t.Errorf("statement %d: branch %q skipped %v rolled back %v err %v; want %+v", i, st.Branch, st.Skipped,
+				st.RolledBack, st.Err, w)
+		}
+	}
+	if t.Failed() {
+		t.Log("\n" + tr.String())
 	}
 }
 
@@ -918,6 +983,32 @@ func TestObserveMySQLBatchCarriesNoArguments(t *testing.T) {
 	}
 }
 
+// The statement of an If arm in a MySQL batch is shown as itself, with its placeholders: not with the PostgreSQL
+// settings the question dialect would render its gate with, which the batch does not carry.
+func TestObserveMySQLBatchShowsAGatedStatementWithoutItsGate(t *testing.T) {
+	t.Parallel()
+	cfg := &mockDriverConfig{enableWire: true, wireHandler: func(_ context.Context, ops []PipelineOp) error {
+		_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{}})
+		return err
+	}}
+	e := newObsEnv(t, cfg)
+	p := NewPipeline(context.Background(), e.db, e.cache, nil, true, EngineMySQL)
+	f := e.queue(p, int64(1), int64(2))
+	ifThen(p, f.Found(), func(p *Pipeline) { e.queue(p, int64(3), int64(4)) })
+	if err := p.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	tr := e.log.one(t)
+	if !tr.Wire || len(tr.Statements) != 2 || tr.Statements[1].Branch != "If" {
+		t.Fatalf("the trace:\n%s", tr)
+	}
+	for _, st := range tr.Statements {
+		if st.SQL != "UPDATE items SET n = ? WHERE id = ?" {
+			t.Fatalf("statement %q", st.SQL)
+		}
+	}
+}
+
 // A transaction's Trace is bounded as a whole: its units hold MaxTraceEntries statements between them, and a unit
 // that would exceed that keeps its line, its statements counted in its Omitted.
 func TestAdoptBoundsTheWholeTrace(t *testing.T) {
@@ -1089,7 +1180,8 @@ func TestTraceStringRendersEveryPart(t *testing.T) {
 			{Kind: TracePipeline, Wire: true, Turns: -1, Tx: TxCommitted, Statements: []TraceStatement{
 				{Name: "s.A", SQL: "UPDATE a SET x = 1", Rows: -1, Skipped: true},
 				{Name: "s.B", Rows: -1, Err: errors.New("bad\nthing")},
-				{Name: "s.C", SQL: "DELETE FROM c", Rows: 0},
+				{Name: "s.C", SQL: "DELETE FROM c", Rows: 0, Branch: "Try > ElseIf 2", Prepared: true,
+					RolledBack: true},
 			}},
 			{Kind: TracePipelineTx, Fallback: FallbackWireOff, Turns: 0, Tx: TxUnknown,
 				Err: errors.New("lost"), Attempt: 1, Statements: []TraceStatement{{Name: "s.D", Rows: 2}}},
@@ -1104,7 +1196,7 @@ func TestTraceStringRendersEveryPart(t *testing.T) {
     BEGIN
     s.A: UPDATE a SET x = 1  [skipped]
     s.B  [error: bad thing]
-    s.C: DELETE FROM c  [0 rows]
+    s.C: DELETE FROM c  [Try > ElseIf 2, 0 rows, prepared, rolled back]
     COMMIT
   PipelineTx: one statement at a time (wire-off), 1 statement, 0 network turns, outcome unknown, 0s, error: lost
     BEGIN
