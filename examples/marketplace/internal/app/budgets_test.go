@@ -26,6 +26,7 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/search"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/sellers"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 )
 
@@ -35,29 +36,36 @@ import (
 //
 // Deploying (bootstrap, migrate, seed) has no row. No row holds what no operation determines:
 //   - connecting, which depends on how many callers run at once;
-//   - the first use of a statement (a describe or a prepare), once per process or per connection;
-//   - the driver's ping of a connection that was idle for over a second;
-//   - DBOS's polling of its queues, schedules and timeouts, which depends on how long it runs, and
+//   - the first use of a statement (a describe or a prepare), once per process or per connection.
+//     It never recurs, though: testpg fails a pool that sets a statement up again on a connection
+//     that has set it up, so a cache that stopped hitting fails the test whatever the rows say;
+//   - the driver's ping of a connection that was idle for over a second, which depends on the time
+//     between two operations. A row sleeps past that second on purpose, to pin the ping;
+//   - DBOS's polling of its queues, which depends on how long it runs (a row holds one poll), and
 //     what a worker's Start and Close cost: of DBOS's pool only the transactions that name a
 //     workflow of the operation are counted.
 
 // trips is what an operation costs in network round trips on the application's pool, on the
-// control plane's and on DBOS's.
-type trips struct{ app, control, dbos int64 }
+// control plane's and on DBOS's, and the pings of the application's pool that a row waits for.
+type trips struct{ app, control, dbos, pings int64 }
+
+// pingAfter is how long a connection is idle before the driver (pgx) pings it on its next use.
+const pingAfter = time.Second
 
 var budgets = map[string]trips{
 	// the marketplace and its sellers
-	"ProvisionMarketplace":          {control: 1},
-	"OnboardSeller":                 {app: 1},
-	"OnboardSeller: slug taken":     {app: 2},
-	"PublishListing":                {app: 1},
-	"PublishListing: blocked":       {app: 1},
-	"PublishListings: 10":           {app: 1},
-	"PublishListings: refused":      {app: 2},
-	"ChangePrice":                   {app: 1},
-	"ChangePrice: unknown listing":  {app: 2},
-	"SuspendSeller":                 {app: 1},
-	"SuspendSeller: unknown seller": {app: 2},
+	"ProvisionMarketplace":                         {control: 1},
+	"OnboardSeller":                                {app: 1},
+	"OnboardSeller: slug taken":                    {app: 2},
+	"PublishListing":                               {app: 1},
+	"PublishListing: blocked":                      {app: 1},
+	"PublishListings: 10":                          {app: 1},
+	"PublishListings: refused":                     {app: 2},
+	"ChangePrice":                                  {app: 1},
+	"ChangePrice: unknown listing":                 {app: 2},
+	"SuspendSeller":                                {app: 1},
+	"SuspendSeller: unknown seller":                {app: 2},
+	"Write: retried after a serialization failure": {app: 3},
 
 	// pages, through the application and over HTTP
 	"Search":                            {app: 1},
@@ -108,37 +116,38 @@ var budgets = map[string]trips{
 	"PayOut: 10 sellers, by 5":          {app: 3},
 
 	// a worker's steps: a read, the provider's call, a write
-	"Advance: authorize":              {app: 2},
-	"Advance: confirm":                {app: 2},
-	"Advance: capture":                {app: 2},
-	"Advance: authorization declined": {app: 2},
-	"Advance: capture declined":       {app: 2},
-	"Advance: expired":                {app: 2},
-	"Advance: hold lapsed":            {app: 3},
-	"Advance: still pending":          {app: 1},
-	"Advance: no answer":              {app: 1},
-	"Advance: unconfirmed answer":     {app: 2},
-	"Advance: final":                  {app: 1},
-	"Advance: unknown payment":        {app: 1},
-	"AdvanceRefund: refunded":         {app: 2},
-	"AdvanceRefund: declined":         {app: 2},
-	"AdvanceRefund: pending":          {app: 1},
-	"AdvanceRefund: no answer":        {app: 1},
-	"AdvanceRefund: final":            {app: 1},
-	"AdvanceRefund: unknown":          {app: 1},
-	"AdvancePayout: paid":             {app: 2},
-	"AdvancePayout: declined":         {app: 2},
-	"AdvancePayout: pending":          {app: 1},
-	"AdvancePayout: no answer":        {app: 1},
-	"AdvancePayout: final":            {app: 1},
-	"AdvancePayout: unknown":          {app: 1},
-	"Notify: applied":                 {app: 1},
-	"Notify: captured":                {app: 1},
-	"Notify: declined":                {app: 1},
-	"Notify: duplicate":               {app: 1},
-	"Notify: ignored":                 {app: 1},
-	"Notify: rejected":                {app: 1},
-	"Notify: unknown payment":         {app: 1},
+	"Advance: authorize":               {app: 2},
+	"Advance: provider slower than 1s": {app: 2, pings: 1},
+	"Advance: confirm":                 {app: 2},
+	"Advance: capture":                 {app: 2},
+	"Advance: authorization declined":  {app: 2},
+	"Advance: capture declined":        {app: 2},
+	"Advance: expired":                 {app: 2},
+	"Advance: hold lapsed":             {app: 3},
+	"Advance: still pending":           {app: 1},
+	"Advance: no answer":               {app: 1},
+	"Advance: unconfirmed answer":      {app: 2},
+	"Advance: final":                   {app: 1},
+	"Advance: unknown payment":         {app: 1},
+	"AdvanceRefund: refunded":          {app: 2},
+	"AdvanceRefund: declined":          {app: 2},
+	"AdvanceRefund: pending":           {app: 1},
+	"AdvanceRefund: no answer":         {app: 1},
+	"AdvanceRefund: final":             {app: 1},
+	"AdvanceRefund: unknown":           {app: 1},
+	"AdvancePayout: paid":              {app: 2},
+	"AdvancePayout: declined":          {app: 2},
+	"AdvancePayout: pending":           {app: 1},
+	"AdvancePayout: no answer":         {app: 1},
+	"AdvancePayout: final":             {app: 1},
+	"AdvancePayout: unknown":           {app: 1},
+	"Notify: applied":                  {app: 1},
+	"Notify: captured":                 {app: 1},
+	"Notify: declined":                 {app: 1},
+	"Notify: duplicate":                {app: 1},
+	"Notify: ignored":                  {app: 1},
+	"Notify: rejected":                 {app: 1},
+	"Notify: unknown payment":          {app: 1},
 
 	// passes over every marketplace
 	"Reconcile: nothing to do":                {control: 5},
@@ -154,6 +163,7 @@ var budgets = map[string]trips{
 
 	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step,
 	// 4 to complete, and 4 to send a message
+	"DBOS: one poll of an idle queue":         {dbos: 4},
 	"workflow: checkout to captured":          {app: 7, dbos: 34},
 	"workflow: nothing to pay, to captured":   {app: 7, dbos: 34},
 	"workflow: checkout to waiting":           {app: 4, dbos: 35},
@@ -268,6 +278,28 @@ func (m meter) refusesToWrite(t testing.TB, row string, op func() error) {
 	})
 }
 
+// idled is cost of an operation that leaves the application's connection idle for over a second,
+// which the driver answers by pinging it as the next transaction takes it: the pings of that pool
+// are counted, and the connection is used just before, so that it was not idle at the start.
+func (m meter) idled(t testing.TB, row string, op func() error) {
+	t.Helper()
+	if err := m.db.SQL().PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app, pings := m.app.Count(), m.app.Pings()
+	if err := op(); err != nil {
+		t.Errorf("%s: %v", row, err)
+	}
+	hold(t, row, trips{app: m.app.Count() - app, pings: m.app.Pings() - pings})
+}
+
+// serializationFailure is what a write is retried for: the error the server answers a conflict
+// with.
+type serializationFailure struct{}
+
+func (serializationFailure) Error() string    { return "forced serialization failure" }
+func (serializationFailure) SQLState() string { return "40001" }
+
 // unknown names nothing.
 var unknown = platform.PublicID{1}
 
@@ -339,6 +371,23 @@ func TestBudgetsOfTheMarketplaceAndItsSellers(t *testing.T) {
 		_, err := a.SuspendSeller(ctx, tn.ID, 1<<40, "chargebacks", nil)
 		return err
 	})
+
+	// The first attempt of a write fails as a conflict does (a deadlock, 40P01, is retried the same
+	// way), and the write runs again as a whole.
+	attempts := 0
+	m.succeeds(t, "Write: retried after a serialization failure", func() error {
+		return db.Write(ctx, tn.ID, func(p *sqlgen.Pipeline) error {
+			attempts++
+			sellers.In(p, tn.ID).Activate(sqlgen.Val(int64(1 << 40))) // no such seller
+			if attempts == 1 {
+				p.Abort(serializationFailure{})
+			}
+			return nil
+		})
+	})
+	if attempts != 2 {
+		t.Errorf("a retried write ran %d times, want 2", attempts)
+	}
 }
 
 func TestBudgetsOfPages(t *testing.T) {
@@ -603,6 +652,22 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 		_, err := m.pay.Advance(ctx, m.Tenant, unknown)
 		return err
 	})
+
+	// A provider that takes over a second to answer leaves the connection idle between the
+	// transactions that surround its call.
+	slow := sell()
+	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		time.Sleep(pingAfter + pingAfter/10)
+		return fakepay.OK
+	})
+	m.idled(t, "Advance: provider slower than 1s", func() error {
+		got, err := m.pay.Advance(ctx, m.Tenant, slow.Payment)
+		if got.Status != payments.Authorized {
+			t.Errorf("a slow provider: %s", got.Status)
+		}
+		return err
+	})
+	m.fake.Script(nil)
 
 	s = sell()
 	m.refusing(fakepay.Authorize)
@@ -906,6 +971,9 @@ func TestBudgetsOfWorkflows(t *testing.T) {
 	// A wait of an hour: only a notification ends it.
 	start(time.Hour, 0)
 	f.dbos.Await(t, 0, payments.WorkflowID(f.Tenant, paid.Payment), succeeded)
+	// The queue is idle now: the next poll that reaches the queue finds nothing to run.
+	hold(t, "DBOS: one poll of an idle queue",
+		trips{dbos: f.dbos.Await(t, f.dbos.Mark(), "ENQUEUED")})
 
 	captured := buying()
 	f.run(t, "workflow: checkout to captured", succeeded,

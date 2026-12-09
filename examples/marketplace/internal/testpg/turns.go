@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"net"
 	"slices"
 	"sync"
@@ -19,18 +20,23 @@ import (
 	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
-// Turns counts the network round trips of a pool that run statements: each is an answer to what
-// was written to the server. Connecting, preparing or describing a statement and the driver's ping
-// of an idle connection are not counted: they depend on what a connection did before and on how
-// long it sat idle, not on the operation measured.
+// Turns counts the network round trips of a pool: each is an answer to what was written to the
+// server. Count is those that run statements. Two kinds are counted apart, because they depend on
+// what a connection did before and on how long it sat idle, not on the operation measured: Setups,
+// the turns that only prepare or describe statements, and Pings, the driver's check of a connection
+// that sat idle for over a second. Repeated tells when a setup was not the first of its statement
+// on its connection, which a warm pool never does. Connecting is not counted.
 //
 // It also keeps what each transaction sent (a statement outside one is a transaction of its own),
 // so that the work of one client of a shared pool can be told apart by what it names.
 type Turns struct {
-	mu    sync.Mutex
-	n     int64
-	ended []transaction
-	more  chan struct{} // closed when a transaction ends, if someone is waiting for one
+	mu       sync.Mutex
+	n        int64
+	setups   int64
+	pings    int64
+	repeated []string
+	ended    []transaction
+	more     chan struct{} // closed when a transaction ends, if someone is waiting for one
 }
 
 type transaction struct {
@@ -43,6 +49,28 @@ func (t *Turns) Count() int64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.n
+}
+
+// Setups is the number of turns that prepared or described statements without running any.
+func (t *Turns) Setups() int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.setups
+}
+
+// Pings is the number of the driver's checks of idle connections.
+func (t *Turns) Pings() int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.pings
+}
+
+// Repeated is the statements (as far as 60 bytes of their text tell) that were prepared or
+// described again on a connection that had done so already: a cache that did not hit.
+func (t *Turns) Repeated() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return slices.Clone(t.repeated)
 }
 
 // Mark is where the transactions that end from now on begin, for Naming and Await.
@@ -76,8 +104,9 @@ func (tx transaction) names(words ...string) bool {
 // awaited bounds Await: a failure, not a deadline a slow machine could meet.
 const awaited = time.Minute
 
-// Await returns once a transaction ended since mark has sent all of the words.
-func (t *Turns) Await(tb testing.TB, mark int, words ...string) {
+// Await returns, once a transaction ended since mark has sent all of the words, the turns of the
+// first that did.
+func (t *Turns) Await(tb testing.TB, mark int, words ...string) int64 {
 	tb.Helper()
 	expired := time.After(awaited)
 	for {
@@ -85,7 +114,7 @@ func (t *Turns) Await(tb testing.TB, mark int, words ...string) {
 		for ; mark < len(t.ended); mark++ {
 			if t.ended[mark].names(words...) {
 				t.mu.Unlock()
-				return
+				return t.ended[mark].turns
 			}
 		}
 		if t.more == nil {
@@ -107,10 +136,11 @@ type turnConn struct {
 	net.Conn
 	t *Turns
 
-	mu    sync.Mutex // pgx may read while it writes
-	asked []byte     // written since the last answer
-	tx    transaction
-	tail  []byte // the last bytes read
+	mu       sync.Mutex // pgx may read while it writes
+	asked    []byte     // written since the last answer
+	tx       transaction
+	tail     []byte              // the last bytes read
+	prepared map[string]struct{} // the statements set up on this connection
 }
 
 func (c *turnConn) Write(p []byte) (int, error) {
@@ -133,8 +163,8 @@ func (c *turnConn) Read(p []byte) (int, error) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	counts := runs(c.asked)
-	if counts {
+	kind, parsed := classify(c.asked)
+	if kind == runs {
 		c.tx.turns++
 		c.tx.sent = append(c.tx.sent, c.asked...)
 	}
@@ -145,8 +175,22 @@ func (c *turnConn) Read(p []byte) (int, error) {
 
 	c.t.mu.Lock()
 	defer c.t.mu.Unlock()
-	if counts {
+	switch kind {
+	case runs:
 		c.t.n++
+	case pings:
+		c.t.pings++
+	case sets:
+		c.t.setups++
+		for _, query := range parsed {
+			if _, again := c.prepared[query]; again {
+				c.t.repeated = append(c.t.repeated, query[:min(len(query), 60)])
+			}
+			if c.prepared == nil {
+				c.prepared = make(map[string]struct{})
+			}
+			c.prepared[query] = struct{}{}
+		}
 	}
 	if ends {
 		c.t.ended = append(c.t.ended, c.tx)
@@ -159,27 +203,64 @@ func (c *turnConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// runs reports whether the messages sent run a statement: a Query other than the driver's ping, or
-// an Execute.
-func runs(sent []byte) bool {
+// kind is what a turn does.
+type kind int
+
+const (
+	other kind = iota // connecting, authenticating, closing
+	runs              // runs a statement
+	sets              // prepares or describes statements, runs none
+	pings             // the driver's check of an idle connection
+)
+
+// classify tells what the messages sent do, and the texts of the statements they parse.
+func classify(sent []byte) (k kind, parsed []string) {
 	// each message is its type, its length (itself included) and its body; the messages that open
 	// a connection have no type, and begin with the first byte of their length, 0
 	for len(sent) >= 5 && sent[0] != 0 {
 		end := min(len(sent), 1+int(binary.BigEndian.Uint32(sent[1:5])))
+		body := sent[5:max(end, 5)]
 		switch sent[0] {
 		case 'E':
-			return true
+			return runs, nil
 		case 'Q':
-			return string(sent[5:end]) != "-- ping\x00"
+			if string(body) != "-- ping\x00" {
+				return runs, nil
+			}
+			k = pings
+		case 'P': // name, query, parameter types
+			_, rest, _ := bytes.Cut(body, []byte{0})
+			query, _, _ := bytes.Cut(rest, []byte{0})
+			parsed = append(parsed, string(query))
+			k = sets
+		case 'D', 'C': // describe, close
+			k = sets
 		}
 		sent = sent[max(end, 5):]
 	}
-	return false
+	return k, parsed
 }
 
-// count has the connections of cfg tell t their turns.
-func (t *Turns) count(cfg *pgconn.Config) {
-	cfg.TLSConfig, cfg.Fallbacks = nil, nil
+// noRepeats fails tb unless every statement was set up once per connection: preparing and
+// describing never add a round trip to a statement that was used before on the connection.
+func (t *Turns) noRepeats(tb testing.TB) {
+	tb.Cleanup(func() {
+		if again := t.Repeated(); len(again) > 0 {
+			tb.Errorf("testpg: set up again on a connection that had set them up: %q", again)
+		}
+	})
+}
+
+// count has the connections of cfg tell t their turns. The connections are read in the clear: a
+// configuration that may encrypt them is refused, where it would count nothing.
+func (t *Turns) count(cfg *pgconn.Config) error {
+	encrypted := cfg.TLSConfig != nil
+	for _, fallback := range cfg.Fallbacks {
+		encrypted = encrypted || fallback.TLSConfig != nil
+	}
+	if encrypted {
+		return errors.New("testpg: turns are counted in the clear: the DSN needs sslmode=disable")
+	}
 	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
 		if err != nil {
@@ -187,6 +268,7 @@ func (t *Turns) count(cfg *pgconn.Config) {
 		}
 		return &turnConn{Conn: c, t: t}, nil
 	}
+	return nil
 }
 
 // OpenCounting returns a pool for role opened as a deployment opens it, whose turns are counted:
@@ -199,9 +281,12 @@ func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
 		tb.Fatal(err)
 	}
 	turns := new(Turns)
-	turns.count(&cfg.Config)
+	if err := turns.count(&cfg.Config); err != nil {
+		tb.Fatal(err)
+	}
 	db := sql.OpenDB(pgxwire.Connector(cfg))
 	tb.Cleanup(func() { db.Close() })
+	turns.noRepeats(tb)
 	return db, turns
 }
 
@@ -220,11 +305,14 @@ func (d *DB) PoolCounting(tb testing.TB, role string) (*pgxpool.Pool, *Turns) {
 		tb.Fatal(err)
 	}
 	turns := new(Turns)
-	turns.count(&cfg.ConnConfig.Config)
+	if err := turns.count(&cfg.ConnConfig.Config); err != nil {
+		tb.Fatal(err)
+	}
 	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(pool.Close)
+	turns.noRepeats(tb)
 	return pool, turns
 }

@@ -1144,10 +1144,13 @@ write that runs a statement) measures real network round trips as DOCS recommend
 
 **Round-trip budgets.** One table (`budgets`, `internal/app/budgets_test.go`) says what each use case, HTTP request,
 worker step, background pass and workflow costs on the application's pool, the control plane's and DBOS's, each opened
-as a deployment opens it. A count above its row fails, and so does a count below it: a change that saves a round trip
-lowers the row. Left out, because no operation determines them: connecting, the first use of a statement, the driver's
-ping of an idle connection, DBOS's polling and a worker's start and close; of DBOS's pool only the transactions that
-name a workflow of the operation count.
+as a deployment opens it; it holds a write retried after a conflict, and one poll of an idle DBOS queue. A count above
+its row fails, and so does a count below it: a change that saves a round trip lowers the row. Left out of the rows,
+because no operation determines them: connecting; the first use of a statement, which never recurs (a pool that prepares
+or describes a statement a second time on a connection fails its test, so a cache that stopped hitting is caught
+whatever the rows say); the driver's ping of a connection idle for over a second, which one row pins by waiting past
+that second; how often DBOS polls; and a worker's start and close. Of DBOS's pool only the transactions that name a
+workflow of the operation count.
 
 ## 10. Testing
 
