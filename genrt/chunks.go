@@ -6,6 +6,7 @@ package genrt
 import (
 	"context"
 	"database/sql"
+	"slices"
 )
 
 const (
@@ -124,7 +125,7 @@ func (r *ChunkRun) Exec(vk VariantKey, size int, in RenderInput, args *[]any) er
 		}
 	}
 	if r.batched {
-		fut := r.group().QueueExec(desc.StmtID, desc, in, vk, nil, args, nil)
+		fut := r.group().QueueExec(desc.StmtID, desc, in.detached(), vk, nil, args, nil)
 		r.takes = append(r.takes, fut.Result)
 		return nil
 	}
@@ -142,8 +143,12 @@ func (r *ChunkRun) Exec(vk VariantKey, size int, in RenderInput, args *[]any) er
 // in order (a batched chunk's rows once its group ran). A statement that writes (INSERT ... RETURNING) is not run this
 // way: a batch commits before its rows are read, so a row that cannot be scanned would leave the writes committed,
 // which the sequential path rolls back.
+//
+// scan reads one row into dst, given the column and flag masks of the call (a function that captures nothing costs
+// the call no allocation, which one that captured the masks would).
 func QueryChunk[T any](
-	r *ChunkRun, out *[]T, vk VariantKey, size int, in RenderInput, args *[]any, scan func(RowScanner, *T) error,
+	r *ChunkRun, out *[]T, vk VariantKey, size int, in RenderInput, args *[]any,
+	scan func(rs RowScanner, dst *T, colMask, flagMask uint64) error,
 ) error {
 	desc := r.desc
 	if r.batched {
@@ -153,7 +158,9 @@ func QueryChunk[T any](
 		}
 	}
 	if r.batched {
-		fut := QueueSlice(r.group(), desc.StmtID, desc, in, vk, nil, args, nil, scan)
+		colMask, flagMask := in.ColMask, in.FlagMask
+		fut := QueueSlice(r.group(), desc.StmtID, desc, in.detached(), vk, nil, args, nil,
+			func(rs RowScanner, dst *T) error { return scan(rs, dst, colMask, flagMask) })
 		r.takes = append(r.takes, func() (sql.Result, error) {
 			rows, err := fut.Get()
 			*out = append(*out, rows...)
@@ -167,13 +174,15 @@ func QueryChunk[T any](
 	if err != nil {
 		return r.failed(err)
 	}
-	var item T // one for the chunk, as in the Seq form: scan sets every field
 	for rows.Next() {
-		if err := scan(rows, &item); err != nil {
+		// Scanned in place: a row read into a variable of its own would move it to the heap (scan is not known here).
+		var zero T
+		*out = append(*out, zero)
+		if err := scan(rows, &(*out)[len(*out)-1], in.ColMask, in.FlagMask); err != nil {
+			*out = (*out)[:len(*out)-1]
 			ReleaseRows(r.txCache, r.engine, &rows, &ms)
 			return r.failed(err)
 		}
-		*out = append(*out, item)
 	}
 	err = rows.Err()
 	ReleaseRows(r.txCache, r.engine, &rows, &ms)
@@ -228,20 +237,39 @@ func (r *ChunkRun) flush() error {
 	return nil
 }
 
-// Finish runs what is queued, commits the transaction the run began and returns the sum of the chunks' results.
-func (r *ChunkRun) Finish() (sql.Result, error) {
+// Commit runs what is queued and commits the transaction the run began. A call that reads (QueryChunk) ends here:
+// returning the sum of results of its chunks, as Finish does, allocates it.
+func (r *ChunkRun) Commit() error {
 	if r.pl != nil {
 		if err := r.flush(); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if r.autoTx != nil {
 		if err := CommitTx(r.ctx, r.autoTx); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	r.finished = true
+	return nil
+}
+
+// Finish is Commit, and returns the sum of the chunks' results.
+func (r *ChunkRun) Finish() (sql.Result, error) {
+	if err := r.Commit(); err != nil {
+		return nil, err
+	}
 	return r.res, nil
+}
+
+// detached is in for an operation that outlives the call, as a queued chunk does: the arrays the generated code
+// keeps in its own frame for the slices of in are copied, so that they stay there (a reference from an operation
+// would move them to the heap in every call, queued or not). Only the fields that generated code sets are carried.
+func (in RenderInput) detached() RenderInput {
+	return RenderInput{
+		ColMask: in.ColMask, FlagMask: in.FlagMask, OrderSpec: in.OrderSpec, HasSeek: in.HasSeek,
+		SliceLens: slices.Clone(in.SliceLens), TupleLens: slices.Clone(in.TupleLens), Subs: slices.Clone(in.Subs),
+	}
 }
 
 // Close ends the run, however it went: what was queued and not sent is dropped, and a transaction the run began

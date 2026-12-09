@@ -6081,13 +6081,15 @@ func (q *Queries) BundleContainers(ctx context.Context, tenantID int64, slugs []
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *int32) error { return scanBundleContainersRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *int32, colMask, _ uint64) error {
+			return scanBundleContainersRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -6320,13 +6322,15 @@ func (q *Queries) BundleCycle(ctx context.Context, tenantID int64, slugs []strin
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *int32) error { return scanBundleCycleRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *int32, colMask, _ uint64) error {
+			return scanBundleCycleRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -6953,13 +6957,15 @@ func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *Related) error { return scanRelatedProductsRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *Related, colMask, _ uint64) error {
+			return scanRelatedProductsRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -7261,13 +7267,15 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *Reachable) error { return scanProductNeighbourhoodRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *Reachable, colMask, _ uint64) error {
+			return scanProductNeighbourhoodRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil

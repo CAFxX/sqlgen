@@ -4689,10 +4689,14 @@ func emitSelectChunkedCollect(
 	emitOptionsInit(b, cs, "\t", false, "return nil, optErr")
 	fmt.Fprintf(b, "\tvar out []%s\n", cs.RowTypeName)
 	emitChunkedRun(b, cs, paramsStructName, emitStackRenderInput, func() {
-		fmt.Fprintf(b, "\t\tscan := func(rs genrt.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask%s) }\n", cs.RowTypeName, cs.Name, blocksArg)
+		flagParam := "_"
+		if blocksArg != "" {
+			flagParam = "flagMask"
+		}
+		fmt.Fprintf(b, "\t\tscan := func(rs genrt.RowScanner, dst *%s, colMask, %s uint64) error { return scan%sRow(rs, dst, colMask%s) }\n", cs.RowTypeName, flagParam, cs.Name, blocksArg)
 		b.WriteString("\t\tif err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {\n")
 	})
-	b.WriteString("\tif _, err := run.Finish(); err != nil {\n\t\treturn nil, err\n\t}\n")
+	b.WriteString("\tif err := run.Commit(); err != nil {\n\t\treturn nil, err\n\t}\n")
 	b.WriteString("\treturn out, nil\n")
 }
 

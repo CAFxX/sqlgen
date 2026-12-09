@@ -23,9 +23,13 @@ import (
 )
 
 // openWire opens dsn through pgxwire (single-round-trip pipelines) or, for the sequential baseline,
-// through the plain pgx stdlib driver.
+// through the plain pgx stdlib driver. A test that picks its pools this way does not depend on the suite's (PG_POOL):
+// its run on pgxwire pools would repeat the run on the default ones, so it is skipped there.
 func openWire(t testing.TB, dsn string, wire bool) *sql.DB {
 	t.Helper()
+	if pgxwirePools {
+		t.Skip("the test opens its own pools: the run on the default pools is this run")
+	}
 	var (
 		db  *sql.DB
 		err error

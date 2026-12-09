@@ -898,13 +898,15 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, ids []int64, selectCols ..
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *User) error { return scanListUsersByIDsRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *User, colMask, _ uint64) error {
+			return scanListUsersByIDsRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -2971,13 +2973,15 @@ func (q *Queries) UserIDsNearScore(ctx context.Context, score int64, ids []int64
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *int64) error { return scanUserIDsNearScoreRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *int64, colMask, _ uint64) error {
+			return scanUserIDsNearScoreRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3653,7 +3657,7 @@ func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols 
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *UserRoleCountsInRow) error {
+		scan := func(rs genrt.RowScanner, dst *UserRoleCountsInRow, colMask, _ uint64) error {
 			return scanUserRoleCountsInRow(rs, dst, colMask)
 		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
@@ -3661,7 +3665,7 @@ func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols 
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -3887,13 +3891,15 @@ func (q *Queries) TopUsersIn(ctx context.Context, ids []int64) ([]int64, error) 
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *int64) error { return scanTopUsersInRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *int64, colMask, _ uint64) error {
+			return scanTopUsersInRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -4454,13 +4460,15 @@ func (q *Queries) QuadIDsByKeys(ctx context.Context, p QuadIDsByKeysParams) ([]i
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *int64) error { return scanQuadIDsByKeysRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *int64, colMask, _ uint64) error {
+			return scanQuadIDsByKeysRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -8116,13 +8124,15 @@ func (q *Queries) FwdOrdersByID(ctx context.Context, args FwdOrdersByIDParams, o
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *int64) error { return scanFwdOrdersByIDRow(rs, dst, colMask) }
+		scan := func(rs genrt.RowScanner, dst *int64, colMask, _ uint64) error {
+			return scanFwdOrdersByIDRow(rs, dst, colMask)
+		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
