@@ -272,7 +272,11 @@ handed the keys it will be probed with (finding 10, R1), so every consumer of a 
 `sqlgen.Query` slot that declares its probe (`:priced:sqlgen.Query(listing_id)`), expanded by the generator into that
 shape.
 
-### 21. A refusal that fails the transaction costs a second round trip (medium, documented)
+### 21. A refusal that fails the transaction costs a second round trip (fixed)
+
+Fixed: pgxwire puts a Sync between a batch's statements and its `COMMIT`, so a failed transaction ends at its own
+`COMMIT` (the server answers `ROLLBACK`), in the same round trip; every refusal is one (CockroachDB without `Try` blocks
+excepted). The text below is the report as it was written.
 
 A failed assertion or `Abort` inside a `Try` block is rolled back to the block's savepoint and the batch goes on to
 `COMMIT`: one round trip. A database error (a constraint: a coupon used up, a party's share, a full cart) and an

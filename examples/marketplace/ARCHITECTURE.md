@@ -826,16 +826,16 @@ the block with the refusal (`Unorderable`, `CouponIdle`, `PriceChanged`), in the
 and the order page (with its history) are one each. Every refusal and taking out of the cart are counted case by case
 (`TestEveryRefusalIsTypedAndLeavesNothing`): a refusal inside the checkout's block is one round trip, whatever refused
 (a guard, the stock, the placement: the block is rolled back to its savepoint and the transaction commits); a refusal
-that fails the whole transaction is two, because the failed transaction needs a `ROLLBACK` of its own (pgxwire sends
-it). Those are the constraints (a coupon used up, a party's share, a full cart) and the assertions of a change of the
-cart, which has no block (a listing not on sale). `PriceChanged` costs no more: the read of what the cart costs now runs
-in the same pipeline, only when no order was found. The checkout's statements: orders' four guards (the READ COMMITTED
-check, the key unused, the cart at its revision and locked, not empty), pricing's four (with a coupon), inventory's
-seven (its check, the holder's lock, the items' lock, the lazy expiry's lock and settlement, the holder's room, the
-reservation), the placement and its three conditional aborts, the payment's intent, the read of the order and, on a
-refusal, of the cart's total, and the block's savepoint. Three READ COMMITTED checks run where one would do, because
-each module guards its own steps (DOGFOOD R5). The sequential path runs the same steps a statement at a time and answers
-the same (`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
+that fails the whole transaction is one too, because the batch's `COMMIT` ends the failed transaction (the server
+answers `ROLLBACK`). Those are the constraints (a coupon used up, a party's share, a full cart) and the assertions of a
+change of the cart, which has no block (a listing not on sale). `PriceChanged` costs no more: the read of what the cart
+costs now runs in the same pipeline, only when no order was found. The checkout's statements: orders' four guards (the
+READ COMMITTED check, the key unused, the cart at its revision and locked, not empty), pricing's four (with a coupon),
+inventory's seven (its check, the holder's lock, the items' lock, the lazy expiry's lock and settlement, the holder's
+room, the reservation), the placement and its three conditional aborts, the payment's intent, the read of the order and,
+on a refusal, of the cart's total, and the block's savepoint. Three READ COMMITTED checks run where one would do,
+because each module guards its own steps (DOGFOOD R5). The sequential path runs the same steps a statement at a time and
+answers the same (`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
 
 **Where `p.Try` is used, and why only there.** The block makes a failure an answer: when a guard fails (the key
 placed an order, the cart changed, the stock or the coupon refused, the placement refused), the block is rolled back

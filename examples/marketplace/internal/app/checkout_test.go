@@ -629,7 +629,7 @@ func TestACheckoutChargesWhatTheBuyerWasShown(t *testing.T) {
 // and leaves nothing behind in any module: no order, no event, no hold, no redemption, and the cart
 // as it was. A refusal in the checkout's block is rolled back to its savepoint and the transaction
 // goes on to commit; one that fails the whole transaction (a constraint, or an assertion outside a
-// block: the cart's) needs a ROLLBACK of its own.
+// block: the cart's) is rolled back by the batch's COMMIT, in the same round trip.
 func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
