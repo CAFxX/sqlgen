@@ -64,7 +64,9 @@ jobs:
       - name: within the time budget
         run: scripts/ci-budget.sh test "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
 
-  # The same tests under the race detector, parallel to the job above.
+  # The same tests under the race detector, parallel to the job above; the SQLite suites of the integration module
+  # and sqlgen-verify run in the job after it, so that neither is the longest of the pipeline on a 4-core runner (they
+  # were one job of 100 to 160 s). This job writes the cache that every race job starts from.
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -84,13 +86,6 @@ jobs:
       - name: pgxwire and mysqlwire build and their hermetic tests pass (engine tests run in the engines job)
         run: make test-wire-hermetic
 
-      # sqlgen-verify's own tests and every configuration of the repository verified against SQLite (the
-      # engines job verifies them against each engine).
-      - name: sqlgen-verify against SQLite (race)
-        run: make verify ENGINES=sqlite
-
-      - name: differential fuzz against SQLite (race)
-        run: make test-fuzz-sqlite-race
       - name: stop the job clock
         run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
 
@@ -110,6 +105,30 @@ jobs:
           key: ${{ steps.go.outputs.key }}
       - name: within the time budget
         run: scripts/ci-budget.sh race "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
+
+  # sqlgen-verify's own tests and every configuration of the repository verified against SQLite (the engines job
+  # verifies them against each engine), and the seeded differential fuzz against SQLite, under the race detector.
+  race-sqlite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: job clock
+        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/go
+        id: go
+        with:
+          flavor: race
+
+      - name: sqlgen-verify against SQLite (race)
+        run: make verify ENGINES=sqlite
+
+      - name: differential fuzz against SQLite (race)
+        run: make test-fuzz-sqlite-race
+      - name: stop the job clock
+        run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
+      - name: within the time budget
+        run: scripts/ci-budget.sh race-sqlite "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
 
   # Real engines: the same docker-compose.yml used locally (`make engines-up`), one job per engine (or per pair of
   # engines, below) so a failure names the engine/version (CockroachDB and YugabyteDB: and the shard). PostgreSQL 18,
