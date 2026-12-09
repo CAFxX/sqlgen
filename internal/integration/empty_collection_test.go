@@ -233,9 +233,10 @@ func TestRealEngineChunkedInsertRollsBackOnMidChunkFailure(t *testing.T) {
 				if aff, err := a.Insert(f.ctx, fzIns{Order: order, Path: path}, rows); err == nil {
 					t.Errorf("order %d path %d: duplicate key went through (affected %d)", order, path, aff)
 				}
-				// The base method is one transaction (nothing stays); a Stream is not: the chunks before the
-				// failing one are committed (DOCS "Atomicity"), the failing chunk's statement leaves nothing.
-				if n := len(f.dump()); (path == 0 && n != 0) || (path == 1 && n != len(rows)-1) {
+				// The base method is one transaction (nothing stays), and so is a Stream of fewer than
+				// genrt.StreamBatchRows rows, which runs as one call (DOCS "Atomicity"; what a longer one keeps
+				// is TestRealEngineChunkedFailureMatchesSequential's).
+				if n := len(f.dump()); n != 0 {
 					t.Errorf("order %d path %d: %d rows left after a failed chunked insert", order, path, n)
 				}
 			}

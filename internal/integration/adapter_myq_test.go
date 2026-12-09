@@ -37,6 +37,16 @@ func (a *myqAPI) Insert(ctx context.Context, rows []item) error {
 	_, err := a.q.InsertItems(ctx, toNewMyq(rows))
 	return err
 }
+
+// InsertInTx inserts rows inside a transaction InTx manages, whose callback swallows the error of the insert:
+// it returns that error, and the error of the InTx.
+func (a *myqAPI) InsertInTx(ctx context.Context, rows []item) (insertErr, txErr error) {
+	txErr = a.q.InTx(ctx, nil, func(q *myq.Queries) error {
+		_, insertErr = q.InsertItems(ctx, toNewMyq(rows))
+		return nil
+	})
+	return insertErr, txErr
+}
 func (a *myqAPI) InsertStream(ctx context.Context, rows iter.Seq[item]) error {
 	_, err := a.q.InsertItemsStream(ctx, func(yield func(myq.NewItem, error) bool) {
 		for r := range rows {

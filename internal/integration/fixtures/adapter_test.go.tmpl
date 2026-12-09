@@ -35,6 +35,15 @@ func (a *<%.Pkg%>API) Insert(ctx context.Context, rows []item) error {
 	_, err := a.q.InsertItems(ctx, toNew<%.Title%>(rows))
 	return err
 }
+// InsertInTx inserts rows inside a transaction InTx manages, whose callback swallows the error of the insert:
+// it returns that error, and the error of the InTx.
+func (a *<%.Pkg%>API) InsertInTx(ctx context.Context, rows []item) (insertErr, txErr error) {
+	txErr = a.q.InTx(ctx, nil, func(q *<%.Pkg%>.Queries) error {
+		_, insertErr = q.InsertItems(ctx, toNew<%.Title%>(rows))
+		return nil
+	})
+	return insertErr, txErr
+}
 func (a *<%.Pkg%>API) InsertStream(ctx context.Context, rows iter.Seq[item]) error {
 	_, err := a.q.InsertItemsStream(ctx, func(yield func(<%.Pkg%>.NewItem, error) bool) {
 		for r := range rows {

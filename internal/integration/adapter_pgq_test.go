@@ -37,6 +37,16 @@ func (a *pgqAPI) Insert(ctx context.Context, rows []item) error {
 	_, err := a.q.InsertItems(ctx, toNewPgq(rows))
 	return err
 }
+
+// InsertInTx inserts rows inside a transaction InTx manages, whose callback swallows the error of the insert:
+// it returns that error, and the error of the InTx.
+func (a *pgqAPI) InsertInTx(ctx context.Context, rows []item) (insertErr, txErr error) {
+	txErr = a.q.InTx(ctx, nil, func(q *pgq.Queries) error {
+		_, insertErr = q.InsertItems(ctx, toNewPgq(rows))
+		return nil
+	})
+	return insertErr, txErr
+}
 func (a *pgqAPI) InsertStream(ctx context.Context, rows iter.Seq[item]) error {
 	_, err := a.q.InsertItemsStream(ctx, func(yield func(pgq.NewItem, error) bool) {
 		for r := range rows {
