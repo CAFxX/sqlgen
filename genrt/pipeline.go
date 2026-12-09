@@ -96,6 +96,7 @@ func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxS
 		ops:         make([]PipelineOp, 0, 8),
 		opPtrs:      make([]*PipelineOp, 0, 8),
 	}}
+	cache.inbandFor(db) // the pipeline's connection renders its statements, and must know the cache's mode
 	if cache != nil && cache.wireOff {
 		p.noWire = true
 		p.noteNoWireWhy(FallbackWireOff)
@@ -152,6 +153,7 @@ func (p *Pipeline) cloneGates() []BranchGate {
 
 func (p *Pipeline) appendOp(op PipelineOp) *PipelineOp {
 	op.opIdx = len(p.opPtrs)
+	op.unprepared = !p.usePrepared
 	if p.flushed {
 		op.queueErr = &PipelineRanError{Statement: op.stmtName(), Package: op.pkgName(), Op: op.opIdx}
 		p.noteLate(op.queueErr)

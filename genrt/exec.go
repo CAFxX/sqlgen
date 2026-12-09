@@ -72,7 +72,7 @@ func (s *colPredScanner) Scan(dest ...any) error {
 func (p *Pipeline) querySeq(ctx context.Context, op *PipelineOp) (*sql.Rows, *ManagedStmt, error) {
 	if len(op.Input.ColPreds) == 0 {
 		shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-		return p.cache.query(ctx, p.db, p.txCache, p.usePrepared, op.key, op.stmtID, shapeTag, 0, op.fastSlot, p.dialect, op.Desc, &op.Input, op.Args...)
+		return p.cache.query(ctx, p.db, p.txCache, p.usePrepared, op.counted, op.key, op.stmtID, shapeTag, 0, op.fastSlot, p.dialect, op.Desc, &op.Input, op.Args...)
 	}
 	sqlStr, args := renderColPredSQL(p.dialect, op)
 	var rows *sql.Rows

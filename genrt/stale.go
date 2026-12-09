@@ -79,7 +79,8 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 	if e != nil {
 		next = e.text
 	}
-	if next == text || next == sql { // else a concurrent call replaced it already
+	replacing := next == text || next == sql // else a concurrent call replaced it already
+	if replacing {
 		next = replanText(sql)
 		if sh.replaced == nil || len(sh.replaced) >= maxReplaced {
 			sh.replaced = make(map[string]string)
@@ -88,7 +89,11 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 	}
 	if e != nil {
 		e.text = next
-		if cur := e.ms.Load(); cur != nil && (cur == ms || cur.text != next) {
+		// The stale statement is demoted, its *sql.Stmt or its in-band mark alike: the new text is a statement
+		// nobody prepared, promoted again by the policy like any other, so both modes keep the same stats. (What
+		// a concurrent call that replaced it already promoted again for the new text stays.)
+		cur := e.ms.Load()
+		if cur != nil && (cur == ms || cur.text != next) || cur == nil && e.hot() && replacing {
 			demoted = sh.demoteToPartialLocked(e, c)
 		}
 	}

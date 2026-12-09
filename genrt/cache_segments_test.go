@@ -107,7 +107,7 @@ func TestCloseEmptiesTheFastSlots(t *testing.T) {
 				if i == 2*int(defaultPromoteThreshold) {
 					t.Fatalf("no statement in the fast slot after %d calls: %+v", i, c.Stats())
 				}
-				ms, _, err := c.resolve(context.Background(), db, nil, true, key, 7, 0, 0, &slot, DialectDollar, staticExecDesc(7, "t"), &RenderInput{})
+				ms, _, _, err := c.resolve(context.Background(), db, nil, true, key, 7, 0, 0, &slot, DialectDollar, staticExecDesc(7, "t"), &RenderInput{})
 				if err == nil {
 					err = ms.Release()
 				}

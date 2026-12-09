@@ -161,6 +161,52 @@ func WrapConnector(base driver.Connector) driver.Connector {
 	}
 }
 
+// inbandDriver is the driver.Driver of a driver that prepares statements in-band (MarkInbandPreparer).
+type inbandDriver struct{ driver.Driver }
+
+// MarkInbandPreparer wraps d, the driver.Driver a connector returns, to declare that its connections prepare
+// hot statements themselves, in the same write as their execution, so that preparing costs no round trip.
+// On a *sql.DB opened through such a connector the statement cache never calls PrepareContext and never holds
+// a *sql.Stmt: it keeps deciding which statements are hot, within WithMaxPreparedStmts, and tells the driver
+// so, in PipelineOp.Prepare and, for a statement run through database/sql, in PrepareHint of the call's
+// context. The driver prepares a statement only when told and keeps at most that many prepared per
+// connection; a driver that ignores the hint only runs slower.
+func MarkInbandPreparer(d driver.Driver) driver.Driver { return inbandDriver{d} }
+
+// driverMarks are the wrappers of this package found on a *sql.DB's driver.Driver.
+type driverMarks struct {
+	wrapped bool // WrapConnector: transactions can carry batches
+	wire    bool // MarkWireDriver: a wire driver that runs batches only in transactions of its own
+	inband  bool // MarkInbandPreparer
+}
+
+// marksOf returns the marks on d, in whatever order they wrap each other.
+func marksOf(d driver.Driver) (m driverMarks) {
+	for range 3 { // each wrapper at most once
+		switch v := d.(type) {
+		case inbandDriver:
+			m.inband, d = true, v.Driver
+		case markedDriver:
+			m.wire, d = true, v.Driver
+		case *wrappedDriver:
+			m.wrapped, d = true, v.base
+		default:
+			return m
+		}
+	}
+	return m
+}
+
+type prepareHintKey struct{}
+
+// PrepareHint returns the hint the statement cache attaches to the context of a statement it runs through
+// database/sql on a driver marked with MarkInbandPreparer: 0 when the statement is not hot, otherwise the
+// number of statements the connection may keep prepared (as PipelineOp.Prepare).
+func PrepareHint(ctx context.Context) int {
+	n, _ := ctx.Value(prepareHintKey{}).(int)
+	return n
+}
+
 type pipelineConnWrapper struct {
 	driver.Conn
 }

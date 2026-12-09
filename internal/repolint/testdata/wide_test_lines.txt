@@ -14,7 +14,7 @@
 17 genrt/assertion_test.go
 18 genrt/barrier_test.go
 4 genrt/cache_eviction_test.go
-2 genrt/cache_policy_test.go
+1 genrt/cache_policy_test.go
 4 genrt/cache_segments_test.go
 15 genrt/commit_test.go
 9 genrt/compound_cond_test.go

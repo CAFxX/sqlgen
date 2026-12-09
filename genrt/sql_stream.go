@@ -1456,15 +1456,10 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 			len(op.Input.BranchGates) == 0 &&
 			len(op.Input.ColPreds) == 0 &&
 			op.nRefs == 0
-		if plain && op.Desc != nil && op.Desc.StaticSQL != "" && op.Input.ColMask == 0 && op.Input.FlagMask == 0 {
-			op.SQL = op.Desc.StaticSQL
-			continue
-		}
-		if plain && cache != nil {
-			if !op.key.isExact() {
-				cache.sqlKeyed.Add(1)
-			} else if cachedSQL, ok := cache.lookupSQL(op.key); ok {
-				op.SQL = cachedSQL
+		op.Prepare = 0 // only a plain statement's text is the cache's, hence hot
+		if plain {
+			if text, prepare, ok := cache.touch(op, dialect); ok {
+				op.SQL, op.Prepare = text, prepare
 				continue
 			}
 		}
