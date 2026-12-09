@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"sync/atomic"
 )
 
 func opLabel(op *PipelineOp) string {
@@ -321,7 +320,7 @@ func (r *mysqlBatchRender) writeLastIDReset(gates []BranchGate) {
 // readsLastInsertID reports whether the statement's own SQL mentions LAST_INSERT_ID (a child INSERT that takes
 // its parent's key from the server, for one). The answer is cached.
 func (d *QueryDescriptor) readsLastInsertID() bool {
-	switch atomic.LoadUint32(&d.readsLastID) {
+	switch d.readsLastID.Load() {
 	case 1:
 		return false
 	case 2:
@@ -331,7 +330,7 @@ func (d *QueryDescriptor) readsLastInsertID() bool {
 	if descMentions(d, "last_insert_id", 0) {
 		v = 2
 	}
-	atomic.StoreUint32(&d.readsLastID, v)
+	d.readsLastID.Store(v)
 	return v == 2
 }
 

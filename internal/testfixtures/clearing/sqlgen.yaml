@@ -292,6 +292,19 @@ statements:
       ORDER BY :Order:sqlgen.Order(notional_cents, unrealized_pnl_cents, updated_seq, position_id)
       LIMIT :Limit:int64
 
+  # An optional block that adds columns, over a collection: the slice form scans its rows with the blocks of the
+  # call (and, as a block stands in the select list, is never split into chunks).
+  - name: PositionsByIDs
+    kind: many
+    result_type: PositionByID
+    sql: |
+      SELECT
+        position_id:int64,
+        symbol:string
+        {?WithQuantity: , net_quantity:int64 }
+      FROM positions
+      WHERE position_id IN (:IDs:[]int64)
+
   - name: TotalExchangeEquityCents
     kind: one
     sql: |

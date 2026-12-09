@@ -287,11 +287,11 @@ func TestTryWireUnresolvedValue(t *testing.T) {
 	e := newLogEnv(t, &logDriver{wire: 1, tries: true, unresolved: true}, WithWire(WireRequired))
 	var b *Try[*Pipeline]
 	var line *ExecFuture
-	order, insert := *fwdInsertOrder, *fwdInsertLine
+	order, insert := cloneDesc(fwdInsertOrder), cloneDesc(fwdInsertLine)
 	order.engine, insert.engine = EnginePostgres, EnginePostgres
 	must(t, DBPipelineTx(e.ctx, &e.db, nil, func(p *Pipeline) error {
-		id := fwdRow(p, &order, "alice").Arg()
-		b = try(p, func(p *Pipeline) { line = fwdExec(p, &insert, bound(p, id), "sku", int64(2)) })
+		id := fwdRow(p, order, "alice").Arg()
+		b = try(p, func(p *Pipeline) { line = fwdExec(p, insert, bound(p, id), "sku", int64(2)) })
 		return nil
 	}))
 	if err := b.Err(); !errors.Is(err, ErrRolledBack) || !errors.Is(err, ErrArgUnresolved) {

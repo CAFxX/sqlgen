@@ -353,6 +353,15 @@ type RiskPositionView struct {
 	RegulatorCode      string
 }
 
+// PositionByID is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+// A column of an optional block (NetQuantity) is filled only when the call passes the option of its block.
+type PositionByID struct {
+	PositionID  int64
+	Symbol      string
+	NetQuantity int64
+}
+
 type paramsUpsertInstrument struct {
 	Symbol        string
 	AssetClass    string
@@ -3592,6 +3601,328 @@ func (pl *Pipeline) QueryRiskPositionsPage(matchingPositions sqlgen.Query, seek 
 	return (*sqlgen.SliceFuture[RiskPositionView])(fut)
 }
 
+// PositionsByIDsCols selects output columns of PositionsByIDs: OR the PositionsByIDsCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type PositionsByIDsCols uint64
+
+const (
+	PositionsByIDsColPositionID PositionsByIDsCols = 1 << 0
+	PositionsByIDsColSymbol     PositionsByIDsCols = 1 << 1
+	PositionsByIDsColsAll       PositionsByIDsCols = (1 << 2) - 1
+)
+
+type paramsPositionsByIDs struct {
+	IDs        []int64
+	blocks     uint64
+	SelectCols PositionsByIDsCols
+}
+
+// PositionsByIDsOption is an option of PositionsByIDs: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by WithQuantity, and PositionsByIDsCols, the columns to return (OR-ed when passed more than once; none returns all). A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
+type PositionsByIDsOption interface {
+	isPositionsByIDsOption()
+}
+
+func (PositionsByIDsCols) isPositionsByIDsOption() {}
+
+// newParamsPositionsByIDs returns p with the options of a call of PositionsByIDs applied.
+func newParamsPositionsByIDs(p paramsPositionsByIDs, opts []PositionsByIDsOption) (paramsPositionsByIDs, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_WithQuantity:
+			if p.blocks&(1<<0) != 0 {
+				return p, genrt.ArgumentError("clearing.PositionsByIDs", "WithQuantity", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+		case PositionsByIDsCols:
+			if err := genrt.CheckCols("clearing.PositionsByIDs", uint64(o_), uint64(PositionsByIDsColsAll)); err != nil {
+				return p, err
+			}
+			p.SelectCols |= o_
+		default:
+			return p, genrt.ArgumentError("clearing.PositionsByIDs", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
+}
+
+var descPositionsByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "PositionsByIDs",
+	Package:  "clearing",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT\n  ", "\n  ", "\n", "FROM positions\nWHERE position_id IN (", ")", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
+			Segments: []string{" , net_quantity "},
+		}},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"position_id", "symbol"},
+	NumSlices:      1,
+})
+
+func expandPositionsByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsPositionsByIDs) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("clearing.PositionsByIDs", uint64(p.SelectCols), uint64(PositionsByIDsColsAll)); err != nil {
+		return err
+	}
+	if p.blocks&(1<<0) != 0 {
+	}
+	if len(p.IDs) == 0 {
+		return genrt.EmptySliceError("clearing.PositionsByIDs", "IDs")
+	}
+	for _, v := range p.IDs {
+		*dst = append(*dst, v)
+	}
+	return nil
+}
+
+func expandPositionsByIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandPositionsByIDsParams(dst, dialect, params.(paramsPositionsByIDs))
+}
+
+func computePositionsByIDsKey(p paramsPositionsByIDs) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & PositionsByIDsColsAll)
+	if colMask == uint64(PositionsByIDsColsAll) {
+		colMask = 0
+	}
+	flagMask := p.blocks
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = uint64(len(p.IDs))
+	approxArgs += len(p.IDs)
+	vk := genrt.MakeVariantKey(descPositionsByIDs.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PositionsByIDsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PositionsByIDsQuery(ids []int64, opts ...PositionsByIDsOption) sqlgen.Query {
+	p, optErr := newParamsPositionsByIDs(paramsPositionsByIDs{
+		IDs: ids,
+	}, opts)
+	if optErr != nil {
+		return genrt.NewInvalidQuery(optErr)
+	}
+	_, colMask, flagMask, _ := computePositionsByIDsKey(p)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.IDs)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return genrt.NewQuery(descPositionsByIDs, in, p, expandPositionsByIDsArgs)
+}
+
+func scanPositionsByIDsRow(scanner interface{ Scan(...any) error }, dst *PositionByID, colMask uint64, flagMask uint64) error {
+	_ = colMask
+	var item PositionByID
+	var scanBuf [3]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(PositionsByIDsColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.PositionID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Symbol
+		scanCount++
+	}
+	if flagMask&(1<<0) != 0 {
+		scanBuf[scanCount] = &item.NetQuantity
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) PositionsByIDs(ctx context.Context, ids []int64, opts ...PositionsByIDsOption) ([]PositionByID, error) {
+	p, optErr := newParamsPositionsByIDs(paramsPositionsByIDs{
+		IDs: ids,
+	}, opts)
+	if optErr != nil {
+		return nil, optErr
+	}
+	var out []PositionByID
+	totalRows := len(ids)
+	if totalRows == 0 {
+		return nil, genrt.EmptySliceError("clearing.PositionsByIDs", "IDs")
+	}
+	// Never split into chunks: an optional block stands in its select list.
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
+		return nil, &sqlgen.CollectionTooLargeError{Statement: "PositionsByIDs", Package: "clearing", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+	}
+	if err := genrt.CheckCols("clearing.PositionsByIDs", uint64(p.SelectCols), uint64(PositionsByIDsColsAll)); err != nil {
+		return nil, err
+	}
+	_, colMask, flagMask, _ := computePositionsByIDsKey(p)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	firstChunk := q.cache.PlanBatchChunk(descPositionsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descPositionsByIDs, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
+		return nil, err
+	}
+	defer run.Close()
+	for offset := 0; offset < totalRows; {
+		chunkSize := firstChunk
+		if offset > 0 {
+			chunkSize = q.cache.PlanBatchChunk(descPositionsByIDs.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+		}
+		chunkRows := ids[offset : offset+chunkSize]
+		chunkP := p
+		chunkP.IDs = chunkRows
+		vk, _, _, approxArgs := computePositionsByIDsKey(chunkP)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		_ = expandPositionsByIDsParams(argBuf, sqlDialect, chunkP)
+		var sliceLensBuf [1]int
+		sliceLensBuf[0] = len(chunkP.IDs)
+		in := genrt.RenderInput{
+			ColMask:   colMask,
+			FlagMask:  flagMask,
+			SliceLens: sliceLensBuf[:],
+		}
+		scan := func(rs genrt.RowScanner, dst *PositionByID, colMask, flagMask uint64) error {
+			return scanPositionsByIDsRow(rs, dst, colMask, flagMask)
+		}
+		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
+			return nil, err
+		}
+		offset += chunkSize
+	}
+	if err := run.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (q *Queries) PositionsByIDsSeq(ctx context.Context, ids []int64, opts ...PositionsByIDsOption) iter.Seq2[PositionByID, error] {
+	return func(yield func(PositionByID, error) bool) {
+		var zero PositionByID
+		p, optErr := newParamsPositionsByIDs(paramsPositionsByIDs{
+			IDs: ids,
+		}, opts)
+		if optErr != nil {
+			yield(zero, optErr)
+			return
+		}
+		totalRows := len(ids)
+		if totalRows == 0 {
+			yield(zero, genrt.EmptySliceError("clearing.PositionsByIDs", "IDs"))
+			return
+		}
+		// Never split into chunks: an optional block stands in its select list.
+		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
+			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "PositionsByIDs", Package: "clearing", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			return
+		}
+		if err := genrt.CheckCols("clearing.PositionsByIDs", uint64(p.SelectCols), uint64(PositionsByIDsColsAll)); err != nil {
+			yield(zero, err)
+			return
+		}
+		_, colMask, flagMask, _ := computePositionsByIDsKey(p)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		firstChunk := q.cache.PlanBatchChunk(descPositionsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
+		var sqlRows *sql.Rows
+		var call genrt.Call
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
+		for offset := 0; offset < totalRows; {
+			chunkSize := firstChunk
+			if offset > 0 {
+				chunkSize = q.cache.PlanBatchChunk(descPositionsByIDs.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+			}
+			chunkRows := ids[offset : offset+chunkSize]
+			chunkP := p
+			chunkP.IDs = chunkRows
+			vk, _, _, approxArgs := computePositionsByIDsKey(chunkP)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
+			_ = expandPositionsByIDsParams(argBuf, sqlDialect, chunkP)
+			var sliceLensBuf [1]int
+			sliceLensBuf[0] = len(chunkP.IDs)
+			in := genrt.RenderInput{
+				ColMask:   colMask,
+				FlagMask:  flagMask,
+				SliceLens: sliceLensBuf[:],
+			}
+			var err error
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPositionsByIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descPositionsByIDs, &in, (*argBuf)...)
+			genrt.ReleaseArgs(argBuf)
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			var item PositionByID
+			for sqlRows.Next() {
+				call.Row()
+				if err := scanPositionsByIDsRow(sqlRows, &item, colMask, flagMask); err != nil {
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+					yield(zero, err)
+					return
+				}
+				if !yield(item, nil) {
+					return
+				}
+			}
+			err = sqlRows.Err()
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			offset += chunkSize
+		}
+	}
+}
+
+func (pl *Pipeline) PositionsByIDs(ids []int64, opts ...PositionsByIDsOption) *sqlgen.SliceFuture[PositionByID] {
+	p, optErr := newParamsPositionsByIDs(paramsPositionsByIDs{
+		IDs: ids,
+	}, opts)
+	vk, colMask, flagMask, approxArgs := computePositionsByIDsKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandPositionsByIDsParams(argBuf, sqlDialect, p)
+	}
+	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "PositionsByIDs", Package: "clearing", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+	}
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = len(p.IDs)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := genrt.QueueSlice(pl.p, descPositionsByIDs.StmtID, descPositionsByIDs, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *PositionByID) error {
+			return scanPositionsByIDsRow(rs, dst, colMask, flagMask)
+		},
+	)
+	return (*sqlgen.SliceFuture[PositionByID])(fut)
+}
+
 type paramsTotalExchangeEquityCents struct {
 }
 
@@ -4128,3 +4459,13 @@ func WithMinNotional(minNotionalCents int64) QueryRiskPositionsPageOption {
 }
 
 func (block_WithMinNotional) isQueryRiskPositionsPageOption() {}
+
+type block_WithQuantity struct {
+}
+
+// WithQuantity switches on the optional block {?WithQuantity: ...} of PositionsByIDs.
+func WithQuantity() PositionsByIDsOption {
+	return block_WithQuantity{}
+}
+
+func (block_WithQuantity) isPositionsByIDsOption() {}

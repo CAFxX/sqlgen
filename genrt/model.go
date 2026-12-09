@@ -190,7 +190,7 @@ type QueryDescriptor struct {
 	NumTuples   int
 	NumSubs     int
 	// readsLastID caches readsLastInsertID (0: not computed, 1: no, 2: yes).
-	readsLastID uint32
+	readsLastID atomic.Uint32
 }
 
 // BranchGate represents an enclosing Pipeline.If condition gate on a PipelineOp.

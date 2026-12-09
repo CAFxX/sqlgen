@@ -111,7 +111,7 @@ func (r *ChunkRun) beginTx() error {
 	}
 	r.autoTx, r.txCache = tx, NewTxStmtCache(tx)
 	if r.u != nil {
-		r.u.t.Tx = TxRolledBack // until Finish commits it
+		r.u.t.Tx = TxRolledBack // until Commit records the commit
 	}
 	return nil
 }
