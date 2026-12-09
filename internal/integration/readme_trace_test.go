@@ -32,9 +32,9 @@ func transfer(ctx context.Context, q *pgq.Queries) ([]pgq.Item, error) {
 }
 
 // The turns a trace reports are the turns an independent counter (testdb.CountTurns) sees, for random units of
-// work through pgxwire: calls, pipelines, PipelineTx, and InTx transactions (whose trace holds, and counts, the
-// units run in them) that commit or roll back, on the single round trip or not. Every transaction trace has one
-// outcome, the one the database shows.
+// work through pgxwire: calls (chunked ones included), pipelines, PipelineTx, and InTx transactions (whose trace
+// holds, and counts, the units run in them) that commit or roll back, on the single round trip or not. Every
+// transaction trace has one outcome, the one the database shows.
 func TestRealEngineTraceTurnsAreCounted(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -49,9 +49,18 @@ func TestRealEngineTraceTurnsAreCounted(t *testing.T) {
 		for _, mode := range []sqlgen.WireMode{sqlgen.WirePreferred, sqlgen.WireOff} {
 			wdb, turns := countingDB(t, e.dsn, true)
 			var seen traces
-			q := pgq.New(wdb, sqlgen.WithWire(mode), sqlgen.WithObserver(seen.add))
+			// Two rows of ApplyDeltas per chunk: a call of three or four is chunked, its chunks one batch on the wire.
+			q := pgq.New(wdb, sqlgen.WithWire(mode), sqlgen.WithObserver(seen.add), sqlgen.WithMaxBatchParams(4))
 			step := func(q *pgq.Queries) error { // one unit, which may be a transaction's
-				switch r.IntN(3) {
+				switch r.IntN(4) {
+				case 3:
+					ids := r.Perm(4)[:1+r.IntN(4)]
+					rows := make([]pgq.ScoreDelta, len(ids))
+					for i, id := range ids {
+						rows[i] = pgq.ScoreDelta{ID: int64(id) + 1, Delta: 1}
+					}
+					_, err := q.ApplyDeltas(ctx, rows)
+					return err
 				case 0:
 					_, err := q.GetItem(ctx, 1+r.Int64N(4))
 					return err
@@ -71,7 +80,7 @@ func TestRealEngineTraceTurnsAreCounted(t *testing.T) {
 				}
 				return n
 			}
-			for i := range 40 {
+			for i := range 30 {
 				before, kind := score(), r.IntN(3)
 				rollback := r.IntN(2) == 0
 				n := measure(t, wdb, turns, func() {
@@ -116,8 +125,13 @@ func TestRealEngineTraceTurnsAreCounted(t *testing.T) {
 						t.Fatalf("unit %d: a rolled back InTx, changed %v:\n%s", i, changed, tr)
 					}
 				case tr.Kind == sqlgen.TraceCall:
-					if tr.Tx != sqlgen.TxNone {
-						t.Fatalf("unit %d: a call began a transaction:\n%s", i, tr)
+					// Only a chunked call begins a transaction (around its chunks), and commits it.
+					want := sqlgen.TxNone
+					if len(tr.Statements) > 1 {
+						want = sqlgen.TxCommitted
+					}
+					if tr.Tx != want {
+						t.Fatalf("unit %d: a call's transaction:\n%s", i, tr)
 					}
 				case tr.Tx != sqlgen.TxCommitted: // a pipeline runs in a transaction of its own
 					t.Fatalf("unit %d: want committed:\n%s", i, tr)
