@@ -29,7 +29,7 @@ func TestCrossPackagePipelineSl(t *testing.T) {
 	}
 	db, qdb := crossSQLite(t)
 	crossSetup(t, db)
-	crossRunSl(t, db, qdb, nil)
+	crossRunSl(t, db, qdb, nil, 0)
 }
 func TestCrossPackageInTxSl(t *testing.T) {
 	t.Parallel()
@@ -170,16 +170,14 @@ func crossCheckoutSl(ctx context.Context, q *xordsl.Queries, id int64, sku strin
 }
 
 // crossRun runs every scenario on qdb and returns what it observed, each step followed by the tables as
-// a separate connection (db) sees them. turns, when set, measures a step on the single-round-trip path.
-func crossRunSl(t *testing.T, db, qdb *sql.DB, turns func(func()) int64) string {
+// a separate connection (db) sees them. turns, when set, measures a step on the single-round-trip path, where a
+// batch that fails costs failTurns (crossFailTurns).
+func crossRunSl(t *testing.T, db, qdb *sql.DB, turns func(func()) int64, failTurns int64) string {
 	ctx := ctxT(t)
 	crossReset(t, db)
 	q := xordsl.New(qdb)
 	defer q.Close()
 	var log strings.Builder
-	// A batch that fails costs one more round trip on pgxwire (its ROLLBACK; DOCS "Failure semantics"),
-	// none on mysqlwire (the batch chooses COMMIT or ROLLBACK itself).
-	const failTurns = 1
 	// First-seen, pgxwire describes the ledger entry's statement once (its forwarded stock_after is cast to
 	// the parameter's server type; CacheStats.WireDescribes): one more round trip, never again.
 	const firstSeenTurns = 1

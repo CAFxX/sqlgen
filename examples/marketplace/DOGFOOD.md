@@ -272,7 +272,11 @@ handed the keys it will be probed with (finding 10, R1), so every consumer of a 
 `sqlgen.Query` slot that declares its probe (`:priced:sqlgen.Query(listing_id)`), expanded by the generator into that
 shape.
 
-### 21. A refusal that fails the transaction costs a second round trip (medium, documented)
+### 21. A refusal that fails the transaction costs a second round trip (fixed)
+
+Fixed: pgxwire puts a Sync between a batch's statements and its `COMMIT`, so a failed transaction ends at its own
+`COMMIT` (the server answers `ROLLBACK`), in the same round trip; every refusal is one (CockroachDB without `Try` blocks
+excepted). The text below is the report as it was written.
 
 A failed assertion or `Abort` inside a `Try` block is rolled back to the block's savepoint and the batch goes on to
 `COMMIT`: one round trip. A database error (a constraint: a coupon used up, a party's share, a full cart) and an
@@ -488,7 +492,7 @@ annotation types the Go argument, not the SQL parameter. `sqlgen-verify` reports
 - Query composition across generated packages with a derived table (`JOIN (:cards:sqlgen.Query) AS cards`), nested
   with other composed queries and a recursive CTE, with the correct cache identity.
 - `sqlgen.WireRequired` and `CacheStats`: a use case that silently fell back would have failed the build; a counting
-  dialer measured the real turns (`TestOnboardSellerIsOneAtomicRoundTrip`, `TestPublishListing`).
+  dialer measures the real turns (the round-trip budgets, ARCHITECTURE 9).
 - Keyset pagination types: an order and a cursor cannot be mixed between statements, and the generated `SeekAfter`
   made the oracle tests short.
 - `ASC` presort of an `IN` list, tuple casts (`::bigint`, `::text`), `ON CONFLICT` upserts by natural

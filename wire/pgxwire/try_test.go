@@ -301,6 +301,32 @@ func TestTryBatchDeclinesTransactionModeAfterABlock(t *testing.T) {
 	}
 }
 
+// A segmented batch keeps copies of its statements' arguments, which the caller writes over for the next
+// statement: NULL stays NULL, an empty value empty, and no copy changes when a later one moves the room.
+func TestSegmentedBatchCopiesArguments(t *testing.T) {
+	t.Parallel()
+	b := batchBuilder{segmented: true}
+	values, formats := [][]byte{[]byte("a"), nil, {}}, []int16{1, 0, 1}
+	b.exec("SELECT 1", values, formats)
+	big := [][]byte{make([]byte, 4096), []byte("b")} // moves bytes and values to larger arrays
+	b.exec("SELECT 2", big, nil)
+	b.exec("SELECT 3", nil, nil)
+	values[0][0], formats[0] = 'z', 9
+	big[1][0] = 'z'
+	first, second, third := b.stmts[0], b.stmts[1], b.stmts[2]
+	if string(first.values[0]) != "a" || first.values[1] != nil || first.values[2] == nil ||
+		len(first.values[2]) != 0 || !slices.Equal(first.formats, []int16{1, 0, 1}) {
+		t.Fatalf("first: %q %v", first.values, first.formats)
+	}
+	if len(second.values) != 2 || len(second.values[0]) != 4096 || string(second.values[1]) != "b" ||
+		second.formats != nil {
+		t.Fatalf("second: %d values, %v", len(second.values), second.formats)
+	}
+	if third.values != nil || third.formats != nil {
+		t.Fatalf("third: %v %v", third.values, third.formats)
+	}
+}
+
 // A batch with Try blocks puts its own copy of what is in front of the settings check first, in pipeline mode.
 func TestTryBatchFront(t *testing.T) {
 	t.Parallel()

@@ -168,7 +168,7 @@
 39 wire/mysqlwire/internal_test.go
 39 wire/mysqlwire/mysqlwire_test.go
 4 wire/pgxwire/args_test.go
-11 wire/pgxwire/commit_confirmed_test.go
+10 wire/pgxwire/commit_confirmed_test.go
 1 wire/pgxwire/describe_test.go
 22 wire/pgxwire/internal_test.go
 23 wire/pgxwire/pgxwire_test.go

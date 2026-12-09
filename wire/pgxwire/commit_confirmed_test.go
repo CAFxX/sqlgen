@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/wire"
 	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
@@ -35,9 +37,15 @@ type commitFault struct {
 }
 
 type fakeBackend struct {
-	fault   commitFault
-	tag     string       // of the CommandComplete that answers the COMMIT; "": COMMIT
-	commits atomic.Int64 // COMMITs answered with the tag COMMIT
+	fault commitFault
+	tag   string // of the CommandComplete that answers the COMMIT; "": COMMIT
+	// failing is the first word of the statement that fails, with SQLSTATE failingCode, ahead of the COMMIT ("":
+	// none). The server then skips to the next Sync, and answers a COMMIT of the aborted transaction with ROLLBACK.
+	failing, failingCode string
+	cockroach            bool         // announces itself as CockroachDB
+	commits              atomic.Int64 // COMMITs answered with the tag COMMIT that ended a transaction
+	rollbacks            atomic.Int64 // ROLLBACKs received
+	syncs                atomic.Int64 // Syncs received
 }
 
 // healthy is the severity of a commitFault under which nothing fails.
@@ -50,7 +58,12 @@ func (f *fakeBackend) serve(c net.Conn) error {
 		return err
 	}
 	be.Send(&pgproto3.AuthenticationOk{})
-	for _, p := range [][2]string{{"DateStyle", "ISO, MDY"}, {"server_version", "16.0"}, {"client_encoding", "UTF8"}, {"standard_conforming_strings", "on"}} {
+	params := [][2]string{{"DateStyle", "ISO, MDY"}, {"server_version", "16.0"}, {"client_encoding", "UTF8"},
+		{"standard_conforming_strings", "on"}}
+	if f.cockroach {
+		params = append(params, [2]string{"crdb_version", "CockroachDB CCL v25.2.0"})
+	}
+	for _, p := range params {
 		be.Send(&pgproto3.ParameterStatus{Name: p[0], Value: p[1]})
 	}
 	be.Send(&pgproto3.BackendKeyData{ProcessID: 1, SecretKey: []byte{0, 0, 0, 1}})
@@ -60,8 +73,18 @@ func (f *fakeBackend) serve(c net.Conn) error {
 	}
 	var last string
 	var faulted, skip bool // the COMMIT has come; an error was sent, everything up to Sync is skipped
+	var inTx, aborted bool
+	status := func() byte {
+		switch {
+		case !inTx:
+			return 'I'
+		case aborted:
+			return 'E'
+		}
+		return 'T'
+	}
 	commit := func() {
-		faulted = true
+		faulted, inTx = true, false
 		if f.fault.answered {
 			tag := cmp.Or(f.tag, "COMMIT")
 			if tag == "COMMIT" {
@@ -97,16 +120,19 @@ func (f *fakeBackend) serve(c net.Conn) error {
 				}
 				continue
 			}
-			status := byte('T')
-			if word == "ROLLBACK" {
-				status = 'I'
+			switch word {
+			case "BEGIN":
+				inTx = true
+			case "ROLLBACK":
+				f.rollbacks.Add(1)
+				inTx, aborted = false, false
 			}
 			tag := word
 			if word == "INSERT" {
 				tag = "INSERT 0 1"
 			}
 			be.Send(&pgproto3.CommandComplete{CommandTag: []byte(tag)})
-			be.Send(&pgproto3.ReadyForQuery{TxStatus: status})
+			be.Send(&pgproto3.ReadyForQuery{TxStatus: status()})
 			if err := be.Flush(); err != nil {
 				return err
 			}
@@ -128,18 +154,39 @@ func (f *fakeBackend) serve(c net.Conn) error {
 				continue
 			}
 			word, _, _ := strings.Cut(last, " ")
-			if word != "COMMIT" {
+			switch {
+			case f.failing != "" && word == f.failing:
+				be.Send(&pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: f.failingCode,
+					Message: "scripted failure of " + word})
+				skip, aborted = true, inTx
+			case word == "COMMIT" && (aborted || !inTx):
+				if f.fault == (commitFault{}) {
+					return nil // the connection is lost before the answer
+				}
+				// what PostgreSQL answers: a failed transaction is rolled back, and with none nothing happens
+				tag := "COMMIT"
+				if aborted {
+					tag = "ROLLBACK"
+				}
+				be.Send(&pgproto3.CommandComplete{CommandTag: []byte(tag)})
+				inTx, aborted = false, false
+			case word == "COMMIT":
+				commit()
+				skip = !f.fault.answered // the failure takes the place of the answer
+			default:
+				if word == "BEGIN" {
+					inTx = true
+				}
 				if word == "INSERT" {
 					word = "INSERT 0 1"
 				}
 				be.Send(&pgproto3.CommandComplete{CommandTag: []byte(word)})
-				continue
 			}
-			commit()
-			skip = !f.fault.answered // the failure takes the place of the answer
 		case *pgproto3.Sync:
+			f.syncs.Add(1)
 			if !faulted {
-				be.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
+				skip = false
+				be.Send(&pgproto3.ReadyForQuery{TxStatus: status()})
 				if err := be.Flush(); err != nil {
 					return err
 				}
@@ -402,5 +449,98 @@ func TestCommitAnsweredWithAnotherTag(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A statement that fails ahead of the COMMIT ends the transaction in the batch's own round trip: the COMMIT, in a
+// segment of its own behind a Sync, rolls the aborted transaction back, and no ROLLBACK follows. The error is the
+// statement's, and a COMMIT that answers behind a BEGIN that failed confirms nothing. CockroachDB keeps the single
+// Sync, behind which it can run the whole batch again by itself, and pays a ROLLBACK when a statement fails. A
+// connection lost before the COMMIT of the aborted transaction answers changes nothing: the outcome is known.
+func TestFailureAheadOfTheCommit(t *testing.T) {
+	t.Parallel()
+	type failure struct {
+		statement, code string
+		lost            bool // the connection is lost at the COMMIT
+	}
+	failures := []failure{{"", "", false}, {"BEGIN", "23505", false}, {"BEGIN", "40001", false},
+		{"INSERT", "23505", false}, {"INSERT", "40001", false}, {"BEGIN", "23505", true}, {"INSERT", "40001", true}}
+	for _, lane := range commitLanes {
+		for _, cockroach := range []bool{false, true} {
+			if !lane.wire {
+				break
+			}
+			for _, f := range failures {
+				name := fmt.Sprintf("%s, cockroach %v, %q fails with %q, lost %v",
+					lane.name, cockroach, f.statement, f.code, f.lost)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					fault := commitFault{answered: true, severity: healthy}
+					if f.lost {
+						fault = commitFault{}
+					}
+					backend := &fakeBackend{fault: fault, failing: f.statement, failingCode: f.code,
+						cockroach: cockroach}
+					db, cache := backend.pool(t, true)
+					attempts := 0
+					err := lane.run(ctxT(t), db, cache, &attempts)
+
+					runs, syncs, rollbacks, commits := 1, int64(2), int64(0), int64(0)
+					if lane.retries && f.code == "40001" {
+						runs = 3 // commitRetry
+					}
+					if cockroach || f.lost { // one Sync, or the second never arrives
+						syncs = 1
+					}
+					if cockroach && f.statement == "INSERT" {
+						rollbacks = 1
+					}
+					var pgErr *pgconn.PgError
+					switch {
+					case f.statement == "":
+						commits = 1
+						if err != nil {
+							t.Fatal(err)
+						}
+					case !errors.As(err, &pgErr) || pgErr.Code != f.code,
+						errors.Is(err, sqlgen.ErrCommittedResultUnreadable),
+						errors.Is(err, sqlgen.ErrCommitOutcomeUnknown):
+						t.Fatalf("err = %v, want the failure of %s", err, f.statement)
+					}
+					if attempts != runs {
+						t.Fatalf("%d attempts, want %d (%v)", attempts, runs, err)
+					}
+					got := [3]int64{backend.syncs.Load(), backend.rollbacks.Load(), backend.commits.Load()}
+					if want := [3]int64{syncs * int64(runs), rollbacks * int64(runs), commits}; got != want {
+						t.Fatalf("Syncs, ROLLBACKs, commits = %v, want %v", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A transaction of the batch's own on a connection already in a transaction is refused before anything is sent:
+// its COMMIT could end the transaction around it.
+func TestTxPipelineRefusesAConnectionInATransaction(t *testing.T) {
+	t.Parallel()
+	backend := &fakeBackend{fault: commitFault{answered: true, severity: healthy}}
+	db, _ := backend.pool(t, true)
+	ctx := ctxT(t)
+	c, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	if _, err := c.ExecContext(ctx, "BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	err = c.Raw(func(dc any) error {
+		ops := []genrt.PipelineOp{{SQL: insertOne.StaticSQL, Decorators: genrt.OpDecorators{AssertRows: -1}}}
+		return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, ops)
+	})
+	if syncs, commits := backend.syncs.Load(), backend.commits.Load(); err == nil ||
+		!strings.Contains(err.Error(), "in a transaction") || syncs != 0 || commits != 0 {
+		t.Fatalf("err = %v, %d Syncs, %d commits", err, syncs, commits)
 	}
 }
