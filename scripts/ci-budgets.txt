@@ -11,10 +11,14 @@
 # marketplace-rest 101 against 100, 2026-12-09, both passing on re-run). Typical: integration 51 s, integration-pgxwire
 # 32 to 45, marketplace-app 49, marketplace-rest 64 to 83. These four were one job of 166 to 194 s (budget 210).
 #
+# race and race-sqlite: the floor. Both were one job, 60 s on the first run of 2026-12-09 and 133 to 161 s on its last
+# ones (a 4-core runner, CPU bound; the SQLite fuzz and verify steps were a third of it), budget 150, until it was split in
+# two and the single-goroutine SQLite loops ran smaller under -race (SQLGEN_RACE_FULL=1 runs them in full).
+#
 # job                             budget
 test                               120  # recorded 34
-race                               120  # recorded TBD
-race-sqlite                        120  # recorded TBD
+race                               120  # recorded 53 (typical 53 to 60)
+race-sqlite                        120  # recorded 43
 engines-postgres15                 120  # recorded 44
 engines-postgres18-integration         120  # recorded 55 (typical 51)
 engines-postgres18-integration-pgxwire 120  # recorded 69 (typical 32 to 45)
