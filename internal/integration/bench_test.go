@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
 // Real-engine micro-benchmarks: the overhead of a generated call over hand-written database/sql, on a
@@ -105,6 +106,27 @@ func BenchmarkGetByID(b *testing.B) {
 		} {
 			b.Run(v.name, func(b *testing.B) {
 				a := newAPI(e, db, v.opts...)
+				defer a.Close()
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					if _, err := a.Get(ctx, int64(i%1000+1)); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		}
+		if e.isPG() {
+			// the same calls on a pgxwire pool, which runs them in-band (wire/pgxwire/sequential.go)
+			b.Run("sqlgen-pgxwire", func(b *testing.B) {
+				wdb, err := pgxwire.OpenDB(e.dsn)
+				if err != nil {
+					b.Fatal(err)
+				}
+				defer wdb.Close()
+				wdb.SetMaxOpenConns(8)
+				wdb.SetMaxIdleConns(8)
+				a := newAPI(e, wdb)
 				defer a.Close()
 				b.ReportAllocs()
 				b.ResetTimer()

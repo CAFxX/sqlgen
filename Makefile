@@ -26,6 +26,10 @@ SHARD ?=
 DURATIONS ?= scripts/test-durations-$(ENGINES).txt
 shard_regex = go run ./internal/testshard plan -dir internal/integration -durations $(DURATIONS) -shard $(SHARD)
 
+# PG_POOL=pgxwire gives the integration suite pgxwire pools on the PostgreSQL-protocol engines, where it otherwise
+# uses pgx's stdlib driver: the same suite then checks sqlgen's sequential calls run in-band (test-postgres18 runs both).
+PG_POOL ?=
+
 # t.Parallel width of the engine suites. YugabyteDB gets fewer: every backend costs memory of its own, and the
 # server's get killed at the compose stack's 4 GiB limit.
 PARALLEL ?= $(if $(filter yugabyte,$(or $(subst $(comma), ,$(ENGINES)),yugabyte)),4,8)
@@ -37,7 +41,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-integration-pgxwire test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -91,7 +95,11 @@ test-marketplace:
 # Every suite that runs against PostgreSQL 18 (the engine suites and the marketplace's), at once, as CI does: one
 # server serves them all. A failing suite does not stop the others; make names each one at the end.
 test-postgres18:
-	+$(MAKE) --no-print-directory -k -j4 --output-sync=target test-integration test-verify test-pgxwire test-marketplace ENGINES=postgres18
+	+$(MAKE) --no-print-directory -k -j5 --output-sync=target test-integration test-integration-pgxwire test-verify test-pgxwire test-marketplace ENGINES=postgres18
+
+# The integration suite on pgxwire pools (PG_POOL above).
+test-integration-pgxwire:
+	+$(MAKE) --no-print-directory test-integration PG_POOL=pgxwire
 
 # Real engines: PostgreSQL 15/18, CockroachDB, YugabyteDB, MySQL 8.4/9.7, MariaDB 10.11/12.3, TiDB. The integration module
 # also exercises pgxwire and mysqlwire (single-round-trip pipelines); `test-pgxwire` / `test-mysqlwire`
@@ -121,7 +129,7 @@ test-engines: test-integration test-pgxwire test-mysqlwire
 # like those of the drivers and verify below, run in parallel (PARALLEL), integration's and verify's each in a
 # database of its own (internal/testdb; verify's take turns on YugabyteDB instead).
 test-integration:
-	$(if $(SHARD),regex=$$($(shard_regex)) &&) $(ENV) cd internal/integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(ENGINES) go test -race -count=1 -parallel $(PARALLEL) -timeout $(INTEG_TIMEOUT) $(if $(SHARD),-run "$$regex",$(if $(run_regex),-run '$(run_regex)')) $(GOTESTFLAGS) ./...
+	$(if $(SHARD),regex=$$($(shard_regex)) &&) $(ENV) cd internal/integration && SQLGEN_REQUIRE_ENGINES=1 SQLGEN_ENGINES=$(ENGINES) SQLGEN_PG_POOL=$(PG_POOL) go test -race -count=1 -parallel $(PARALLEL) -timeout $(INTEG_TIMEOUT) $(if $(SHARD),-run "$$regex",$(if $(run_regex),-run '$(run_regex)')) $(GOTESTFLAGS) ./...
 
 # The wire drivers' own tests (pgxwire: PostgreSQL / CockroachDB / YugabyteDB; mysqlwire: MySQL / MariaDB / TiDB;
 # skipped when no DSN is set). With ENGINES set, the driver's coverage must stay >= 90% against each engine on its own:

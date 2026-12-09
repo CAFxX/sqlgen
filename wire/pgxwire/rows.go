@@ -13,49 +13,60 @@ import (
 // converter turns one text-format column value into a database/sql driver value.
 type converter func(src []byte) (driver.Value, error)
 
-// rows is a fully buffered driver.Rows over one statement's result.
-type rows struct {
+// columns are the names and decoders of a result's columns.
+type columns struct {
 	cols []string
 	conv []converter
-	data [][][]byte
-	next int
 }
 
-func (r *rows) Columns() []string { return r.cols }
-func (r *rows) Close() error      { return nil }
-
-func (r *rows) Next(dest []driver.Value) error {
-	if r.next >= len(r.data) {
-		return io.EOF
+// columnsOf returns the columns the server described.
+func (c *conn) columnsOf(fds []pgconn.FieldDescription) columns {
+	cs := columns{cols: make([]string, len(fds)), conv: make([]converter, len(fds))}
+	for i, fd := range fds {
+		cs.cols[i] = fd.Name
+		cs.conv[i] = c.converterFor(fd.DataTypeOID)
 	}
-	row := r.data[r.next]
-	r.next++
+	return cs
+}
+
+func (cs *columns) Columns() []string { return cs.cols }
+
+// decode decodes the text values of a row into dest. The values are copied: the source may be overwritten.
+func (cs *columns) decode(dest []driver.Value, row [][]byte) error {
 	for i, raw := range row {
 		if raw == nil {
 			dest[i] = nil
 			continue
 		}
-		v, err := r.conv[i](raw)
+		v, err := cs.conv[i](raw)
 		if err != nil {
-			return fmt.Errorf("convert field %d (%s) failed: %w", i, r.cols[i], err)
+			return fmt.Errorf("convert field %d (%s) failed: %w", i, cs.cols[i], err)
 		}
 		dest[i] = v
 	}
 	return nil
 }
 
+// rows is a fully buffered driver.Rows over one statement's result.
+type rows struct {
+	columns
+	data [][][]byte
+	next int
+}
+
+func (r *rows) Close() error { return nil }
+
+func (r *rows) Next(dest []driver.Value) error {
+	if r.next >= len(r.data) {
+		return io.EOF
+	}
+	r.next++
+	return r.decode(dest, r.data[r.next-1])
+}
+
 // driverRows wraps a statement result as driver.Rows.
 func (c *conn) driverRows(res *pgconn.Result) driver.Rows {
-	r := &rows{
-		cols: make([]string, len(res.FieldDescriptions)),
-		conv: make([]converter, len(res.FieldDescriptions)),
-		data: res.Rows,
-	}
-	for i, fd := range res.FieldDescriptions {
-		r.cols[i] = fd.Name
-		r.conv[i] = c.converterFor(fd.DataTypeOID)
-	}
-	return r
+	return &rows{columns: c.columnsOf(res.FieldDescriptions), data: res.Rows}
 }
 
 // converterFor mirrors the value types pgx's stdlib driver hands to database/sql, so a pipeline
