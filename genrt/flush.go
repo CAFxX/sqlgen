@@ -277,6 +277,11 @@ func (p *Pipeline) noteNoWireDetail(reason FallbackReason, detail string) {
 	}
 }
 
+// requiresWire reports whether a flush that cannot run in a single round trip fails instead of running
+// sequentially: the Queries was made with WireRequired, and the pipeline is the caller's. The chunks of one call
+// of a collection statement (ChunkRun) are not: a method call is no pipeline, the batch only saves it turns.
+func (p *Pipeline) requiresWire() bool { return !p.optional && p.cache.requiresWire() }
+
 // requiredError is the error a WireRequired flush ends with (its text is built here, not on the counted path).
 func (p *Pipeline) requiredError() error {
 	detail := p.fbDetail
@@ -296,7 +301,7 @@ func (p *Pipeline) noteNoWireWhy(reason FallbackReason) {
 // opened through a wire driver, or a driver declined it), it returns the error the flush ends with, before
 // anything was sent. (A wrapped connector may still take the batch inside the transaction: flushInTx.)
 func (p *Pipeline) refuseSequential() error {
-	if !p.cache.requiresWire() {
+	if !p.requiresWire() {
 		return nil
 	}
 	if p.db != nil {
@@ -316,7 +321,7 @@ func (p *Pipeline) runSequential() error {
 	if !p.fbSet {
 		p.noteNoWireWhy(FallbackNotWireConn)
 	}
-	if p.cache.requiresWire() {
+	if p.requiresWire() {
 		return p.requiredError()
 	}
 	p.cache.noteSequential(p.fbReason)
@@ -336,7 +341,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	// Until it gives conn back, the run takes no other connection of the pool: conn may be its only one.
 	conn, cerr := p.db.Conn(p.ctx)
 	if cerr != nil {
-		if p.cache.requiresWire() {
+		if p.requiresWire() {
 			return true, p.dbFailed(cerr) // the real error, not a reason: nothing is wrong with the wiring
 		}
 		return false, nil
@@ -390,7 +395,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	})
 	_ = conn.Close()
 	if rawErr != nil {
-		if p.cache.requiresWire() {
+		if p.requiresWire() {
 			return true, p.dbFailed(rawErr)
 		}
 		return false, nil

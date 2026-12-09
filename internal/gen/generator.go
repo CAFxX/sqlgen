@@ -589,8 +589,8 @@ var reservedParamNames = func() map[string]bool {
 	for _, n := range strings.Fields(`
 		_ selectCols sqlDialect sqlEngine approxArgs argBuf autoTx batchRes bufPtr chunk chunkCap chunkP chunkRows chunkSize colMask cp d0 d1
 		dst eFn effMask err expandErr firstChunk flagMask flushChunk hasSeek i idx idxBuf in item j k maxRows ms
-		offset orderKey orderSpec out p r res row rs scanBuf scanCount scanDest scanSlice shapeLens shapeTag
-		sliceLensBuf sortedIdx sqlRow sqlRows sub subsBuf tFn targetQ tc totalRows tupleLensBuf txCache txQ v vk
+		offset orderKey orderSpec out p r res row rs run scan scanBuf scanCount scanDest scanSlice shapeLens shapeTag
+		sliceLensBuf sortedIdx sqlRow sqlRows sub subsBuf tFn targetQ tc totalRows tupleLensBuf txQ v vk
 		yield zero
 		ctx q pl fn seq fut pa slot opts args optErr bfwd
 		sql sqlgen genrt context iter slices sync atomic time json big netip url driver errors strconv
@@ -4128,7 +4128,9 @@ func emitStatementCode(
 	// 4. KindMany methods: <Name> (the rows as a slice) and <Name>Seq (the same rows as an iterator).
 	b.WriteString(cs.docComment(""))
 	fmt.Fprintf(b, "func (q *Queries) %s(ctx context.Context%s) ([]%s, error) {\n", cs.Name, sigWithLeadingComma, cs.RowTypeName)
-	if cs.CanBatch {
+	if cs.CanBatch && cs.readsOnly() {
+		emitSelectChunkedCollect(b, cs, paramsStructName, blocksArg, emitStackRenderInput)
+	} else if cs.CanBatch {
 		emitManyChunkedCollect(b, cs, paramsStructName, callWithLeadingComma)
 	} else {
 		if acc := cs.valuesAccess(); acc != "" {
@@ -4656,13 +4658,54 @@ func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 }
 
 // emitExecChunkedBody emits the body of an exec statement whose single collection parameter is split into
-// wire-safe chunks: global presort, chunk planning, one implicit transaction when there is more than one
-// chunk (unless the caller already is in one), and the summed result.
+// wire-safe chunks: see emitChunkedRun. The result is the sum of the chunks' results.
 func emitExecChunkedBody(
 	b *bytes.Buffer,
 	cs *compiledStmt,
 	paramsStructName string,
 	emitStackRenderInput func(indent, pVar string),
+) {
+	emitChunkedRun(b, cs, paramsStructName, emitStackRenderInput, func() {
+		b.WriteString("\t\tif err := run.Exec(vk, chunkSize, in, argBuf); err != nil {\n")
+	})
+	b.WriteString("\treturn run.Finish()\n")
+}
+
+// readsOnly reports whether running cs changes nothing: a SELECT without a data-modifying CTE or a RETURNING clause.
+func (cs *compiledStmt) readsOnly() bool {
+	return cs.StmtVerb == genrt.VerbSelect && !cs.With.dataMod && !cs.HasReturning
+}
+
+// emitSelectChunkedCollect emits the body of the slice form of a SELECT whose single collection parameter is split
+// into chunks: the rows of the chunks, in order, from a genrt.ChunkRun (so, on a wire pool, one network round trip).
+// The Seq form reads its chunks lazily, one after the other, and a statement that writes (INSERT ... RETURNING)
+// reads its rows after the transaction committed on a wire pool: neither is run this way.
+func emitSelectChunkedCollect(
+	b *bytes.Buffer,
+	cs *compiledStmt,
+	paramsStructName, blocksArg string,
+	emitStackRenderInput func(indent, pVar string),
+) {
+	emitOptionsInit(b, cs, "\t", false, "return nil, optErr")
+	fmt.Fprintf(b, "\tvar out []%s\n", cs.RowTypeName)
+	emitChunkedRun(b, cs, paramsStructName, emitStackRenderInput, func() {
+		fmt.Fprintf(b, "\t\tscan := func(rs genrt.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask%s) }\n", cs.RowTypeName, cs.Name, blocksArg)
+		b.WriteString("\t\tif err := genrt.QueryChunk(run, &out, vk, chunkSize, in, argBuf, scan); err != nil {\n")
+	})
+	b.WriteString("\tif _, err := run.Finish(); err != nil {\n\t\treturn nil, err\n\t}\n")
+	b.WriteString("\treturn out, nil\n")
+}
+
+// emitChunkedRun emits what runs the chunks of a statement whose single collection parameter is split into
+// wire-safe chunks: global presort, chunk planning, a genrt.ChunkRun (all or nothing when there is more than one
+// chunk, in one network turn per group on a wire pool), and the loop over the chunks. emitChunkCall writes the call
+// that runs one chunk (vk, chunkSize, in and argBuf are in scope) up to the line that opens the if on its error.
+func emitChunkedRun(
+	b *bytes.Buffer,
+	cs *compiledStmt,
+	paramsStructName string,
+	emitStackRenderInput func(indent, pVar string),
+	emitChunkCall func(),
 ) {
 	batchParam := cs.Params[cs.BatchParamIdx]
 	collAccess := cs.batchAccess()
@@ -4679,17 +4722,10 @@ func emitExecChunkedBody(
 	b.WriteString("\tshapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)\n")
 	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
-	b.WriteString("\ttxCache := q.txCache\n")
-	b.WriteString("\tvar autoTx *sql.Tx\n")
-	b.WriteString("\tif txCache == nil && firstChunk < totalRows {\n")
-	b.WriteString("\t\tvar err error\n")
-	b.WriteString("\t\tautoTx, err = q.db.BeginTx(ctx, nil)\n")
-	b.WriteString("\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
-	b.WriteString("\t\ttxCache = genrt.NewTxStmtCache(autoTx)\n")
-	b.WriteString("\t\tdefer func() { _ = txCache.Close() }()\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\tdefer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()\n")
-	b.WriteString("\tvar batchRes genrt.BatchExecResult\n")
+	b.WriteString("\trun, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,\n")
+	fmt.Fprintf(b, "\t\tdesc%s, shapeTag, genrt.ChunkCount(totalRows, firstChunk))\n", cs.Name)
+	b.WriteString("\tif err != nil {\n\t\treturn nil, err\n\t}\n")
+	b.WriteString("\tdefer run.Close()\n")
 	b.WriteString("\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\tchunkSize := firstChunk\n")
 	b.WriteString("\t\tif offset > 0 {\n")
@@ -4702,19 +4738,11 @@ func emitExecChunkedBody(
 	b.WriteString("\t\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 	emitBatchChunkExpansion(b, cs, "\t\t", collAccess, "")
 	emitStackRenderInput("\t\t", "chunkP")
-	fmt.Fprintf(b, "\t\tres, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, desc%s.StmtID, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
-	b.WriteString("\t\tgenrt.ReleaseArgs(argBuf)\n")
-	b.WriteString("\t\tif err != nil {\n")
-	b.WriteString("\t\t\tif autoTx != nil {\n\t\t\t\t_ = autoTx.Rollback()\n\t\t\t}\n")
+	emitChunkCall()
 	b.WriteString("\t\t\treturn nil, err\n")
 	b.WriteString("\t\t}\n")
-	b.WriteString("\t\tgenrt.AddResult(&batchRes, res)\n")
 	b.WriteString("\t\toffset += chunkSize\n")
 	b.WriteString("\t}\n")
-	b.WriteString("\tif autoTx != nil {\n")
-	b.WriteString("\t\tif err := genrt.CommitTx(ctx, autoTx); err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
-	b.WriteString("\t}\n")
-	b.WriteString("\treturn batchRes, nil\n")
 }
 
 // streamPoolName is the sync.Pool of the chunk buffers of cs's Stream methods: per tuple struct for a
@@ -4728,7 +4756,7 @@ func streamPoolName(cs *compiledStmt) string {
 }
 
 // emitExecStream emits <Name>Stream of an exec statement: the same statement fed from an iterator, in
-// pooled chunks, each flushed through <Name>.
+// pooled batches of genrt.StreamBatchRows rows, each run as one call of <Name> (so, on a wire pool, one turn).
 func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) {
 	batchParam := cs.Params[cs.BatchParamIdx]
 	sigStream, callBatchArgs := buildStreamSignatures(cs)
@@ -4750,7 +4778,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	if !cs.batchIsValues() {
 		b.WriteString("\ttotalRows := 0\n")
 	}
-	fmt.Fprintf(b, "\tchunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, %d, %d))\n", cs.ScalarParamCnt, cs.BatchArity)
+	b.WriteString("\tchunkCap := genrt.StreamBatchRows\n")
 	fmt.Fprintf(b, "\tbufPtr := %s.Get().(*[]%s)\n", poolName, batchParam.ElemGoType)
 	b.WriteString("\tchunk := (*bufPtr)[:0]\n")
 	b.WriteString("\tdefer func() {\n\t\tclear(chunk[:cap(chunk)])\n\t\t*bufPtr = chunk[:0]\n")

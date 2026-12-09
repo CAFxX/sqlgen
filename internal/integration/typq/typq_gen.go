@@ -435,19 +435,12 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	txCache := q.txCache
-	var autoTx *sql.Tx
-	if txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		txCache = genrt.NewTxStmtCache(autoTx)
-		defer func() { _ = txCache.Close() }()
+	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descTmInsRows, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
+	if err != nil {
+		return nil, err
 	}
-	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes genrt.BatchExecResult
+	defer run.Close()
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -466,23 +459,12 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descTmInsRows.StmtID, shapeTag, chunkSize, nil, sqlDialect, descTmInsRows, &in, (*argBuf)...)
-		genrt.ReleaseArgs(argBuf)
-		if err != nil {
-			if autoTx != nil {
-				_ = autoTx.Rollback()
-			}
+		if err := run.Exec(vk, chunkSize, in, argBuf); err != nil {
 			return nil, err
 		}
-		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
-	if autoTx != nil {
-		if err := genrt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return batchRes, nil
+	return run.Finish()
 }
 
 func (pl *Pipeline) TmInsRows(rows []TmRow) *sqlgen.ExecFuture {
@@ -516,7 +498,7 @@ func (q *Queries) TmInsRowsStream(ctx context.Context, seq iter.Seq2[TmRow, erro
 	if seq == nil {
 		return nil, sqlgen.ErrNilArgument
 	}
-	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 23))
+	chunkCap := genrt.StreamBatchRows
 	bufPtr := tmRowChunkPool.Get().(*[]TmRow)
 	chunk := (*bufPtr)[:0]
 	defer func() {
@@ -633,19 +615,12 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRowsAll.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	txCache := q.txCache
-	var autoTx *sql.Tx
-	if txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		txCache = genrt.NewTxStmtCache(autoTx)
-		defer func() { _ = txCache.Close() }()
+	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descTmInsRowsAll, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
+	if err != nil {
+		return nil, err
 	}
-	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes genrt.BatchExecResult
+	defer run.Close()
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -664,23 +639,12 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descTmInsRowsAll.StmtID, shapeTag, chunkSize, nil, sqlDialect, descTmInsRowsAll, &in, (*argBuf)...)
-		genrt.ReleaseArgs(argBuf)
-		if err != nil {
-			if autoTx != nil {
-				_ = autoTx.Rollback()
-			}
+		if err := run.Exec(vk, chunkSize, in, argBuf); err != nil {
 			return nil, err
 		}
-		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
-	if autoTx != nil {
-		if err := genrt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return batchRes, nil
+	return run.Finish()
 }
 
 func (pl *Pipeline) TmInsRowsAll(rows []TmRowAll) *sqlgen.ExecFuture {
@@ -714,7 +678,7 @@ func (q *Queries) TmInsRowsAllStream(ctx context.Context, seq iter.Seq2[TmRowAll
 	if seq == nil {
 		return nil, sqlgen.ErrNilArgument
 	}
-	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 23))
+	chunkCap := genrt.StreamBatchRows
 	bufPtr := tmRowAllChunkPool.Get().(*[]TmRowAll)
 	chunk := (*bufPtr)[:0]
 	defer func() {
@@ -3626,19 +3590,12 @@ func (q *Queries) FrIns(ctx context.Context, rows []FrRow) (sql.Result, error) {
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFrIns.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	txCache := q.txCache
-	var autoTx *sql.Tx
-	if txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		txCache = genrt.NewTxStmtCache(autoTx)
-		defer func() { _ = txCache.Close() }()
+	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descFrIns, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
+	if err != nil {
+		return nil, err
 	}
-	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes genrt.BatchExecResult
+	defer run.Close()
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -3657,23 +3614,12 @@ func (q *Queries) FrIns(ctx context.Context, rows []FrRow) (sql.Result, error) {
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descFrIns.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFrIns, &in, (*argBuf)...)
-		genrt.ReleaseArgs(argBuf)
-		if err != nil {
-			if autoTx != nil {
-				_ = autoTx.Rollback()
-			}
+		if err := run.Exec(vk, chunkSize, in, argBuf); err != nil {
 			return nil, err
 		}
-		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
-	if autoTx != nil {
-		if err := genrt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return batchRes, nil
+	return run.Finish()
 }
 
 func (pl *Pipeline) FrIns(rows []FrRow) *sqlgen.ExecFuture {
@@ -3707,7 +3653,7 @@ func (q *Queries) FrInsStream(ctx context.Context, seq iter.Seq2[FrRow, error]) 
 	if seq == nil {
 		return nil, sqlgen.ErrNilArgument
 	}
-	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 2))
+	chunkCap := genrt.StreamBatchRows
 	bufPtr := frRowChunkPool.Get().(*[]FrRow)
 	chunk := (*bufPtr)[:0]
 	defer func() {

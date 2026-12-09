@@ -614,19 +614,12 @@ func (q *Queries) ApplyMarginSettlements(ctx context.Context, rows []MarginSettl
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 8)
 	firstChunk := q.cache.PlanBatchChunk(descApplyMarginSettlements.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	txCache := q.txCache
-	var autoTx *sql.Tx
-	if txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		txCache = genrt.NewTxStmtCache(autoTx)
-		defer func() { _ = txCache.Close() }()
+	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descApplyMarginSettlements, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
+	if err != nil {
+		return nil, err
 	}
-	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes genrt.BatchExecResult
+	defer run.Close()
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -659,23 +652,12 @@ func (q *Queries) ApplyMarginSettlements(ctx context.Context, rows []MarginSettl
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descApplyMarginSettlements.StmtID, shapeTag, chunkSize, nil, sqlDialect, descApplyMarginSettlements, &in, (*argBuf)...)
-		genrt.ReleaseArgs(argBuf)
-		if err != nil {
-			if autoTx != nil {
-				_ = autoTx.Rollback()
-			}
+		if err := run.Exec(vk, chunkSize, in, argBuf); err != nil {
 			return nil, err
 		}
-		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
-	if autoTx != nil {
-		if err := genrt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return batchRes, nil
+	return run.Finish()
 }
 
 func (pl *Pipeline) ApplyMarginSettlements(rows []MarginSettlement) *sqlgen.ExecFuture {
@@ -709,7 +691,7 @@ func (q *Queries) ApplyMarginSettlementsStream(ctx context.Context, seq iter.Seq
 	if seq == nil {
 		return nil, sqlgen.ErrNilArgument
 	}
-	chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 8))
+	chunkCap := genrt.StreamBatchRows
 	bufPtr := marginSettlementChunkPool.Get().(*[]MarginSettlement)
 	chunk := (*bufPtr)[:0]
 	defer func() {
