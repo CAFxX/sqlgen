@@ -94,15 +94,15 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 // begin, reset, validity) is promoted from the embedded *stdlib.Conn.
 type conn struct {
 	*stdlib.Conn
-	conv   map[uint32]converter    // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
-	names  *typeNames              // the connector's, see DescribeParams
-	fronts map[string]pgconn.Batch // see front
-	// refs and results are the room a batch's bookkeeping takes, kept (empty) for the next one.
+	conv  map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
+	names *typeNames           // the connector's, see DescribeParams
+	// refs, results and build are the room a batch's bookkeeping takes, kept (empty) for the next one.
 	refs    []stmtRef
 	results []*pgconn.Result
+	build   batchBuilder
 }
 
-// maxKeptStmts bounds the room a connection keeps between batches.
+// maxKeptStmts bounds the room a connection keeps between batches (statements, and the arguments of those).
 const maxKeptStmts = 64
 
 var (
@@ -207,18 +207,17 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 	// it does for a batch it has sent nothing of. A batch with Try blocks has sent its first segments already.
 	splitCommit := tx && (tries || !c.isCockroach())
 	var (
-		b   = batchBuilder{segmented: tries || splitCommit, tries: tries}
+		b   = c.build
 		eqb pgx.ExtendedQueryBuilder
 		// BEGIN and COMMIT or a savepoint around, two checkSettings, two Syncs
 		refs     = slices.Grow(c.refs, len(ops)+len(ahead)+6)
 		sp       savepoints
 		commitAt = -1
 	)
-	if b.segmented {
-		b.stmts = make([]queuedStmt, 0, cap(refs))
-	}
-	c.refs = nil
+	b.tries, b.stmts = tries, slices.Grow(b.stmts, cap(refs))
+	c.build, c.refs = batchBuilder{}, nil
 	defer func() {
+		c.build = b.recycle()
 		if cap(refs) <= maxKeptStmts {
 			clear(refs) // nothing of the operations is kept alive
 			c.refs = refs[:0]
@@ -248,7 +247,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint})
 		add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
 	case check == 0: // the usual case: everything ahead of the first operation is the same every time
-		b.front(c, begin)
+		b.front(begin)
 		if tx {
 			refs = append(refs, stmtRef{role: roleSettings})
 		} else {
@@ -261,7 +260,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		// too: the savepoint is taken before them. With Try blocks it stays until the batch ends: releasing it
 		// at the check would release the savepoints of a block open there.
 		add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
-		if b.segmented {
+		if tries {
 			sp.first = settingsSavepoint
 		}
 	}
@@ -294,7 +293,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		case i != check || i == 0:
 		case userTx: // its failure must leave the caller's transaction usable
 			add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint})
-			if !b.segmented {
+			if !tries {
 				add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
 			}
 		default:
@@ -361,22 +360,8 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 	if pre != nil {
 		pre.Sent = true
 	}
-	var failed int
-	if b.segmented {
-		b.step(&genrt.TryStep{Kind: genrt.TryStepSync}, &refs, &sp) // the end of the last segment
-		results, failed, err = b.sendSegments(ctx, pg, refs, results)
-	} else {
-		mrr := pg.ExecBatch(ctx, &b.batch)
-		for mrr.NextResult() {
-			res, err := readResult(mrr.ResultReader(), refs, len(results))
-			results = append(results, res)
-			if err != nil {
-				break
-			}
-		}
-		err = mrr.Close()
-		failed = firstFailed(results)
-	}
+	b.step(&genrt.TryStep{Kind: genrt.TryStepSync}, &refs, &sp) // the end of the last segment
+	results, failed, err := b.send(ctx, pg, refs, results)
 	if pre != nil {
 		for pre.Done < len(ahead) && pre.Done < len(results) && (results[pre.Done] == nil || results[pre.Done].Err == nil) {
 			pre.Done++
@@ -394,7 +379,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 			// blocks, a statement that was to raise a verdict or skip an Else on purpose failed in another way,
 			// which the server recovered from as from that error. The outcome is known and the transaction never
 			// runs again, whatever the code of this failure says. (A COMMIT of a transaction no longer open counts
-			// as skipped: sendSegments.)
+			// as skipped: send.)
 			return fmt.Errorf("%w: %w", sqlgen.ErrCommittedResultUnreadable, err)
 		case res != nil && res.Err != nil:
 			// The answer to the COMMIT did not confirm it, and says more than whatever failed behind it.
@@ -425,13 +410,8 @@ func raisesGuard(op *genrt.PipelineOp) bool {
 }
 
 // front puts begin and checkSettings in front of a batch whose settings check comes before its first operation,
-// or, when begin is empty (a transaction the caller began), checkSettings between a SAVEPOINT and its RELEASE:
-// for a batch with one Sync, a copy of their encoding (conn.front).
-func (b *batchBuilder) front(c *conn, begin string) {
-	if !b.segmented {
-		b.batch = c.front(begin)
-		return
-	}
+// or, when begin is empty (a transaction the caller began), checkSettings between a SAVEPOINT and its RELEASE.
+func (b *batchBuilder) front(begin string) {
 	if begin == "" {
 		b.exec("SAVEPOINT "+settingsSavepoint, nil, nil)
 		b.exec(checkSettings, nil, nil)
@@ -440,32 +420,6 @@ func (b *batchBuilder) front(c *conn, begin string) {
 	}
 	b.exec(begin, nil, nil)
 	b.exec(checkSettings, nil, nil)
-}
-
-// front returns the front of a batch whose settings check comes before its first operation: begin and
-// checkSettings, or, when begin is empty (a transaction the caller began), checkSettings between a SAVEPOINT
-// and its RELEASE. It is encoded once per connection and copied: the copy appends the rest of the batch into
-// the spare room of the same buffer, which is free again once the batch has been written (the connection
-// runs one batch at a time). This leans on pgconn.Batch only ever appending to what it holds, which
-// TestBatchFront checks.
-func (c *conn) front(begin string) pgconn.Batch {
-	b, ok := c.fronts[begin]
-	if !ok {
-		first, last := begin, ""
-		if begin == "" {
-			first, last = "SAVEPOINT "+settingsSavepoint, "RELEASE SAVEPOINT "+settingsSavepoint
-		}
-		b.ExecParams(first, nil, nil, nil, nil)
-		b.ExecParams(checkSettings, nil, nil, nil, nil)
-		if last != "" {
-			b.ExecParams(last, nil, nil, nil, nil)
-		}
-		if c.fronts == nil {
-			c.fronts = make(map[string]pgconn.Batch)
-		}
-		c.fronts[begin] = b
-	}
-	return b
 }
 
 // readResult takes the answer to refs[i] off rr. The result is nil for a statement of which only success or
@@ -525,16 +479,6 @@ func collect(rr *pgconn.ResultReader) *pgconn.Result {
 	}
 	res.CommandTag, res.Err = rr.Close()
 	return res
-}
-
-// firstFailed returns the index of the statement that failed a batch with one Sync, answered by results:
-// statements are answered in order, so it is the first without a clean result.
-func firstFailed(results []*pgconn.Result) int {
-	failed := len(results)
-	if failed > 0 && results[failed-1] != nil && results[failed-1].Err != nil {
-		failed--
-	}
-	return failed
 }
 
 // fail leaves the connection clean after a batch failed with err at refs[failed] (len(refs) or more: past its
