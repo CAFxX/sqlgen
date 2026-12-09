@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -184,44 +183,6 @@ func (d *DB) Open(tb testing.TB, role string, wire bool) *sql.DB {
 	return d.open(tb, role, wire)
 }
 
-// Turns counts the network turns of a pool: a turn is an answer to what was written to the server.
-type Turns struct{ n atomic.Int64 }
-
-// Count is the number of turns so far.
-func (t *Turns) Count() int64 { return t.n.Load() }
-
-type turnConn struct {
-	net.Conn
-	t     *Turns
-	wrote atomic.Bool
-}
-
-func (c *turnConn) Write(p []byte) (int, error) { c.wrote.Store(true); return c.Conn.Write(p) }
-
-// Read counts the turn when the answer arrives, not when the read for it starts: pgx may be reading
-// before the request is written (its background reader, when a Write takes over 15ms).
-func (c *turnConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if n > 0 && c.wrote.Swap(false) {
-		c.t.n.Add(1)
-	}
-	return n, err
-}
-
-// OpenCounting is Open on a pgxwire pool whose connections count network turns.
-func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
-	turns := new(Turns)
-	return d.open(tb, role, true, func(cfg *pgx.ConnConfig) {
-		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			return &turnConn{Conn: c, t: turns}, nil
-		}
-	}), turns
-}
-
 func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnConfig)) *sql.DB {
 	tb.Helper()
 	cfg, err := pgx.ParseConfig(d.DSN(role))
@@ -232,8 +193,8 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 	for _, configure := range with {
 		configure(cfg)
 	}
-	// pgx pings a pooled connection that was idle for over a second: a turn that is not the
-	// application's.
+	// pgx pings a pooled connection that was idle for over a second: a round trip that none of
+	// the tests of these pools is about
 	noPing := stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool {
 		return false
 	})
@@ -247,8 +208,7 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 	db.SetMaxIdleConns(1) // a test holds its pools until it ends: keep the server's slots free
 	if len(with) == 0 {
 		// a test's pools sit idle between its bursts of work, and the server has a few hundred
-		// slots for the many tests of many packages at once. (A pool that counts turns keeps its
-		// connections: a new one would add turns of its own.)
+		// slots for the many tests of many packages at once
 		db.SetConnMaxIdleTime(200 * time.Millisecond)
 	}
 	tb.Cleanup(func() { db.Close() })
@@ -299,13 +259,6 @@ func (d *DB) PlatformSequential(tb testing.TB, role string) *platform.DB {
 	p := platform.New(d.Open(tb, role, false))
 	tb.Cleanup(func() { p.Close() })
 	return p
-}
-
-// PlatformCounting is Platform on a pool that counts network turns.
-func (d *DB) PlatformCounting(tb testing.TB, role string) (*platform.DB, *Turns) {
-	tb.Helper()
-	db, turns := d.OpenCounting(tb, role)
-	return wired(tb, db), turns
 }
 
 var tenantSeq atomic.Int64

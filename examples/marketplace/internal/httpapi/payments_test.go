@@ -197,7 +197,7 @@ func TestWebhookRefusesWithoutLookingAtTheDatabase(t *testing.T) {
 	}
 }
 
-// A notification is applied once however often it arrives, in one round trip, and reaches nothing
+// A notification is applied once however often it arrives, and reaches nothing
 // outside the marketplace whose secret signed it, whatever payment it names.
 func TestWebhookAppliesOnceAndOnlyWithinItsMarketplace(t *testing.T) {
 	t.Parallel()
@@ -215,11 +215,9 @@ func TestWebhookAppliesOnceAndOnlyWithinItsMarketplace(t *testing.T) {
 
 	body, signature = approval(w.a, w.a.payment, "evt")
 	for range 3 {
-		before := w.turns.Count()
 		code, got := post(t, w.handler, w.a.host, body, signature)
-		if turns := w.turns.Count() - before; code != 200 || got["outcome"] != "applied" ||
-			len(got) != 1 || turns != 1 {
-			t.Fatalf("%d %v in %d round trips", code, got, turns)
+		if code != 200 || got["outcome"] != "applied" || len(got) != 1 {
+			t.Fatalf("%d %v", code, got)
 		}
 	}
 	if n, events, status := recorded(t, w.a); n != 1 || events != 2 || status != "authorized" {
@@ -260,7 +258,7 @@ func TestWebhookFailureIsDeliveredAgain(t *testing.T) {
 	}
 }
 
-// A buyer reads where their own payment stands, in one round trip, and learns nothing of anyone
+// A buyer reads where their own payment stands, and learns nothing of anyone
 // else's: another buyer's, another marketplace's and one that does not exist answer alike.
 func TestPaymentStatusIsTheBuyersOwn(t *testing.T) {
 	t.Parallel()
@@ -273,13 +271,11 @@ func TestPaymentStatusIsTheBuyersOwn(t *testing.T) {
 		}
 		return answer(t, w.handler, r)
 	}
-	before := w.turns.Count()
 	code, got := read(w.a.host, w.a.buyer, w.a.payment.String())
 	want := map[string]any{"id": w.a.payment.String(), "status": "requires_authorization",
 		"amount_minor": float64(700), "currency": "EUR"}
-	if turns := w.turns.Count() - before; code != 200 || fmt.Sprint(got) != fmt.Sprint(want) ||
-		turns != 1 {
-		t.Fatalf("%d %v in %d round trips", code, got, turns)
+	if code != 200 || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("%d %v", code, got)
 	}
 	_, none := read(w.a.host, w.a.buyer, platform.PublicID{1}.String())
 	for name, tc := range map[string]struct {
@@ -298,14 +294,10 @@ func TestPaymentStatusIsTheBuyersOwn(t *testing.T) {
 			t.Errorf("%s: %d %v", name, code, got)
 		}
 	}
-	before = w.turns.Count()
 	if code, got := read(w.a.host, 0, w.a.payment.String()); code != 401 {
 		t.Errorf("nobody: %d %v", code, got)
 	}
 	if code, got := read(w.a.host, w.a.buyer, "17"); code != 400 {
 		t.Errorf("not an id: %d %v", code, got)
-	}
-	if turns := w.turns.Count() - before; turns != 0 {
-		t.Errorf("%d round trips for what is refused", turns)
 	}
 }

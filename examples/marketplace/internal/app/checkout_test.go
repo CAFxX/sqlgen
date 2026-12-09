@@ -29,19 +29,18 @@ type shop struct {
 	d     *testpg.DB
 	a     *app.App
 	db    *platform.DB
-	turns *testpg.Turns
 	super *sql.DB // for what no platform role may read: DBOS's tables
 }
 
 // newShop is a marketplace of the test's own in the shared database, used through the wire path.
 func newShop(t *testing.T) *shop { return shopIn(t, testpg.Get(t), nil) }
 
-// shopIn is a marketplace in d; with db nil, used through the wire path, counting round trips.
+// shopIn is a marketplace in d; with db nil, used through the wire path.
 func shopIn(t *testing.T, d *testpg.DB, db *platform.DB) *shop {
 	t.Helper()
 	s := &shop{Shop: d.NewShop(t), d: d, db: db}
 	if db == nil {
-		s.db, s.turns = d.PlatformCounting(t, platform.RoleApp)
+		s.db = d.Platform(t, platform.RoleApp)
 	}
 	s.a = app.New(s.db)
 	s.super = d.OpenSuperuser(t)
@@ -307,9 +306,9 @@ func couponShares(lines []line, percentBPS, amount, seller int64) {
 
 // A checkout places the cart as one order, split by seller, each line a snapshot of what it cost,
 // with the automatic promotion and the coupon taken off: the example worked by hand. It holds the
-// stock for the payment window, redeems the coupon once and closes the cart, in one round trip, as
-// do the cart's changes and the pages; a retry answers the same order and changes nothing.
-func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
+// stock for the payment window, redeems the coupon once and closes the cart; a retry answers the
+// same order and changes nothing.
+func TestCheckoutPlacesTheCart(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
 	other := s.seller(t, "other")
@@ -318,14 +317,9 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 	otherMug := s.offer(t, other, mug, 1800, 5)
 	s.promotion(t, get(pricing.Percent(1000))(t), &s.Seller, "", nil, 0)
 	s.promotion(t, get(pricing.Fixed(500))(t), nil, "SAVE5", nil, 1)
-	buyer, warm := s.Party(t, "buyer"), s.Party(t, "warm")
+	buyer, another := s.Party(t, "buyer"), s.Party(t, "another")
 
-	var rev int64
-	if n := turnsOf(t, s.turns, func(attempt int) {
-		rev = s.put(t, []int64{warm, buyer}[attempt], mug, 2)
-	}); n != 1 {
-		t.Errorf("putting in the cart took %d round trips", n)
-	}
+	rev := s.put(t, buyer, mug, 2)
 	for _, put := range []struct {
 		it item
 		q  int
@@ -336,12 +330,7 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 		rev = s.put(t, buyer, put.it, put.q)
 	}
 
-	var page app.CartPage
-	if n := turnsOf(t, s.turns, func(int) {
-		page = get(s.a.Cart(ctx, s.Tenant, buyer, couponCode(t, "SAVE5")))(t)
-	}); n != 1 {
-		t.Errorf("the cart page took %d round trips", n)
-	}
+	page := get(s.a.Cart(ctx, s.Tenant, buyer, couponCode(t, "SAVE5")))(t)
 	if page.Cart.Revision != rev || page.Cart.LineCount != 4 || len(page.Lines) != 4 {
 		t.Fatalf("cart %+v, %d lines, want revision %d and 4 lines", page.Cart, len(page.Lines),
 			rev)
@@ -356,17 +345,8 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 		}
 	}
 
-	// the warm-up places the order of another buyer, so that the measured one has every shape
-	_ = s.put(t, warm, tees[0], 1)
-	requests := [2]orders.Request{s.ask(t, warm, "warm-1", "SAVE5"),
-		request(t, "order-1", rev, "SAVE5", eur(t, page.Total.TotalMinor))}
-	var placed app.Placed
-	if n := turnsOf(t, s.turns, func(attempt int) {
-		placed = get(s.a.Checkout(ctx, s.Tenant, []int64{warm, buyer}[attempt],
-			requests[attempt]))(t)
-	}); n != 1 {
-		t.Errorf("the checkout took %d round trips", n)
-	}
+	checkout := request(t, "order-1", rev, "SAVE5", eur(t, page.Total.TotalMinor))
+	placed := get(s.a.Checkout(ctx, s.Tenant, buyer, checkout))(t)
 	if placed.Replayed {
 		t.Fatal("a first checkout replayed")
 	}
@@ -376,12 +356,7 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 		t.Fatalf("order %+v", o)
 	}
 
-	var order app.OrderPage
-	if n := turnsOf(t, s.turns, func(int) {
-		order = get(s.a.Order(ctx, s.Tenant, buyer, o.PublicID))(t)
-	}); n != 1 {
-		t.Errorf("the order page took %d round trips", n)
-	}
+	order := get(s.a.Order(ctx, s.Tenant, buyer, o.PublicID))(t)
 	type sub struct{ seller, lines, subtotal, discount, total int64 }
 	var subs []sub
 	for _, so := range order.Suborders {
@@ -410,7 +385,7 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 		t.Fatalf("the checkout left %+v", f)
 	}
 	// an order is its buyer's: another buyer of the marketplace does not find it
-	if _, err := s.a.Order(ctx, s.Tenant, warm, o.PublicID); !errors.Is(err, app.ErrNotFound) {
+	if _, err := s.a.Order(ctx, s.Tenant, another, o.PublicID); !errors.Is(err, app.ErrNotFound) {
 		t.Fatalf("another buyer read the order: %v", err)
 	}
 	holds := get(func() ([]inventory.Reservation, error) {
@@ -434,14 +409,10 @@ func TestCheckoutPlacesTheCartInOneRoundTrip(t *testing.T) {
 		t.Fatalf("the cart after its checkout: %v", err)
 	}
 
-	// a retry answers the same order in one round trip, and changes nothing
-	if n := turnsOf(t, s.turns, func(int) {
-		again := get(s.a.Checkout(ctx, s.Tenant, buyer, requests[1]))(t)
-		if !again.Replayed || again.Order.ID != o.ID || again.Order.TotalMinor != o.TotalMinor {
-			t.Fatalf("a retry answered %+v", again)
-		}
-	}); n != 1 {
-		t.Errorf("a retry took %d round trips", n)
+	// a retry answers the same order, and changes nothing
+	again := get(s.a.Checkout(ctx, s.Tenant, buyer, checkout))(t)
+	if !again.Replayed || again.Order.ID != o.ID || again.Order.TotalMinor != o.TotalMinor {
+		t.Fatalf("a retry answered %+v", again)
 	}
 	if f := s.footprint(t, buyer, "order-1"); f != (footprint{1, 1, 4, 1, 1}) {
 		t.Fatalf("the retries left %+v", f)
@@ -654,12 +625,11 @@ func TestACheckoutChargesWhatTheBuyerWasShown(t *testing.T) {
 	}
 }
 
-// Every refusal of a checkout, or of a change of the cart, is typed, takes the round trips it
-// takes, and leaves nothing behind in any module: no order, no event, no hold, no redemption, and
-// the cart as it was. Each is one round trip: a refusal in the checkout's block is rolled back
-// to its savepoint and the transaction goes on to commit; one that fails the whole transaction (a
-// constraint, or an assertion outside a block: the cart's) is rolled back by the batch's COMMIT.
-// Taking a line out of the cart is one too.
+// Every refusal of a checkout, or of a change of the cart, is typed, costs its round-trip budget,
+// and leaves nothing behind in any module: no order, no event, no hold, no redemption, and the cart
+// as it was. A refusal in the checkout's block is rolled back to its savepoint and the transaction
+// goes on to commit; one that fails the whole transaction (a constraint, or an assertion outside a
+// block: the cart's) needs a ROLLBACK of its own.
 func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
@@ -682,189 +652,150 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 	pause := func(t *testing.T, it item) {
 		s.Exec(t, `UPDATE sellers.listings SET state = 'paused' WHERE id = $1`, it.listing)
 	}
-	// each case prepares the carts of two buyers and returns what each does: the first's warms the
-	// statement cache of the counted pool, the second's is measured
-	type act func(a *app.App, buyer int64) error
-	checkout := func(rs [2]orders.Request) func(i int) act {
-		return func(i int) act {
-			return func(a *app.App, buyer int64) error {
-				_, err := a.Checkout(ctx, s.Tenant, buyer, rs[i])
-				return err
-			}
+	// each case prepares a buyer's cart and returns what the buyer then does
+	type act func(a *app.App) error
+	checkout := func(buyer int64, r orders.Request) act {
+		return func(a *app.App) error {
+			_, err := a.Checkout(ctx, s.Tenant, buyer, r)
+			return err
 		}
 	}
-	each := func(b [2]int64, ask func(buyer int64) orders.Request) [2]orders.Request {
-		return [2]orders.Request{ask(b[0]), ask(b[1])}
-	}
-	put := func(it item, q int) func(int) act {
-		return func(int) act {
-			return func(a *app.App, buyer int64) error {
-				_, err := a.PutInCart(ctx, s.Tenant, buyer, it.listing, q)
-				return err
-			}
+	put := func(buyer int64, it item) act {
+		return func(a *app.App) error {
+			_, err := a.PutInCart(ctx, s.Tenant, buyer, it.listing, 1)
+			return err
 		}
 	}
+	const (
+		refusedInBlock = "Checkout: refused"
+		refusedWhole   = "Checkout: refused by a constraint"
+		refusedByCart  = "PutInCart: refused"
+	)
 	for name, c := range map[string]struct {
-		prepare func(t *testing.T, b [2]int64) func(i int) act
+		prepare func(t *testing.T, buyer int64) act
 		key     string
-		want    any // nil: not a refusal
-		turns   int64
+		want    any    // nil: not a refusal
+		budget  string // the row of budgets it costs
 	}{
-		"a stale revision": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, mug, 1)
-				r := s.ask(t, buyer, "refused", "")
-				s.put(t, buyer, mug, 2)
-				return r
-			}))
-		}, want: orders.CartChanged, turns: 1},
-		"no cart": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(int64) orders.Request {
-				return request(t, "refused", 1, "", eur(t, 1000))
-			}))
-		}, want: orders.CartChanged, turns: 1},
-		"an empty cart": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, mug, 1)
-				get(s.a.RemoveFromCart(ctx, s.Tenant, buyer, mug.listing))(t)
-				return s.ask(t, buyer, "refused", "")
-			}))
-		}, want: orders.EmptyCart, turns: 1},
-		"a listing taken off sale": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			rs := each(b, func(buyer int64) orders.Request {
-				s.fill(t, buyer, cartLine{mug, 1}, cartLine{paused[0], 1})
-				return s.ask(t, buyer, "refused", "")
-			})
+		"a stale revision": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			r := s.ask(t, buyer, "refused", "")
+			s.put(t, buyer, mug, 2)
+			return checkout(buyer, r)
+		}, want: orders.CartChanged, budget: refusedInBlock},
+		"no cart": {prepare: func(t *testing.T, buyer int64) act {
+			return checkout(buyer, request(t, "refused", 1, "", eur(t, 1000)))
+		}, want: orders.CartChanged, budget: refusedInBlock},
+		"an empty cart": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			get(s.a.RemoveFromCart(ctx, s.Tenant, buyer, mug.listing))(t)
+			r := s.ask(t, buyer, "refused", "")
+			return checkout(buyer, r)
+		}, want: orders.EmptyCart, budget: refusedInBlock},
+		"a listing taken off sale": {prepare: func(t *testing.T, buyer int64) act {
+			s.fill(t, buyer, cartLine{mug, 1}, cartLine{paused[0], 1})
+			r := s.ask(t, buyer, "refused", "")
 			pause(t, paused[0])
-			return checkout(rs)
-		}, want: orders.Unorderable, turns: 1},
-		"a listing off sale alone": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			rs := each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, paused[1], 1)
-				return s.ask(t, buyer, "refused", "")
-			})
+			return checkout(buyer, r)
+		}, want: orders.Unorderable, budget: refusedInBlock},
+		"a listing off sale alone": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, paused[1], 1)
+			r := s.ask(t, buyer, "refused", "")
 			pause(t, paused[1])
-			return checkout(rs)
-		}, want: orders.Unorderable, turns: 1},
-		"a retired product": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			rs := each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, retired, 1)
-				return s.ask(t, buyer, "refused", "")
-			})
+			return checkout(buyer, r)
+		}, want: orders.Unorderable, budget: refusedInBlock},
+		"a retired product": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, retired, 1)
+			r := s.ask(t, buyer, "refused", "")
 			s.Exec(t, `UPDATE catalog.products SET status = 'retired' WHERE id =
 				(SELECT product_id FROM catalog.variants WHERE id = $1)`, retired.variant)
-			return checkout(rs)
-		}, want: orders.Unorderable, turns: 1},
-		"a price over the bound": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, dear, 1)
-				return s.ask(t, buyer, "refused", "")
-			}))
-		}, want: orders.Unorderable, turns: 1},
-		"another amount": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				return request(t, "refused", s.put(t, buyer, mug, 1), "", eur(t, 999))
-			}))
-		}, want: orders.PriceChanged, turns: 1},
-		"another currency": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				return request(t, "refused", s.put(t, buyer, mug, 1), "",
-					get(orders.NewMoney(1000, "USD"))(t))
-			}))
-		}, want: orders.PriceChanged, turns: 1},
-		"no stock": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, scarce, 1)
-				return s.ask(t, buyer, "refused", "")
-			}))
-		}, want: inventory.OutOfStock, turns: 1},
-		"more than the stock": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, mug, 101)
-				return s.ask(t, buyer, "refused", "")
-			}))
-		}, want: inventory.OutOfStock, turns: 1},
-		"no such coupon": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, mug, 1)
-				return s.ask(t, buyer, "refused", "NOPE")
-			}))
-		}, want: pricing.CouponUnavailable, turns: 1},
-		"a coupon used up": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, mug, 1)
-				return s.ask(t, buyer, "refused", "USEDUP")
-			}))
-		}, want: pricing.CouponUnavailable, turns: 1},
-		"a coupon of another seller": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, mug, 1)
-				return s.ask(t, buyer, "refused", "OTHERS")
-			}))
-		}, want: orders.CouponIdle, turns: 1},
-		"a coupon of free lines": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, free, 1)
-				return s.ask(t, buyer, "refused", "FREEBIE")
-			}))
-		}, want: orders.CouponIdle, turns: 1},
-		"a coupon redeemed already": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, mug, 1)
-				get(s.a.Checkout(ctx, s.Tenant, buyer, s.ask(t, buyer, "first", "ONCE")))(t)
-				s.put(t, buyer, mug, 1)
-				return s.ask(t, buyer, "refused", "ONCE")
-			}))
-		}, want: pricing.PartyLimitReached, turns: 1},
-		"a key used for another request": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			return checkout(each(b, func(buyer int64) orders.Request {
-				s.put(t, buyer, mug, 1)
-				get(s.a.Checkout(ctx, s.Tenant, buyer, s.ask(t, buyer, "same", "")))(t)
-				s.put(t, buyer, mug, 1)
-				return s.ask(t, buyer, "same", "")
-			}))
-		}, key: "same", want: orders.KeyReused, turns: 1},
-		"a listing not on sale": {prepare: func(*testing.T, [2]int64) func(int) act {
-			return put(paused[2], 1)
-		}, want: orders.NotOnSale, turns: 1},
-		"a line past the cart's bound": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			for _, buyer := range b {
-				s.put(t, buyer, mug, 1)
-				s.Exec(t, `UPDATE orders.carts SET line_count = $3
-					WHERE tenant_id = $1 AND buyer_party_id = $2`, s.Tenant, buyer,
-					orders.MaxCartLines)
+			return checkout(buyer, r)
+		}, want: orders.Unorderable, budget: refusedInBlock},
+		"a price over the bound": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, dear, 1)
+			r := s.ask(t, buyer, "refused", "")
+			return checkout(buyer, r)
+		}, want: orders.Unorderable, budget: refusedInBlock},
+		"another amount": {prepare: func(t *testing.T, buyer int64) act {
+			return checkout(buyer, request(t, "refused", s.put(t, buyer, mug, 1), "",
+				eur(t, 999)))
+		}, want: orders.PriceChanged, budget: refusedInBlock},
+		"another currency": {prepare: func(t *testing.T, buyer int64) act {
+			return checkout(buyer, request(t, "refused", s.put(t, buyer, mug, 1), "",
+				get(orders.NewMoney(1000, "USD"))(t)))
+		}, want: orders.PriceChanged, budget: refusedInBlock},
+		"no stock": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, scarce, 1)
+			r := s.ask(t, buyer, "refused", "")
+			return checkout(buyer, r)
+		}, want: inventory.OutOfStock, budget: refusedInBlock},
+		"more than the stock": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 101)
+			r := s.ask(t, buyer, "refused", "")
+			return checkout(buyer, r)
+		}, want: inventory.OutOfStock, budget: refusedInBlock},
+		"no such coupon": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			r := s.ask(t, buyer, "refused", "NOPE")
+			return checkout(buyer, r)
+		}, want: pricing.CouponUnavailable, budget: refusedInBlock},
+		"a coupon used up": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			r := s.ask(t, buyer, "refused", "USEDUP")
+			return checkout(buyer, r)
+		}, want: pricing.CouponUnavailable, budget: refusedWhole},
+		"a coupon of another seller": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			r := s.ask(t, buyer, "refused", "OTHERS")
+			return checkout(buyer, r)
+		}, want: orders.CouponIdle, budget: refusedInBlock},
+		"a coupon of free lines": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, free, 1)
+			r := s.ask(t, buyer, "refused", "FREEBIE")
+			return checkout(buyer, r)
+		}, want: orders.CouponIdle, budget: refusedInBlock},
+		"a coupon redeemed already": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			get(s.a.Checkout(ctx, s.Tenant, buyer, s.ask(t, buyer, "first", "ONCE")))(t)
+			s.put(t, buyer, mug, 1)
+			r := s.ask(t, buyer, "refused", "ONCE")
+			return checkout(buyer, r)
+		}, want: pricing.PartyLimitReached, budget: refusedWhole},
+		"a key used for another request": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			get(s.a.Checkout(ctx, s.Tenant, buyer, s.ask(t, buyer, "same", "")))(t)
+			s.put(t, buyer, mug, 1)
+			r := s.ask(t, buyer, "same", "")
+			return checkout(buyer, r)
+		}, key: "same", want: orders.KeyReused, budget: refusedInBlock},
+		"a listing not on sale": {prepare: func(t *testing.T, buyer int64) act {
+			return put(buyer, paused[2])
+		}, want: orders.NotOnSale, budget: refusedByCart},
+		"a line past the cart's bound": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			s.Exec(t, `UPDATE orders.carts SET line_count = $3
+				WHERE tenant_id = $1 AND buyer_party_id = $2`, s.Tenant, buyer,
+				orders.MaxCartLines)
+			return put(buyer, scarce)
+		}, want: orders.CartFull, budget: refusedByCart},
+		"taking a line out of the cart": {prepare: func(t *testing.T, buyer int64) act {
+			s.put(t, buyer, mug, 1)
+			return func(a *app.App) error {
+				_, err := a.RemoveFromCart(ctx, s.Tenant, buyer, mug.listing)
+				return err
 			}
-			return put(scarce, 1)
-		}, want: orders.CartFull, turns: 1},
-		"taking a line out of the cart": {prepare: func(t *testing.T, b [2]int64) func(int) act {
-			for _, buyer := range b {
-				s.put(t, buyer, mug, 1)
-			}
-			return func(int) act {
-				return func(a *app.App, buyer int64) error {
-					_, err := a.RemoveFromCart(ctx, s.Tenant, buyer, mug.listing)
-					return err
-				}
-			}
-		}, turns: 1},
+		}, budget: "RemoveFromCart"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			b := [2]int64{s.Party(t, name+" (warm)"), s.Party(t, name)}
-			do := c.prepare(t, b)
-			db, turns := s.d.PlatformCounting(t, platform.RoleApp) // the case's own count
-			a := app.New(db)
-			if err := do(0)(a, b[0]); refused(err) != c.want || (c.want == nil) != (err == nil) {
-				t.Fatalf("the first: %v, want %v", err, c.want)
-			}
+			buyer := s.Party(t, name)
+			do := c.prepare(t, buyer)
 			key := cmp.Or(c.key, "refused")
-			before := s.footprint(t, b[1], key)
-			cartBefore, cartErr := s.a.Cart(ctx, s.Tenant, b[1], nil)
-			n := turns.Count()
-			err := do(1)(a, b[1])
-			if n = turns.Count() - n; n != c.turns {
-				t.Errorf("%d round trips, want %d", n, c.turns)
-			}
+			before := s.footprint(t, buyer, key)
+			cartBefore, cartErr := s.a.Cart(ctx, s.Tenant, buyer, nil)
+			db, turns := s.d.PlatformCounting(t, platform.RoleApp) // the case's own count
+			err := do(app.New(db))
+			hold(t, c.budget, trips{app: turns.Count()})
 			if got := refused(err); got != c.want || (c.want == nil) != (err == nil) {
 				t.Fatalf("refused %v (%v), want %v", got, err, c.want)
 			}
@@ -874,10 +805,10 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 			if c.want == nil {
 				return
 			}
-			if after := s.footprint(t, b[1], key); after != before {
+			if after := s.footprint(t, buyer, key); after != before {
 				t.Fatalf("the refusal left %+v, before %+v", after, before)
 			}
-			cartAfter, err := s.a.Cart(ctx, s.Tenant, b[1], nil)
+			cartAfter, err := s.a.Cart(ctx, s.Tenant, buyer, nil)
 			if (err == nil) != (cartErr == nil) || cartAfter.Cart != cartBefore.Cart {
 				t.Fatalf("the cart went from %+v (%v) to %+v (%v)", cartBefore.Cart, cartErr,
 					cartAfter.Cart, err)

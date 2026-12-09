@@ -22,27 +22,16 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
+func TestMain(m *testing.M) { os.Exit(unmeasured(testpg.Run(m))) }
 
 var ctx = context.Background()
 
 func ptr[T any](v T) *T { return &v }
 
-// turnsOf is the number of network round trips fn costs on warm connections and statement shapes:
-// it runs fn once to warm up (shapes that forward values are described by the server the first
-// time) and measures the second.
-func turnsOf(t *testing.T, turns *testpg.Turns, fn func(attempt int)) int64 {
+func application(t *testing.T) (a *app.App, db *platform.DB) {
 	t.Helper()
-	fn(0)
-	before := turns.Count()
-	fn(1)
-	return turns.Count() - before
-}
-
-func application(t *testing.T) (a *app.App, db *platform.DB, turns *testpg.Turns) {
-	t.Helper()
-	db, turns = testpg.Get(t).PlatformCounting(t, platform.RoleApp)
-	return app.New(db), db, turns
+	db = testpg.Get(t).Platform(t, platform.RoleApp)
+	return app.New(db), db
 }
 
 func newSeller(t *testing.T, a *app.App, tenant platform.TenantID, n string) app.OnboardedSeller {
@@ -88,20 +77,15 @@ func sellerState(t *testing.T, db *platform.DB, tenant platform.TenantID, seller
 }
 
 // Onboarding a seller touches three modules (tenants, sellers, audit) and forwards the party id and
-// the seller id between them. It is one transaction and one network round trip, gives the same
-// result on the sequential path, and rolls back as a whole when a step fails.
-func TestOnboardSellerIsOneAtomicRoundTrip(t *testing.T) {
+// the seller id between them. It is one transaction, gives the same result on the sequential path,
+// and rolls back as a whole when a step fails.
+func TestOnboardSellerIsAtomic(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	a, db, turns := application(t)
+	a, db := application(t)
 	tenant := d.NewTenant(t)
 
-	var last app.OnboardedSeller
-	got := turnsOf(t, turns, func(i int) { last = newSeller(t, a, tenant, fmt.Sprint(i)) })
-	if got != 1 {
-		t.Errorf("onboarding took %d round trips, want 1", got)
-	}
-	wire := sellerState(t, db, tenant, last.SellerID)
+	wire := sellerState(t, db, tenant, newSeller(t, a, tenant, "1").SellerID)
 
 	seqDB := d.PlatformSequential(t, platform.RoleApp)
 	seqTenant := d.NewTenant(t)
@@ -189,7 +173,7 @@ func listing(t *testing.T, d *testpg.DB, db *platform.DB, tenant platform.Tenant
 func TestPublishListing(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	a, db, turns := application(t)
+	a, db := application(t)
 	tn := d.SeedOne(t)
 
 	scenario := func(t *testing.T, a *app.App, db *platform.DB, tn seed.Tenant) map[string]string {
@@ -251,29 +235,6 @@ func TestPublishListing(t *testing.T) {
 		t.Errorf("the sequential path gives %v", got)
 	}
 
-	// One round trip whichever branch is taken.
-	s := newSeller(t, a, tn.ID, "turns")
-	var ids []int64
-	for i := 0; i < 2; i++ {
-		id, _ := listing(t, d, db, tn.ID, s.SellerID, tn.SKUs[10+i], 500)
-		ids = append(ids, id)
-	}
-	for _, c := range []struct {
-		name string
-		pick func(i int) int64
-	}{
-		{"published", func(i int) int64 { return ids[i] }}, // each run publishes a draft
-		// already live: the reasons are read instead
-		{"blocked", func(int) int64 { return ids[0] }},
-	} {
-		if got := turnsOf(t, turns, func(i int) {
-			if _, err := a.PublishListing(ctx, tn.ID, c.pick(i), nil); err != nil {
-				t.Fatal(err)
-			}
-		}); got != 1 {
-			t.Errorf("publish (%s) took %d round trips, want 1", c.name, got)
-		}
-	}
 	if st := db.Stats(); st.SequentialPipelines != 0 {
 		t.Errorf("sequential pipelines: %+v", st.FallbackReasons)
 	}
@@ -285,7 +246,7 @@ func TestPublishListing(t *testing.T) {
 func TestSuspendSeller(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	a, db, turns := application(t)
+	a, db := application(t)
 	tn := d.SeedOne(t)
 	seller := tn.Sellers[0]
 
@@ -325,21 +286,9 @@ func TestSuspendSeller(t *testing.T) {
 	if before == 0 {
 		t.Fatal("seller 1 has no live listings: the test tests nothing")
 	}
-	var paused int64
-	if got := turnsOf(t, turns, func(i int) {
-		var err error
-		if i == 0 {
-			// The warm-up suspends another seller so that the measured run is the first one of this
-			// seller.
-			_, err = a.SuspendSeller(ctx, tn.ID, tn.Sellers[1], "warm-up", nil)
-		} else {
-			paused, err = a.SuspendSeller(ctx, tn.ID, seller, "chargebacks", nil)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}); got != 1 {
-		t.Errorf("suspension took %d round trips, want 1", got)
+	paused, err := a.SuspendSeller(ctx, tn.ID, seller, "chargebacks", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if paused != published || onSale() != 0 {
 		t.Fatalf("paused %d of %d listings, %d still on sale", paused, published,
@@ -347,7 +296,7 @@ func TestSuspendSeller(t *testing.T) {
 	}
 
 	// A second suspension finds the seller already suspended and writes nothing.
-	_, err := a.SuspendSeller(ctx, tn.ID, seller, "again", nil)
+	_, err = a.SuspendSeller(ctx, tn.ID, seller, "again", nil)
 	var ae *sqlgen.AssertionError
 	if !errors.As(err, &ae) || ae.Label != "suspend seller" {
 		t.Fatalf("suspending twice: %v", err)
@@ -381,7 +330,7 @@ func TestSuspendSeller(t *testing.T) {
 func TestPublishListingsIsAllOrNothing(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	a, db, _ := application(t)
+	a, db := application(t)
 	tn := d.SeedOne(t)
 	s := newSeller(t, a, tn.ID, "batch")
 
@@ -423,7 +372,7 @@ func TestPublishListingsIsAllOrNothing(t *testing.T) {
 func TestAskingPriceWritesLeaveThePastAlone(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	a, db, _ := application(t)
+	a, db := application(t)
 	tn := d.SeedOne(t)
 	op := d.Open(t, platform.RoleOperator, false)
 	var unpriced int
@@ -487,7 +436,7 @@ func TestAskingPriceWritesLeaveThePastAlone(t *testing.T) {
 func TestChangePriceKeepsTheAskingPriceAndTheHistoryInStep(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	a, _, _ := application(t)
+	a, _ := application(t)
 	tn := d.SeedOne(t)
 	op := d.Open(t, platform.RoleOperator, false)
 	id := tn.Listings[1]
