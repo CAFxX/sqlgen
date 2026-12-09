@@ -354,8 +354,9 @@ func TestObserveBranchesAndRolledBackBlocks(t *testing.T) {
 		failed  bool // the statement the block caught
 	}
 	wants := []want{
-		{"", false, false, false}, {"Try", false, false, false}, {"Try > If", true, false, false}, {"Try > ElseIf > Try", false, false, false},
-		{"Try > ElseIf", false, false, false}, {"Try > ElseIf > If", true, false, false}, {"Try > ElseIf > Else", false, false, false},
+		{"", false, false, false}, {"Try", false, false, false}, {"Try > If", true, false, false},
+		{"Try > ElseIf > Try", false, false, false}, {"Try > ElseIf", false, false, false},
+		{"Try > ElseIf > If", true, false, false}, {"Try > ElseIf > Else", false, false, false},
 		{"Try > ElseIf 2", true, false, false}, {"Try > Else", true, false, false}, {"Try Else", true, false, false},
 		{"Try", false, true, false}, {"Try", false, true, true}, {"Try > Try", true, false, false},
 		{"Try", true, false, false}, {"Try Else", false, false, false}, {"Try Else > If", false, false, false},
