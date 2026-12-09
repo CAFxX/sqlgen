@@ -74,7 +74,8 @@ func WithMaxSQLVariants(n int) CacheOption {
 	}
 }
 
-// WithMaxPreparedStmts sets the maximum number of Tier-2 prepared *sql.Stmt handles across all shards.
+// WithMaxPreparedStmts sets the maximum number of Tier-2 (hot) statements across all shards: prepared *sql.Stmt
+// handles, or, on a driver that prepares in-band (MarkInbandPreparer), what each connection may keep prepared.
 // A non-positive n is ignored: prepared statements are switched off with WithPrepared(false) (or, for one
 // view, the generated (*Queries).WithPrepared(false)).
 func WithMaxPreparedStmts(n int) CacheOption {
@@ -157,6 +158,10 @@ type StmtCache struct {
 	promoteThresh  uint8
 	maxBatchParams int
 	closed         atomic.Bool
+	// mode is how Tier 2 holds a hot statement (prepareMode), fixed by the first *sql.DB the cache serves.
+	mode atomic.Uint32
+	// hint is globalMaxPrep, boxed once: the value of PrepareHint in the context of a hot statement's call.
+	hint any
 
 	// The background prepares (prepareInBackground): Close cancels closing, then waits for them.
 	closing       context.Context
@@ -195,6 +200,7 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 		wireRequired:   cfg.Wire == WireRequired,
 		wireOff:        cfg.Wire == WireOff,
 		unprepared:     cfg.Unprepared,
+		hint:           cfg.MaxPreparedStmts,
 	}
 	c.closing, c.cancelClosing = context.WithCancel(context.Background())
 
@@ -242,25 +248,75 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 	return c
 }
 
-// lookupSQL checks whether an exact VariantKey already has a rendered SQL string cached in Tier 1 or Tier 2.
-func (c *StmtCache) lookupSQL(key VariantKey) (string, bool) {
-	if c == nil || !key.isExact() || c.closed.Load() {
-		return "", false
+// prepareMode is how Tier 2 holds a hot statement.
+const (
+	modeUnknown uint32 = iota // no *sql.DB seen yet: as modeStmt
+	modeStmt                  // a *sql.Stmt prepared on the pool (PrepareContext)
+	modeInband                // nothing: the driver prepares it in-band when told (MarkInbandPreparer)
+)
+
+// inbandFor reports whether the cache's hot statements are prepared in-band. The first non-nil db decides, for
+// good: a cache serves one *sql.DB (its Queries' or sqlgen.DB's). Safe on a nil cache.
+func (c *StmtCache) inbandFor(db *sql.DB) bool {
+	if c == nil {
+		return false
 	}
-	h := key.hash()
-	sh := &c.shards[h&(numCacheShards-1)]
-	sh.mu.Lock()
-	e := sh.byKey[key]
-	if e != nil && e.sqlStr != "" {
-		s := e.sqlStr
-		sh.mu.Unlock()
-		return s, true
+	if m := c.mode.Load(); m != modeUnknown || db == nil {
+		return m == modeInband
 	}
-	sh.mu.Unlock()
-	return "", false
+	m := modeStmt
+	if preparesInband(db.Driver()) {
+		m = modeInband
+	}
+	c.mode.CompareAndSwap(modeUnknown, m)
+	return c.mode.Load() == modeInband
 }
 
-// resolve looks up or renders a statement variation in the two-tier cache without closure allocations.
+// withHint is ctx carrying PrepareHint prepare for a statement run through database/sql (ctx itself for 0).
+func (c *StmtCache) withHint(ctx context.Context, prepare int) context.Context {
+	if prepare == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, prepareHintKey{}, c.hint)
+}
+
+// touch is resolve for a plain operation of a pipeline, whose connection runs it: it never prepares on the
+// pool. It returns the text to send and PipelineOp.Prepare, or ok false when the caller renders the text.
+//
+// When the cache prepares in-band it counts, admits and promotes exactly as resolve does for a sequential call.
+// Otherwise the connection runs the statement unprepared, and counting it would only make the sequential path
+// prepare on the pool (a round trip each) statements it may never run: the cache is only read, for the text a
+// sequential call cached, its stale replacement (replaceStale) included. Safe on a nil cache.
+func (c *StmtCache) touch(op *PipelineOp, dialect Dialect) (text string, prepare int, ok bool) {
+	in := &op.Input
+	if c != nil && c.mode.Load() == modeInband {
+		shapeTag := ComputeBatchShapeTag(in.ColMask, in.FlagMask)
+		_, text, prepare, err := c.resolve(context.Background(), nil, nil, !op.unprepared, op.key, op.stmtID, shapeTag,
+			0, nil, dialect, op.Desc, in)
+		return text, prepare, err == nil
+	}
+	if op.Desc != nil && op.Desc.StaticSQL != "" && in.ColMask == 0 && in.FlagMask == 0 {
+		return op.Desc.StaticSQL, 0, true
+	}
+	if c == nil || c.closed.Load() {
+		return "", 0, false
+	}
+	if !op.key.isExact() {
+		c.sqlKeyed.Add(1)
+		return "", 0, false
+	}
+	sh := &c.shards[op.key.hash()&(numCacheShards-1)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if e := sh.byKey[op.key]; e != nil {
+		return e.text, 0, true
+	}
+	return "", 0, false
+}
+
+// resolve looks up or renders a statement variation in the two-tier cache without closure allocations. It
+// returns the statement's *sql.Stmt with a reference for the caller, or the text to send and, when the cache
+// prepares in-band, its PrepareHint (0: unprepared).
 func (c *StmtCache) resolve(
 	ctx context.Context,
 	db *sql.DB,
@@ -274,19 +330,20 @@ func (c *StmtCache) resolve(
 	dialect Dialect,
 	desc *QueryDescriptor,
 	in *RenderInput,
-) (*ManagedStmt, string, error) {
+) (*ManagedStmt, string, int, error) {
 	if c == nil {
-		return nil, BuildComposedSQL(desc, in, dialect), nil
+		return nil, BuildComposedSQL(desc, in, dialect), 0, nil
 	}
 	if c.closed.Load() {
-		return nil, "", errors.New("sqlgen: statement cache is closed")
+		return nil, "", 0, errors.New("sqlgen: statement cache is closed")
 	}
 	usePrepared = usePrepared && !c.unprepared
+	inband := c.inbandFor(db)
 
 	if usePrepared && fastSlot != nil {
 		if ms := fastSlot.Load(); ms != nil && ms.acquire() {
 			c.fastHits.Add(1)
-			return ms, "", nil
+			return ms, "", 0, nil
 		}
 	}
 
@@ -307,53 +364,57 @@ func (c *StmtCache) resolve(
 	sh.mu.Lock()
 	entry := sh.lookupLocked(exact, key, sqlStr)
 
-	// 1. Hit in Tier 2 (Prepared)
-	if entry != nil {
-		if ms := entry.ms.Load(); ms != nil {
-			if usePrepared && ms.acquire() {
-				sh.sketch.increment(entry.hash)
-				sh.touchPreparedLocked(entry)
-				sh.preparedHits++
-				if fastSlot != nil {
-					entry.fastSlot = fastSlot
-					fastSlot.Store(ms)
-				}
-				sh.mu.Unlock()
-				return ms, "", nil
-			}
-			if !usePrepared {
-				sh.sketch.increment(entry.hash)
-				sh.touchPreparedLocked(entry)
+	// 1. Hit in Tier 2 (Prepared): its *sql.Stmt, or its text when it is prepared in-band
+	if entry != nil && entry.hot() {
+		ms := entry.ms.Load()
+		if !usePrepared || ms == nil || ms.acquire() {
+			sh.sketch.increment(entry.hash)
+			sh.touchPreparedLocked(entry)
+			switch {
+			case !usePrepared:
 				sh.partialHits++
 				s := entry.text
 				sh.mu.Unlock()
-				return nil, s, nil
+				return nil, s, 0, nil
+			case ms == nil:
+				sh.preparedHits++
+				s := entry.text
+				sh.mu.Unlock()
+				return nil, s, c.globalMaxPrep, nil
 			}
+			sh.preparedHits++
+			if fastSlot != nil {
+				entry.fastSlot = fastSlot
+				fastSlot.Store(ms)
+			}
+			sh.mu.Unlock()
+			return ms, "", 0, nil
 		}
 	}
+
+	// A statement can be prepared: on the pool, or in-band by the connection that runs it.
+	canPrepare := usePrepared && (inband || db != nil) && sh.maxPrepared > 0 && c.globalMaxPrep > 0
 
 	// 2. Hit in Tier 1 (Partial)
 	if entry != nil {
 		freq := sh.sketch.increment(entry.hash)
 		sh.touchPartialLocked(entry)
-		canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0
 		effThresh := sh.promoteThreshold
 		if batchSize > 0 && effThresh > 1 && c.isPromotedBatchSize(stmtID, shapeTag, batchSize) {
 			effThresh = 1
 		}
-		if canPrepareOnDB && !entry.preparing && freq >= effThresh {
-			return c.tryPromoteLocked(ctx, db, txCache, sh, shardIdx, entry, freq, stmtID, shapeTag, batchSize, fastSlot)
+		if canPrepare && !entry.preparing && freq >= effThresh {
+			return c.tryPromoteLocked(ctx, db, txCache, inband, sh, shardIdx, entry, freq, stmtID, shapeTag, batchSize, fastSlot)
 		}
 		s := entry.text
 		sh.partialHits++
 		sh.mu.Unlock()
-		return nil, s, nil
+		return nil, s, 0, nil
 	}
 
 	// 3. Cache Miss (Unseen Variation)
 	freq := sh.sketch.increment(h)
 	sh.misses++
-	canPrepareOnDB := usePrepared && db != nil && sh.maxPrepared > 0 && c.globalMaxPrep > 0
 	effThresh := sh.promoteThreshold
 	if batchSize > 0 && effThresh > 1 && c.isPromotedBatchSize(stmtID, shapeTag, batchSize) {
 		effThresh = 1
@@ -363,21 +424,21 @@ func (c *StmtCache) resolve(
 		sqlStr = BuildComposedSQL(desc, in, dialect)
 	}
 
-	if effThresh == 1 && canPrepareOnDB {
+	if effThresh == 1 && canPrepare {
 		e := sh.admitToTier1Locked(exact, key, sqlStr, h, freq, stmtID, shapeTag, batchSize, fastSlot, true)
 		if e == nil {
 			e = &cacheEntry{}
 			sh.initEntry(e, exact, key, sqlStr, h, stmtID, shapeTag, batchSize, fastSlot)
 			sh.insertMapLocked(e)
 		}
-		return c.tryPromoteLocked(ctx, db, txCache, sh, shardIdx, e, freq, stmtID, shapeTag, batchSize, fastSlot)
+		return c.tryPromoteLocked(ctx, db, txCache, inband, sh, shardIdx, e, freq, stmtID, shapeTag, batchSize, fastSlot)
 	}
 
 	// Standard Tier-1 W-TinyLFU Admission
 	sh.admitToTier1Locked(exact, key, sqlStr, h, freq, stmtID, shapeTag, batchSize, fastSlot, false)
 	text := sh.textLocked(sqlStr)
 	sh.mu.Unlock()
-	return nil, text, nil
+	return nil, text, 0, nil
 }
 
 // Query resolves the statement variation in the two-tier cache and executes QueryContext.
@@ -426,7 +487,7 @@ func (c *StmtCache) query(
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
-	ms, sqlStr, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, prepare, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
@@ -434,6 +495,7 @@ func (c *StmtCache) query(
 		_ = ms.Release()
 		return nil, nil, err
 	}
+	ctx = c.withHint(ctx, prepare)
 	if ms != nil {
 		if txCache != nil {
 			txStmt, err := txCache.stmtFromManaged(ctx, ms)
@@ -524,7 +586,7 @@ func (c *StmtCache) queryRow(
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
-	ms, sqlStr, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, prepare, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
@@ -532,6 +594,7 @@ func (c *StmtCache) queryRow(
 		_ = ms.Release()
 		return nil, nil, err
 	}
+	ctx = c.withHint(ctx, prepare)
 	if ms != nil {
 		if txCache != nil {
 			txStmt, err := txCache.stmtFromManaged(ctx, ms)
@@ -618,7 +681,7 @@ func (c *StmtCache) exec(
 	if err := txCache.refusal(); err != nil {
 		return nil, err
 	}
-	ms, sqlStr, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, prepare, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, txCache.offTx(desc.dbEngine(), err)
 	}
@@ -626,6 +689,7 @@ func (c *StmtCache) exec(
 		_ = ms.Release()
 		return nil, err
 	}
+	ctx = c.withHint(ctx, prepare)
 	if ms != nil {
 		defer func() { _ = ms.Release() }()
 		if txCache != nil {
@@ -684,7 +748,7 @@ func (c *StmtCache) LookupState(key VariantKey, sqlStr string) EntryState {
 	if e == nil {
 		return StateAbsent
 	}
-	if e.ms.Load() != nil {
+	if e.hot() {
 		return StatePrepared
 	}
 	return StatePartial

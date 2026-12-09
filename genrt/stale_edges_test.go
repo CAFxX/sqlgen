@@ -45,7 +45,7 @@ func TestStaleVariantKeepsItsReplacementWhenTheShardForgets(t *testing.T) {
 	failure := staleErr{state: "26000", msg: "gone", Routine: pgRoutine("26000")}
 	desc := staticExecDesc(1, "t")
 	key := MakeVariantKey(1, 0, 0, 0)
-	ms, original, err := c.resolve(context.Background(), db, nil, false, key, 1, 0, 0, nil, DialectDollar, desc, &RenderInput{})
+	ms, original, _, err := c.resolve(context.Background(), db, nil, false, key, 1, 0, 0, nil, DialectDollar, desc, &RenderInput{})
 	if err != nil {
 		t.Fatal(err)
 	}

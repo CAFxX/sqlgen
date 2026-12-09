@@ -221,6 +221,7 @@ func IsSQLNull(t reflect.Type) bool
 func JoinTx(d *DB, tx *sql.Tx) Tx
 func LeadingCommand(sql string) string
 func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...uint64) VariantKey
+func MarkInbandPreparer(d driver.Driver) driver.Driver
 func MarkWireDriver(d driver.Driver) driver.Driver
 func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int
 func NewInvalidQuery(err error) Query
@@ -234,6 +235,7 @@ func NotApplicableCause(reason FallbackReason, err error, format string, args ..
 func OpenDB(db *sql.DB, opts []CacheOption) DB
 func OrCols[T ~uint64](cols []T) T
 func PackOrder[T ~uint8](numCols int, terms ...T) Order
+func PrepareHint(ctx context.Context) int
 func QuerySQL(q Query, dialect Dialect) string
 func QueryShapeTag(q Query) uint64
 func QueueRow[T any](p *Pipeline, stmtID uint32, desc *QueryDescriptor, in RenderInput, key VariantKey, fastSlot *atomic.Pointer[ManagedStmt], argBuf *[]any, expandErr error, scan func(RowScanner, *T) error) *RowFuture[T]
@@ -370,6 +372,7 @@ type PipelineOp struct {
 	ExtraConds	[]ProducedCond
 	SQL		string
 	Args		[]any
+	Prepare		int
 	CheckSQL	string
 	Try		*WireTry
 	HasResultCols	bool

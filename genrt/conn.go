@@ -161,6 +161,46 @@ func WrapConnector(base driver.Connector) driver.Connector {
 	}
 }
 
+// inbandDriver is the driver.Driver of a driver that prepares statements in-band (MarkInbandPreparer).
+type inbandDriver struct{ driver.Driver }
+
+// MarkInbandPreparer wraps d, the driver.Driver a connector returns, to declare that its connections prepare
+// hot statements themselves, in the same write as their execution, so that preparing costs no round trip.
+// On a *sql.DB opened through such a connector the statement cache never calls PrepareContext and never holds
+// a *sql.Stmt: it keeps deciding which statements are hot, within WithMaxPreparedStmts, and tells the driver
+// so, in PipelineOp.Prepare and, for a statement run through database/sql, in PrepareHint of the call's
+// context. The driver prepares a statement only when told and keeps at most that many prepared per
+// connection; a driver that ignores the hint only runs slower.
+func MarkInbandPreparer(d driver.Driver) driver.Driver { return inbandDriver{d} }
+
+// preparesInband reports whether d, a *sql.DB's driver, was marked with MarkInbandPreparer, under the other
+// wrappers of this package.
+func preparesInband(d driver.Driver) bool {
+	for range 3 { // inbandDriver, markedDriver and wrappedDriver, at most once each
+		switch v := d.(type) {
+		case inbandDriver:
+			return true
+		case markedDriver:
+			d = v.Driver
+		case *wrappedDriver:
+			d = v.base
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+type prepareHintKey struct{}
+
+// PrepareHint returns the hint the statement cache attaches to the context of a statement it runs through
+// database/sql on a driver marked with MarkInbandPreparer: 0 when the statement is not hot, otherwise the
+// number of statements the connection may keep prepared (as PipelineOp.Prepare).
+func PrepareHint(ctx context.Context) int {
+	n, _ := ctx.Value(prepareHintKey{}).(int)
+	return n
+}
+
 type pipelineConnWrapper struct {
 	driver.Conn
 }

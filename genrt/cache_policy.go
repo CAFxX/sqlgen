@@ -20,7 +20,8 @@ const (
 	StateAbsent EntryState = iota
 	// StatePartial indicates the variation's rendered SQL string is cached in Tier 1.
 	StatePartial
-	// StatePrepared indicates the variation has an open *sql.Stmt cached in Tier 2.
+	// StatePrepared indicates the variation is hot, in Tier 2: it has an open *sql.Stmt cached, or the driver
+	// prepares it in-band (MarkInbandPreparer).
 	StatePrepared
 )
 
@@ -169,6 +170,9 @@ type cacheShard struct {
 	evictions      uint64
 	rejectedAdmits uint64
 }
+
+// hot reports whether e is in Tier 2: it holds a *sql.Stmt, or the driver prepares it in-band.
+func (e *cacheEntry) hot() bool { return e.tier == tierPreparedProb || e.tier == tierPreparedProt }
 
 func (s *cacheShard) lookupLocked(exact bool, key VariantKey, sqlStr string) *cacheEntry {
 	if exact {
@@ -419,16 +423,20 @@ func (s *cacheShard) admitToTier1Locked(
 // tryPromoteLocked attempts to promote entry (currently in sh.byKey/sh.bySQL) to Tier 2.
 // Caller must hold sh.mu, which tryPromoteLocked unlocks before Returning.
 //
-// The statement is prepared on the pool, db.PrepareContext, which takes a connection of it. txCache is set when
-// the caller holds one, its transaction's: on a pool with a limit (SetMaxOpenConns) every other connection
-// may be taken, by work that may itself wait for this call or this transaction, so neither ever waits for one:
-// the caller runs the statement as text and it is prepared in the background (prepareInBackground), at most one
-// per shard, hence per statement, at a time. A pool of one connection leaves the statements of its transactions
-// as text.
+// When the cache prepares in-band (inband) promotion is bookkeeping: the entry is marked hot, under the same
+// bound and the same rule for whom to demote, and the caller gets its text with the PrepareHint.
+//
+// Otherwise the statement is prepared on the pool, db.PrepareContext, which takes a connection of it. txCache is
+// set when the caller holds one, its transaction's: on a pool with a limit (SetMaxOpenConns) every other
+// connection may be taken, by work that may itself wait for this call or this transaction, so neither ever waits
+// for one: the caller runs the statement as text and it is prepared in the background (prepareInBackground), at
+// most one per shard, hence per statement, at a time. A pool of one connection leaves the statements of its
+// transactions as text.
 func (c *StmtCache) tryPromoteLocked(
 	ctx context.Context,
 	db *sql.DB,
 	txCache *TxStmtCache,
+	inband bool,
 	sh *cacheShard,
 	shardIdx int,
 	entry *cacheEntry,
@@ -437,10 +445,10 @@ func (c *StmtCache) tryPromoteLocked(
 	shapeTag uint64,
 	batchSize int,
 	fastSlot *atomic.Pointer[ManagedStmt],
-) (*ManagedStmt, string, error) {
+) (*ManagedStmt, string, int, error) {
 	s := entry.text
 	maxOpen := 0
-	if txCache != nil {
+	if txCache != nil && !inband {
 		maxOpen = db.Stats().MaxOpenConnections
 	}
 	background := maxOpen > 0
@@ -454,7 +462,10 @@ func (c *StmtCache) tryPromoteLocked(
 		}
 		sh.partialHits++
 		sh.mu.Unlock()
-		return nil, s, nil
+		return nil, s, 0, nil
+	}
+	if inband {
+		return c.finishPromotionLocked(sh, shardIdx, entry, s, nil, nil, stmtID, shapeTag, batchSize, fastSlot)
 	}
 
 	entry.preparing = true
@@ -464,7 +475,7 @@ func (c *StmtCache) tryPromoteLocked(
 			c.prepareInBackground(ctx, db, sh, shardIdx, entry, s, stmtID, shapeTag, batchSize, fastSlot)
 		})
 		sh.mu.Unlock()
-		return nil, s, nil
+		return nil, s, 0, nil
 	}
 	sh.mu.Unlock()
 
@@ -500,7 +511,7 @@ func (c *StmtCache) prepareInBackground(
 
 	sh.mu.Lock()
 	sh.preparingInBackground = false
-	if ms, _, _ := c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot); ms != nil {
+	if ms, _, _, _ := c.finishPromotionLocked(sh, shardIdx, entry, s, prepared, err, stmtID, shapeTag, batchSize, fastSlot); ms != nil {
 		_ = ms.Release() // the reference a caller would have held
 	}
 }
@@ -513,7 +524,9 @@ func (s *cacheShard) victimOutranks(freq uint8) bool {
 }
 
 // finishPromotionLocked moves entry, whose text s was prepared as prepared (or failed with err), to Tier 2 and
-// returns the statement with a reference for the caller. Caller must hold sh.mu, which it unlocks.
+// returns the statement with a reference for the caller. A nil prepared without err promotes the entry of a cache
+// that prepares in-band: it is hot without a *sql.Stmt and the caller gets s with its PrepareHint. Caller must
+// hold sh.mu, which it unlocks.
 func (c *StmtCache) finishPromotionLocked(
 	sh *cacheShard,
 	shardIdx int,
@@ -525,31 +538,34 @@ func (c *StmtCache) finishPromotionLocked(
 	shapeTag uint64,
 	batchSize int,
 	fastSlot *atomic.Pointer[ManagedStmt],
-) (*ManagedStmt, string, error) {
+) (*ManagedStmt, string, int, error) {
 	entry.preparing = false
 	if err != nil {
 		if entry.tier == tierNone {
 			sh.removeMapLocked(entry)
 		}
 		sh.mu.Unlock()
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	if c.closed.Load() {
 		sh.mu.Unlock()
-		_ = prepared.Close()
-		return nil, "", errors.New("sqlgen: statement cache is closed")
+		if prepared != nil {
+			_ = prepared.Close()
+		}
+		return nil, "", 0, errors.New("sqlgen: statement cache is closed")
 	}
 	if !entry.inMap || entry.text != s {
 		// The statement went stale while it was being prepared: it serves this call only. (An entry that
 		// left the map is unreachable while partialVictim skips preparing entries; the guard keeps a future
-		// eviction path from attaching the statement to an entry that was recycled.)
+		// eviction path from attaching the statement to an entry that was recycled.) In-band promotion never
+		// drops the lock, so prepared is set.
 		if entry.tier == tierNone {
 			sh.removeMapLocked(entry)
 		}
 		newMS := newManagedStmt(prepared, 1)
 		newMS.text = s
 		sh.mu.Unlock()
-		return newMS, "", nil
+		return newMS, "", 0, nil
 	}
 
 	sh.removeFromPartialListLocked(entry)
@@ -565,12 +581,15 @@ func (c *StmtCache) finishPromotionLocked(
 		}
 	}
 
-	newMS := newManagedStmt(prepared, 2)
-	newMS.text = s
-	entry.ms.Store(newMS)
-	if fastSlot != nil {
-		entry.fastSlot = fastSlot
-		fastSlot.Store(newMS)
+	var newMS *ManagedStmt
+	if prepared != nil {
+		newMS = newManagedStmt(prepared, 2)
+		newMS.text = s
+		entry.ms.Store(newMS)
+		if fastSlot != nil {
+			entry.fastSlot = fastSlot
+			fastSlot.Store(newMS)
+		}
 	}
 	sh.preparedProb.pushFront(entry, tierPreparedProb)
 	sh.promotions++
@@ -588,5 +607,8 @@ func (c *StmtCache) finishPromotionLocked(
 	for _, dms := range demoted {
 		_ = dms.Release()
 	}
-	return newMS, "", nil
+	if newMS == nil {
+		return nil, s, c.globalMaxPrep, nil
+	}
+	return newMS, "", 0, nil
 }
