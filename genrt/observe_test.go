@@ -785,7 +785,11 @@ func TestTurnCounterWithoutAUnitCountsNothing(t *testing.T) {
 		_, _ = c.Read(make([]byte, 1))
 	}
 	tc := NewTurnCounter(context.Background())
-	c := tc.Conn(&fakeNet{})
+	under := &fakeNet{}
+	c := tc.Conn(under)
+	if got := c.(interface{ NetConn() net.Conn }).NetConn(); got != under {
+		t.Fatalf("NetConn() = %v, want the counted connection", got)
+	}
 	bystander := newUnit(TraceCall, nil, nil)
 	turn(c)
 	bystander.end(nil)

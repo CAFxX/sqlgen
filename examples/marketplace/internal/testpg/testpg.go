@@ -193,16 +193,14 @@ func (d *DB) open(tb testing.TB, role string, wire bool, with ...func(*pgx.ConnC
 	for _, configure := range with {
 		configure(cfg)
 	}
-	// pgx pings a pooled connection that was idle for over a second: a round trip that none of
-	// the tests of these pools is about
-	noPing := stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool {
-		return false
-	})
 	var db *sql.DB
 	if wire {
-		db = sql.OpenDB(pgxwire.Connector(cfg, noPing))
+		db = sql.OpenDB(pgxwire.Connector(cfg)) // it pings only connections idle for a minute
 	} else {
-		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
+		// pgx pings a pooled connection that was idle for over a second: a round trip that none of
+		// the tests of these pools is about
+		db = sql.OpenDB(stdlib.GetConnector(*cfg, stdlib.OptionShouldPing(
+			func(context.Context, stdlib.ShouldPingParams) bool { return false })))
 	}
 	db.SetMaxOpenConns(8)
 	db.SetMaxIdleConns(1) // a test holds its pools until it ends: keep the server's slots free

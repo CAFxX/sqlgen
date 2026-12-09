@@ -374,9 +374,11 @@ func TestReadmeTraces(t *testing.T) {
 		}
 		reset := func() { mustExec(t, db, "UPDATE sg_items SET score = id * 10, status = 'new'") }
 		// run is the unit under test for one path: it sells and gives back the turns it took and its Trace.
+		// afterIdle, when set, sells after the pool sat idle for over a second, and gives back the turns.
 		type path struct {
-			name string
-			run  func(sc sale) (turns int64, tr *sqlgen.Trace)
+			name      string
+			run       func(sc sale) (turns int64, tr *sqlgen.Trace)
+			afterIdle func(sc sale) int64
 		}
 		var paths []path
 		openPG := func(name string, wire sqlgen.WireMode) path {
@@ -384,7 +386,7 @@ func TestReadmeTraces(t *testing.T) {
 			var seen traces
 			q := pgq.New(wdb, sqlgen.WithWire(wire), sqlgen.WithObserver(seen.add))
 			t.Cleanup(func() { _ = q.Close() })
-			return path{name, func(sc sale) (int64, *sqlgen.Trace) {
+			return path{name: name, run: func(sc sale) (int64, *sqlgen.Trace) {
 				reset()
 				n := measure(t, wdb, turns, func() {
 					if err := sell(ctx, q, sc.id, sc.qty); err != nil {
@@ -396,6 +398,16 @@ func TestReadmeTraces(t *testing.T) {
 					t.Fatalf("%s: %d traces, want 1 of the %d turns counted: %v", sc.name, len(got), n, got)
 				}
 				return n, got[0]
+			}, afterIdle: func(sc sale) int64 {
+				reset()
+				// Over pgx's one second, after which its stdlib driver pings a connection before reusing it.
+				time.Sleep(1100 * time.Millisecond)
+				before := turns.Load()
+				if err := sell(ctx, q, sc.id, sc.qty); err != nil {
+					t.Fatal(sc.name, err)
+				}
+				seen.take()
+				return turns.Load() - before
 			}}
 		}
 		if e.isPG() {
@@ -405,7 +417,7 @@ func TestReadmeTraces(t *testing.T) {
 			var seen traces
 			q := myq.New(wdb, sqlgen.WithObserver(seen.add))
 			t.Cleanup(func() { _ = q.Close() })
-			paths = []path{{"wire", func(sc sale) (int64, *sqlgen.Trace) {
+			paths = []path{{name: "wire", run: func(sc sale) (int64, *sqlgen.Trace) {
 				reset()
 				n := measure(t, wdb, turns, func() {
 					if err := sellMy(ctx, q, sc.id, sc.qty); err != nil {
@@ -449,6 +461,11 @@ func TestReadmeTraces(t *testing.T) {
 			if e.isPG() && pth.name == "wire" {
 				checkReadme(t, "wire-short", shown["short"])
 				checkReadme(t, "wire-low", annotationDiff(t, shown["short"], shown["low"]))
+			}
+			if pth.afterIdle != nil && pth.name == "wire" {
+				if n := pth.afterIdle(sales[3]); n != fits {
+					t.Fatalf("%s after an idle second: %d turns, %d otherwise", sales[3].name, n, fits)
+				}
 			}
 			label := map[string]string{"wire": "one batch (pgxwire)", "sequential": "WireOff"}[pth.name]
 			if !e.isPG() {

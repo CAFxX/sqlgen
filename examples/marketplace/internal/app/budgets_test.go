@@ -39,8 +39,9 @@ import (
 //   - the first use of a statement (a describe or a prepare), once per process or per connection.
 //     It never recurs, though: testpg fails a pool that sets a statement up again on a connection
 //     that has set it up, so a cache that stopped hitting fails the test whatever the rows say;
-//   - the driver's ping of a connection that was idle for over a second, which depends on the time
-//     between two operations. A row sleeps past that second on purpose, to pin the ping;
+//   - the driver's ping of a connection that was idle for over a minute
+//     (pgxwire.DefaultPingAfterIdle), which depends on the time between two operations. A row
+//     sleeps past the second after which pgx's own driver pings, to pin that pgxwire does not;
 //   - DBOS's polling of its queues, which depends on how long it runs (a row holds one poll), and
 //     what a worker's Start and Close cost: of DBOS's pool only the transactions that name a
 //     workflow of the operation are counted.
@@ -49,8 +50,9 @@ import (
 // control plane's and on DBOS's, and the pings of the application's pool that a row waits for.
 type trips struct{ app, control, dbos, pings int64 }
 
-// pingAfter is how long a connection is idle before the driver (pgx) pings it on its next use.
-const pingAfter = time.Second
+// pgxPingAfter is how long a connection is idle before pgx's stdlib driver pings it on its next
+// use; pgxwire checks it without a round trip instead.
+const pgxPingAfter = time.Second
 
 var budgets = map[string]trips{
 	// the marketplace and its sellers
@@ -117,7 +119,7 @@ var budgets = map[string]trips{
 
 	// a worker's steps: a read, the provider's call, a write
 	"Advance: authorize":               {app: 2},
-	"Advance: provider slower than 1s": {app: 2, pings: 1},
+	"Advance: provider slower than 1s": {app: 2},
 	"Advance: confirm":                 {app: 2},
 	"Advance: capture":                 {app: 2},
 	"Advance: authorization declined":  {app: 2},
@@ -279,8 +281,9 @@ func (m meter) refusesToWrite(t testing.TB, row string, op func() error) {
 }
 
 // idled is cost of an operation that leaves the application's connection idle for over a second,
-// which the driver answers by pinging it as the next transaction takes it: the pings of that pool
-// are counted, and the connection is used just before, so that it was not idle at the start.
+// which pgx's own driver would answer by pinging it as the next transaction takes it: the pings of
+// that pool are counted, and the connection is used just before, so that it was not idle at the
+// start.
 func (m meter) idled(t testing.TB, row string, op func() error) {
 	t.Helper()
 	if err := m.db.SQL().PingContext(ctx); err != nil {
@@ -657,7 +660,7 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 	// transactions that surround its call.
 	slow := sell()
 	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
-		time.Sleep(pingAfter + pingAfter/10)
+		time.Sleep(pgxPingAfter + pgxPingAfter/10)
 		return fakepay.OK
 	})
 	m.idled(t, "Advance: provider slower than 1s", func() error {

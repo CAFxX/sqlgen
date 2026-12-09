@@ -19,6 +19,9 @@ type turnConn struct {
 	wrote atomic.Bool
 }
 
+// NetConn returns the connection c counts (pgxwire looks at its socket, see pgxwire.Connector).
+func (c *turnConn) NetConn() net.Conn { return c.Conn }
+
 func (c *turnConn) Write(p []byte) (int, error) {
 	c.wrote.Store(true)
 	return c.Conn.Write(p)
