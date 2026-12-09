@@ -23,10 +23,11 @@ import (
 	"github.com/CAFxX/sqlgen/genrt"
 )
 
-// serverKind is what the stand-in server says about itself and the session.
+// serverKind is what the stand-in server says about itself and the session, and the client's query mode.
 type serverKind struct {
-	crdb     bool // announces itself as CockroachDB (crdb_version)
-	txStatus byte // the transaction status of the session: 'I', or 'T' for a transaction the caller began
+	crdb     bool              // announces itself as CockroachDB (crdb_version)
+	txStatus byte              // the transaction status of the session: 'I', or 'T' for a transaction the caller began
+	mode     pgx.QueryExecMode // the client's DefaultQueryExecMode (0: pgx's default)
 }
 
 var (
@@ -103,6 +104,41 @@ func stmt(sql string, params ...string) []string {
 	return []string{"Parse " + sql, bind, "Describe P", "Execute"}
 }
 
+// prepared is the messages of a hot statement on its first use on a connection: Close and Parse of its name, and
+// the Describe of the statement that pgconn's pipeline sends with a Parse, ahead of bound (the statement).
+func prepared(sql string, params ...string) []string {
+	name := stmtName(sql)
+	prepare := []string{"Close S" + name, fmt.Sprintf("Parse %q %s", name, sql), "Describe S" + name}
+	return append(prepare, bound(sql, params...)...)
+}
+
+// bound is the messages of a hot statement the connection holds prepared: Bind of its name, Describe of the
+// portal, Execute.
+func bound(sql string, params ...string) []string {
+	bind := fmt.Sprintf("Bind %q->%q", stmtName(sql), "")
+	for _, p := range params {
+		bind += " " + p
+	}
+	return []string{bind, "Describe P", "Execute"}
+}
+
+// hot marks op hot, with a bound of n statements per connection.
+func hot(op genrt.PipelineOp, n int) genrt.PipelineOp {
+	op.Prepare = n
+	return op
+}
+
+// holding is send on a connection that holds texts prepared already.
+func holding(send sender, texts ...string) sender {
+	return func(ctx context.Context, c *conn) error {
+		for _, text := range texts {
+			e := &namedStmt{name: stmtName(text), text: text, confirmed: true}
+			c.named.byName[e.name], c.named.byText[text] = e, e
+		}
+		return send(ctx, c)
+	}
+}
+
 var syncMsg = []string{"Sync"}
 
 func join(parts ...[]string) []string {
@@ -170,6 +206,9 @@ func captureBatch(t *testing.T, kind serverKind, wantSyncs int, send sender) []s
 	cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://sqlgen@%s/sqlgen?sslmode=disable", ln.Addr()))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if kind.mode != 0 {
+		cfg.DefaultQueryExecMode = kind.mode
 	}
 	// a batch that never gets its last Sync fails the test by the deadline instead of hanging it
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -552,6 +591,73 @@ func TestBatchMessages(t *testing.T) {
 				stmt(`SELECT 1`),
 				syncMsg,
 			),
+		},
+		{
+			name: "hot statements, first use: prepared right before their Bind",
+			kind: idleServer,
+			send: txPipeline(nil, hot(upd(), 8), hot(sel(), 8), hot(upd(), 8)),
+			want: join(
+				stmt(`BEGIN`),
+				stmt(checkSettings),
+				prepared(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				prepared(`SELECT v FROM t WHERE id = $1 AND b = $2`, `t:"2"`, `b:0102`),
+				bound(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`), // parsed ahead in its segment
+				stmt(checkSettings),
+				syncMsg,
+				stmt(`COMMIT`),
+				syncMsg,
+			),
+		},
+		{
+			name: "hot statements the connection holds: Bind only",
+			kind: inTxServer,
+			send: holding(pipeline(hot(upd(), 8), hot(ins(), 8)),
+				`UPDATE t SET v = v + $1 WHERE id = $2`, `INSERT INTO t VALUES ($1, $2)`),
+			want: join(
+				bound(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				bound(`INSERT INTO t VALUES ($1, $2)`, `t:"8"`, `NULL`),
+				syncMsg,
+			),
+		},
+		{
+			name: "a statement evicted by the bound is closed at the head of the batch",
+			kind: idleServer,
+			send: holding(txPipeline(nil, hot(ins(), 1)), `UPDATE t SET v = v + $1 WHERE id = $2`),
+			want: join(
+				[]string{"Close S" + stmtName(`UPDATE t SET v = v + $1 WHERE id = $2`)},
+				stmt(`BEGIN`),
+				prepared(`INSERT INTO t VALUES ($1, $2)`, `t:"8"`, `NULL`),
+				syncMsg,
+				stmt(`COMMIT`),
+				syncMsg,
+			),
+		},
+		{
+			name: "more hot statements than the bound: the rest go unnamed",
+			kind: inTxServer,
+			send: pipeline(hot(upd(), 1), hot(ins(), 1)),
+			want: join(
+				prepared(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				stmt(`INSERT INTO t VALUES ($1, $2)`, `t:"8"`, `NULL`),
+				syncMsg,
+			),
+		},
+		{
+			name: "pooler-compatible configuration (QueryExecModeExec): nothing is prepared",
+			kind: serverKind{txStatus: 'T', mode: pgx.QueryExecModeExec},
+			send: pipeline(hot(upd(), 8), hot(upd(), 8)),
+			want: join(
+				stmt(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				stmt(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				syncMsg,
+			),
+		},
+		{
+			// pgx's own statement-free mode for PgBouncer before 1.21
+			name: "pooler-compatible configuration (QueryExecModeCacheDescribe): nothing is prepared",
+			kind: serverKind{txStatus: 'T', mode: pgx.QueryExecModeCacheDescribe},
+			send: pipeline(hot(upd(), 8)),
+			want: join(stmt(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`), syncMsg),
 		},
 	}
 	for _, tc := range tests {

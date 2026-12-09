@@ -1456,12 +1456,14 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 			len(op.Input.BranchGates) == 0 &&
 			len(op.Input.ColPreds) == 0 &&
 			op.nRefs == 0
-		op.Prepare = 0 // only a plain statement's text is the cache's, hence hot
 		if plain {
 			if text, prepare, ok := cache.touch(op, dialect); ok {
 				op.SQL, op.Prepare = text, prepare
 				continue
 			}
+			op.Prepare = 0
+		} else {
+			op.Prepare = cache.renderedHint(op)
 		}
 		spans[i].render = true
 	}

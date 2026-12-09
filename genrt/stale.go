@@ -7,6 +7,7 @@ package genrt
 // statement is given a new text, which no connection holds anything for.
 
 import (
+	"errors"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -105,6 +106,30 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 		return "", false
 	}
 	return next, unexecuted
+}
+
+// replaceStaleWire deals with err, the failure of a batch a wire driver ran: when the operation that failed was
+// sent prepared (PipelineOp.Prepare) and err says that its statement went stale, the statement gets a new text
+// (replaceStale), for which no connection holds anything, and it reports true. The driver has forgotten what it
+// held on that connection already, which is what a rendered operation relies on: its text, rendered from the
+// statement's, does not change. A batch that failed in a transaction of the driver's own, ahead of its COMMIT,
+// was rolled back as a whole (an outcome the COMMIT may have changed comes as a *CommitError or
+// ErrCommittedResultUnreadable, never here): it may be sent once more.
+func (c *StmtCache) replaceStaleWire(ops []PipelineOp, dialect Dialect, err error) bool {
+	var commit *CommitError
+	if c == nil || err == nil || errors.As(err, &commit) || errors.Is(err, ErrCommittedResultUnreadable) {
+		return false
+	}
+	if stale, _ := staleStatement(err); !stale {
+		return false
+	}
+	for i := range ops {
+		if op := &ops[i]; op.Err != nil && op.Prepare > 0 {
+			c.replaceStale(nil, op.key, nil, op.SQL, err, op.Desc, dialect, &op.Input)
+			return true
+		}
+	}
+	return false
 }
 
 // forgetFailed forgets the transaction's handle of ms after a statement of a nested transaction failed on it:

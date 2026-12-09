@@ -205,6 +205,8 @@ func (p *Pipeline) flushInTx() error {
 				var doubted *paramShape
 				if err != nil && !payload.unsent {
 					doubted = p.cache.doubtParamTypes(ops, err)
+					// The transaction is the caller's: the error is, and the next batch gets the new text.
+					p.cache.replaceStaleWire(ops, p.dialect, err)
 				}
 				restore()
 				p.cache.noteWire()
@@ -354,8 +356,8 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 	var wireErr error
 	canPipeline, tryRefused := false, false
 	// send runs the pipeline's operations through exec, a method of pipeliner. A batch whose failed operation
-	// cast with a cached parameter description the server now contradicts was rolled back as a whole: it is
-	// sent once more.
+	// cast with a cached parameter description the server now contradicts, or ran a statement the driver had
+	// prepared that went stale, was rolled back as a whole: it is sent once more.
 	send := func(pipeliner, driverConn any, exec func(ops []PipelineOp) error) {
 		handled = true
 		ops, restore := p.wireOps()
@@ -368,7 +370,8 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 				wireErr = exec(ops)
 			}
 			doubted := p.cache.doubtParamTypes(ops, wireErr)
-			if retried || doubted == nil || !p.cache.lookAgain(p.ctx, paramDescriberOf(driverConn), doubted) {
+			stale := p.cache.replaceStaleWire(ops, p.dialect, wireErr)
+			if retried || !stale && (doubted == nil || !p.cache.lookAgain(p.ctx, paramDescriberOf(driverConn), doubted)) {
 				break
 			}
 			for i := range ops {
