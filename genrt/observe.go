@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -137,7 +138,8 @@ func (o TxOutcome) String() string {
 // in an InTx transaction of an observed Queries or sqlgen.DB is part of that transaction's Trace.
 //
 // fn is called synchronously, on the goroutine that ran the unit, after the unit gave back its connection (and,
-// for a transaction, after it ended), never while the runtime holds a lock: it may itself run statements. It is
+// for a transaction, after it ended), never while the runtime holds a lock. It may run statements through a handle it does not observe (a
+// statement of an observed one is a unit, observed in turn, without end). It is
 // called concurrently by concurrent units and must be safe for that. Its time adds to the caller's, so a slow
 // observer should hand the Trace to a goroutine of its own. A panic in fn is recovered and dropped (logged once
 // through log/slog): the observer never changes what a call returns. Arguments are not recorded unless
@@ -293,6 +295,20 @@ func recordSent(ctx context.Context, desc *QueryDescriptor, text string, ms *Man
 	u.addStatement(TraceStatement{Name: qualify(desc.Package, desc.Name), SQL: s.sql, Args: s.args, Prepared: s.prepared, Rows: -1})
 }
 
+// sentAgain records text, sent unprepared after the statement recorded last failed with stale (a statement gone
+// stale, replaceStale): a call's Trace shows both, a pipeline operation's the one that ran last.
+func sentAgain(ctx context.Context, desc *QueryDescriptor, text string, stale error, args []any) {
+	if !observing.Load() {
+		return
+	}
+	if u := unitOf(ctx); u != nil && (u.run == nil || u.run.trace.op < 0) {
+		if st := u.last(); st != nil {
+			st.Err = stale
+		}
+	}
+	recordSent(ctx, desc, text, nil, 0, args)
+}
+
 // pipelineTrace is what a pipeline run records for its Trace (Pipeline.beginTrace).
 type pipelineTrace struct {
 	u       *unit
@@ -364,10 +380,11 @@ func (p *Pipeline) endTrace(err error) {
 		case t.traced != nil && t.traced[i].sent:
 			s := t.traced[i]
 			st.SQL, st.Args, st.Prepared, st.Skipped = s.sql, s.args, s.prepared, op.Skipped
-		default:
-			st.Skipped = true // not reached, or its If arm was not taken
+		default: // not reached, its If arm was not taken, or it failed before it was sent
+			st.Skipped = op.Err == nil
 		}
-		if !st.Skipped && st.Err == nil {
+		// A failed batch tells nothing of what each of its statements did: its error is the Trace's.
+		if !st.Skipped && st.Err == nil && (!t.wire || err == nil) {
 			st.Rows = op.RowCount
 		}
 		u.addStatement(st)
@@ -434,8 +451,18 @@ func copyArgs(args []any) []any {
 	}
 	out := make([]any, len(args))
 	for i, a := range args {
-		if b, ok := a.([]byte); ok && b != nil {
-			a = bytes.Clone(b)
+		switch b := a.(type) {
+		case []byte:
+			if b != nil {
+				a = bytes.Clone(b)
+			}
+		case nil, string, int64, float64, bool, time.Time:
+		default: // a named []byte type (json.RawMessage) too
+			if v := reflect.ValueOf(a); v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 && !v.IsNil() {
+				c := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+				reflect.Copy(c, v)
+				a = c.Interface()
+			}
 		}
 		out[i] = a
 	}

@@ -857,6 +857,39 @@ func TestObservedArgsAreOptInAndIsolated(t *testing.T) {
 	}
 }
 
+// A named []byte type is copied too, keeping its type.
+func TestCopyArgsCopiesNamedByteSlices(t *testing.T) {
+	t.Parallel()
+	type raw []byte
+	orig := raw("{}")
+	cp := copyArgs([]any{orig})[0].(raw)
+	orig[0] = 'x'
+	if string(cp) != "{}" {
+		t.Fatalf("the copy changed with the original: %q", cp)
+	}
+}
+
+// A single round trip that failed tells nothing of what each of its statements did: their rows are unknown, and
+// the error is the trace's.
+func TestObserveFailedWireBatch(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("batch failed")
+	cfg := &mockDriverConfig{enableWire: true, wireHandler: func(context.Context, []PipelineOp) error { return boom }}
+	e := newObsEnv(t, cfg)
+	if err := e.flush(context.Background(), nil, 3); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	tr := e.log.one(t)
+	if !tr.Wire || tr.Tx != TxRolledBack || !errors.Is(tr.Err, boom) || len(tr.Statements) != 3 {
+		t.Fatalf("a failed batch:\n%s", tr)
+	}
+	for _, st := range tr.Statements {
+		if st.Rows != -1 {
+			t.Fatalf("a statement of a failed batch: %+v", st)
+		}
+	}
+}
+
 // copyArgs over random argument lists: equal to the original, sharing nothing mutable with it.
 func TestCopyArgsSharesNothing(t *testing.T) {
 	t.Parallel()

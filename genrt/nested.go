@@ -383,6 +383,11 @@ func (r *txScope) send(ctx context.Context, tx *sql.Tx, stmt string) (err error)
 			r.lose(stmt, errDriverPanicked, nil)
 		}
 	}()
+	if observing.Load() && unitOf(ctx) == nil {
+		if u := r.root().trace; u != nil { // the statement's turn is the transaction's
+			ctx = u.in(ctx)
+		}
+	}
 	_, err = tx.ExecContext(ctx, stmt)
 	returned = true
 	return err

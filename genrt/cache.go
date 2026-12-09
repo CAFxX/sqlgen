@@ -639,6 +639,7 @@ func (c *StmtCache) query(
 			if !again {
 				return nil, nil, err
 			}
+			sentAgain(ctx, desc, next, err, args)
 			rows, err = db.QueryContext(ctx, next, args...)
 			return rows, nil, err
 		}
@@ -655,6 +656,7 @@ func (c *StmtCache) query(
 	rows, err := db.QueryContext(ctx, sqlStr, args...)
 	if err != nil {
 		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
+			sentAgain(ctx, desc, next, err, args)
 			rows, err = db.QueryContext(ctx, next, args...)
 		}
 	}
@@ -754,6 +756,7 @@ func (c *StmtCache) queryRow(
 		row := ms.stmt.QueryRowContext(ctx, args...)
 		if err := row.Err(); err != nil {
 			if next, again := c.replaceStale(nil, key, ms, "", err, desc, dialect, in); again {
+				sentAgain(ctx, desc, next, err, args)
 				_ = ms.Release()
 				return db.QueryRowContext(ctx, next, args...), nil, nil
 			}
@@ -772,6 +775,7 @@ func (c *StmtCache) queryRow(
 	row := db.QueryRowContext(ctx, sqlStr, args...)
 	if err := row.Err(); err != nil {
 		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
+			sentAgain(ctx, desc, next, err, args)
 			row = db.QueryRowContext(ctx, next, args...)
 		}
 	}
@@ -867,6 +871,7 @@ func (c *StmtCache) exec(
 		res, err := ms.stmt.ExecContext(ctx, args...)
 		if err != nil {
 			if next, again := c.replaceStale(nil, key, ms, "", err, desc, dialect, in); again {
+				sentAgain(ctx, desc, next, err, args)
 				return db.ExecContext(ctx, next, args...)
 			}
 		}
@@ -883,6 +888,7 @@ func (c *StmtCache) exec(
 	res, err := db.ExecContext(ctx, sqlStr, args...)
 	if err != nil {
 		if next, again := c.replaceStale(nil, key, nil, sqlStr, err, desc, dialect, in); again {
+			sentAgain(ctx, desc, next, err, args)
 			return db.ExecContext(ctx, next, args...)
 		}
 	}
