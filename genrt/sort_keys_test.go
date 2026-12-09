@@ -67,9 +67,9 @@ func TestWrappedOrderedSelectCarriesItsSortKeys(t *testing.T) {
 	}
 
 	// unordered: no keys
-	unordered := *static
+	unordered := cloneDesc(static)
 	unordered.TopOrderBy = false
-	if sql := renderPipelineOp(t, DialectDollar, &unordered, RenderInput{BranchGates: gates}, OpDecorators{AssertRows: 1}); strings.Contains(sql, "_sqlgen_k") {
+	if sql := renderPipelineOp(t, DialectDollar, unordered, RenderInput{BranchGates: gates}, OpDecorators{AssertRows: 1}); strings.Contains(sql, "_sqlgen_k") {
 		t.Errorf("unordered statement sorted:\n%s", sql)
 	}
 }
