@@ -3,7 +3,6 @@ package genrt
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"strings"
 	"testing"
@@ -11,12 +10,6 @@ import (
 
 // The sequential fallback is observable: CacheStats.FallbackReasons says why, and a Queries made with
 // WithWire(WireRequired) turns every fallback into an error before anything is sent.
-
-// markedConnector is a connector whose driver is marked as a wire driver that cannot batch in a user
-// transaction (what mysqlwire reports).
-type markedConnector struct{ driver.Connector }
-
-func (c markedConnector) Driver() driver.Driver { return MarkWireDriver(c.Connector.Driver()) }
 
 func reasonSum(st CacheStats) (sum uint64) {
 	for _, n := range st.FallbackReasons {
@@ -82,26 +75,6 @@ func TestFallbackReasonsAreCounted(t *testing.T) {
 		}
 		if st := cache.Stats(); st.WirePipelines != 1 || st.SequentialPipelines != 0 || reasonSum(st) != 0 {
 			t.Fatalf("stats %+v", st)
-		}
-	})
-	t.Run("a transaction of the caller's, on a driver that needs its own", func(t *testing.T) {
-		t.Parallel()
-		cache := NewStmtCache()
-		t.Cleanup(func() { _ = cache.Close() })
-		db := sql.OpenDB(markedConnector{&mockConnector{cfg: &mockDriverConfig{}}})
-		t.Cleanup(func() { _ = db.Close() })
-		tx, err := db.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := NewPipeline(context.Background(), db, cache, NewTxStmtCache(tx), true, EnginePostgres)
-		queueTestExec(p)
-		if err := p.Flush(); err != nil {
-			t.Fatal(err)
-		}
-		_ = tx.Rollback()
-		if st := cache.Stats(); st.FallbackReasons[FallbackUserTx] != 1 || reasonSum(st) != 1 {
-			t.Fatalf("user transaction: %+v", st)
 		}
 	})
 }
@@ -170,28 +143,6 @@ func TestWireRequiredRefusesEveryFallback(t *testing.T) {
 		}
 		db, cache := newRequired(t, cfg)
 		check(t, runTestPipelineTx(db, cache), cfg, cache, FallbackTxOptions, "isolation level")
-	})
-	t.Run("a transaction of the caller's", func(t *testing.T) {
-		t.Parallel()
-		cfg := &mockDriverConfig{}
-		cache := NewStmtCache(WithWire(WireRequired))
-		t.Cleanup(func() { _ = cache.Close() })
-		db := sql.OpenDB(markedConnector{&mockConnector{cfg: cfg}})
-		t.Cleanup(func() { _ = db.Close() })
-		tx, err := db.Begin()
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
-		p := NewPipeline(context.Background(), db, cache, NewTxStmtCache(tx), true, EnginePostgres)
-		queueTestExec(p)
-		err = p.Flush()
-		if !errors.Is(err, ErrWireNotApplicable) || !strings.Contains(err.Error(), FallbackUserTx.String()) || !strings.Contains(err.Error(), "PipelineTx") {
-			t.Fatalf("error = %v", err)
-		}
-		if n := cfg.execCalls.Load() + cfg.queryCalls.Load() + cfg.prepareCalls.Load(); n != 0 {
-			t.Fatalf("%d statements reached the server", n)
-		}
 	})
 	t.Run("a wire flush is unaffected", func(t *testing.T) {
 		t.Parallel()

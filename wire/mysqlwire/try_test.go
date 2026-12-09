@@ -277,7 +277,7 @@ func tryFaultLane(t *testing.T, e testEngine, k *kv, plain *sql.DB, lane int, at
 						t.Errorf("%s, statement %d of %d: %v says the transaction committed", name, i, sites, err)
 					default:
 						fired++
-						companionClean(t, e, db)
+						sessionClean(t, e, db)
 					}
 				}
 			}
@@ -429,7 +429,7 @@ func TestTryBlockContextEnds(t *testing.T) {
 							t.Fatalf("%s, %v before round trip %d of %d: the database holds %s",
 								name, cause, end+1, turns, got)
 						}
-						companionClean(t, e, db)
+						sessionClean(t, e, db)
 						if got := tryRows(t, k, plain, at); got != "10,60,20" {
 							t.Fatalf("%s, %v before round trip %d of %d: then the database holds %s",
 								name, cause, end+1, turns, got)

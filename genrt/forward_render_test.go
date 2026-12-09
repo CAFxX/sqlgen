@@ -245,7 +245,7 @@ func TestForwardMySQLShapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "SET @sqlgen_r=IF(@sqlgen_f<0 AND (@sqlgen_c1=1) AND NOT COALESCE(@sqlgen_n0=1,0),1,@sqlgen_r);"; !strings.Contains(b.SQL, want) || strings.Contains(b.SQL, "SAVEPOINT") {
+	if want := "SET @sqlgen_r=IF(@sqlgen_f<0 AND (@sqlgen_c1=1) AND NOT COALESCE(@sqlgen_n0=1,0),1,@sqlgen_r);"; !strings.Contains(b.SQL, want) || strings.Contains(b.SQL, "SAVEPOINT sqlgen_sp_a") {
 		t.Fatalf("gated consumer in a user tx:\n%s", b.SQL)
 	}
 }

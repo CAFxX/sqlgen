@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -32,6 +33,23 @@ import (
 // @sqlgen_f<0, the transaction rolls back, and the summary row names the failed operation and its row
 // count, from which MySQLBatch.Apply builds exactly the error the sequential path returns. A database
 // error of a statement is a real error; @sqlgen_p tells the recovery turn which operation it was.
+//
+// In a transaction the caller began (MySQLRenderOptions.InTx) the batch has no START TRANSACTION / COMMIT:
+//
+//	SET @sqlgen_p=-2; SAVEPOINT sqlgen_sp_tx; RELEASE SAVEPOINT sqlgen_sp_tx;  -- fails outside a transaction
+//	SET @sqlgen_p=-3; <preamble statement 0>; ...                              -- nested transactions' savepoints
+//	SET @sqlgen_f=-1; SET @sqlgen_p=-1;
+//	SET @sqlgen_p=0; SAVEPOINT sqlgen_sp_a<b>_0; <op 0 with an assertion>; ...
+//	SET @sqlgen_p=<n>; SET @sqlgen_q=CASE @sqlgen_f WHEN 0 THEN '<undo 0>' ... ELSE 'DO 0' END; PREPARE/EXECUTE/DEALLOCATE;
+//	RELEASE SAVEPOINT sqlgen_sp_a<b>_0;                 -- the first savepoint of the batch, and every later one
+//	SELECT <summary>;
+//
+// The check comes first: a transaction the server has rolled back on its own (a deadlock) leaves the session in
+// autocommit mode, where a savepoint is gone as soon as it is taken, so the RELEASE fails and nothing of the batch
+// runs outside the transaction it was meant for. A failed assertion undoes its own operation, and nothing else, as
+// pgxwire does: '<undo i>' is ROLLBACK TO SAVEPOINT of operation i where the server prepares it
+// (PreparesSavepoints), and elsewhere a marker that is not SQL, whose PREPARE stops the batch with a syntax error
+// naming i (GuardRaised); the driver then undoes the operation in one more round trip (InTxRecovery).
 //
 // Every @sqlgen_ variable a statement reads is assigned earlier in the SAME batch (session variables
 // persist across batches on a pooled connection, so nothing may depend on a previous value). The
@@ -444,13 +462,30 @@ func (m *mysqlCursor) writeGates(b *strings.Builder, gates []BranchGate, numBuf 
 type MySQLRenderOptions struct {
 	Flavor *MySQLFlavor
 	// InTx: the connection is inside a transaction the caller began. The batch then has no START
-	// TRANSACTION / COMMIT, and an operation with an assertion runs after a savepoint so that a failed
-	// assertion can undo that operation (as the PostgreSQL flavor does) and leave the transaction usable.
+	// TRANSACTION / COMMIT, checks first that the transaction is still open, and runs an operation with an
+	// assertion after a savepoint, so that a failed assertion undoes that operation alone (as the PostgreSQL
+	// flavor does) and leaves the transaction usable.
 	InTx bool
+	// Preamble are statements the batch runs ahead of its operations, in a transaction the caller began: the
+	// SAVEPOINT and RELEASE SAVEPOINT statements of nested transactions (Preamble.SQL). See PreambleDone.
+	Preamble []string
+	// Batch numbers the batch among those of its transaction: it names the savepoints of its operations, which a
+	// batch that fails with a database error leaves in place, so that no later batch's can replace them.
+	Batch uint64
 	// TxOpts are the isolation level and read-only mode of the transaction the batch begins (own
 	// transaction only).
 	TxOpts *sql.TxOptions
 }
+
+// mysqlAutocommitCheck fails (1242, a subquery of two rows) in a session with autocommit off, and does nothing
+// otherwise. MariaDB does not evaluate the subquery of a DO.
+const mysqlAutocommitCheck = "SET @sqlgen_ac=(SELECT 1 UNION ALL SELECT 1 FROM DUAL WHERE @@autocommit=0);"
+
+// Values of @sqlgen_p ahead of the operations of a batch in a transaction the caller began.
+const (
+	mysqlPosCheck    = -2 // the check that the transaction is open
+	mysqlPosPreamble = -3 // statement j of the preamble is mysqlPosPreamble-j
+)
 
 type sumKind uint8
 
@@ -482,8 +517,17 @@ type MySQLBatch struct {
 	sets     []int
 	flags    []uint8 // per operation: opTrim, opSavepoint
 	extra    []uint8 // per operation (nil when none): hidden condition columns after the result's own
-	prepared bool
+	prepared bool    // the end of the batch is a server-side prepared statement (sqlgen_s)
 	sum      []sumCol
+	summary  string // the statement that selects the summary row ("" without one)
+
+	// In a transaction the caller began: the number of preamble statements, the batch's number (InTx savepoint
+	// names), the first operation with a savepoint (-1: none), and what the markers raised in place of ROLLBACK TO
+	// SAVEPOINT begin with ("" where the server prepares that statement).
+	pre         int
+	batchNum    uint64
+	firstSP     int
+	guardMarker string
 	// tryEnds, by block number, where the end of each Try block that may be undone stops the batch on a server
 	// that cannot prepare ROLLBACK TO SAVEPOINT (raises); nil otherwise, and without blocks.
 	tryEnds []mysqlTryEnd
@@ -538,19 +582,95 @@ func (m *MySQLBatch) HasSummary() bool { return len(m.sum) > 0 }
 // SummaryLen is the number of columns of the summary row.
 func (m *MySQLBatch) SummaryLen() int { return len(m.sum) }
 
-// CommitPos is the value @sqlgen_p has while the COMMIT of an own-transaction batch runs; -1 is the value
-// before the first operation (BEGIN), and 0..n-1 are the operations.
+// CommitPos is the value @sqlgen_p has while the end of the batch runs: the COMMIT of an own-transaction batch; in a
+// transaction the caller began, the undoing of a failed assertion and the summary. -1 is the value before the first operation
+// (BEGIN), and 0..n-1 are the operations; a batch in a transaction the caller began has lower values ahead of
+// those (PreambleDone, NotInTx).
 func (m *MySQLBatch) CommitPos() int { return m.nOps }
 
-// UsesPrepare reports whether the batch ends its transaction through a server-side prepared statement
-// (it has a guard that can fail), which a failed COMMIT leaves behind.
-func (m *MySQLBatch) UsesPrepare() bool { return m.own && m.prepared }
+// OwnsTx reports whether the batch begins and ends a transaction of its own.
+func (m *MySQLBatch) OwnsTx() bool { return m.own }
+
+// UsesPrepare reports whether the batch ends through a server-side prepared statement (it has a guard that can
+// fail), which a failure of that end leaves behind.
+func (m *MySQLBatch) UsesPrepare() bool { return m.prepared }
 
 // HasTryBlocks reports whether the batch runs Try blocks. The end of each is a server-side prepared statement
 // too, which a failure of it may leave behind.
 func (m *MySQLBatch) HasTryBlocks() bool { return m.tries }
 
-func mysqlSavepointName(i int) string { return "sqlgen_sp" + strconv.Itoa(i) }
+// NotInTx reports whether p, the value @sqlgen_p had when the batch failed, says that its check found no
+// transaction open: the server had rolled the caller's back on its own, and nothing of the batch ran.
+func (m *MySQLBatch) NotInTx(p int) bool { return !m.own && p == mysqlPosCheck }
+
+// PreambleDone returns how many statements of the batch's preamble the server completed, given p, the value
+// @sqlgen_p had when the batch failed.
+func (m *MySQLBatch) PreambleDone(p int) int {
+	switch {
+	case p >= -1:
+		return m.pre
+	case p <= mysqlPosPreamble:
+		return min(mysqlPosPreamble-p, m.pre)
+	}
+	return 0
+}
+
+// GuardRaised reports whether a server error of a batch in a transaction the caller began is the marker that
+// its end raised in place of ROLLBACK TO SAVEPOINT (a server that cannot prepare that statement), and for which
+// operation: its assertion failed, and InTxRecovery(op) undoes it. The marker names an operation that has a
+// savepoint; nothing else the server quotes holds the batch's nonce (mysqlTryEndOf).
+func (m *MySQLBatch) GuardRaised(number uint16, message string) (op int, ok bool) {
+	if number != mysqlErrSyntax || m.guardMarker == "" {
+		return 0, false
+	}
+	op, ok = mysqlTryEndOf(message, m.guardMarker)
+	if !ok || op >= m.nOps || m.flags[op]&opSavepoint == 0 {
+		return 0, false
+	}
+	return op, true
+}
+
+// RecoverySQL is what a driver sends once the batch failed with a server error, to leave the connection clean and
+// learn what happened: raised < 0 after any error but a raised guard, raised = op after GuardRaised.
+//
+//   - Own transaction: ROLLBACK, then SELECT @sqlgen_p (the operation that failed).
+//   - In a transaction the caller began: SELECT @sqlgen_p,@sqlgen_b (RecoveryRan says whether the second names this
+//     batch); the transaction is left as the error left it, as on the sequential path, with the savepoints the
+//     batch had taken (named by Batch: never reused).
+//   - A raised guard: ROLLBACK TO SAVEPOINT of the operation, RELEASE of the batch's first savepoint, and the
+//     summary row (Apply), whose reading confirms that both ran.
+//
+// A batch whose end is a prepared statement deallocates it last; a failure there with error 1243 (TiDB: 8111, an
+// unknown prepared statement) only says that there was none left.
+func (m *MySQLBatch) RecoverySQL(raised int) string {
+	if raised >= 0 {
+		return "ROLLBACK TO SAVEPOINT " + m.savepointName(raised) + ";RELEASE SAVEPOINT " + m.savepointName(m.firstSP) + ";" + m.summary
+	}
+	q := "SELECT @sqlgen_p;"
+	if m.own {
+		q = "ROLLBACK;" + q
+	} else {
+		q = "SELECT @sqlgen_p,@sqlgen_b;" // RecoveryRan
+	}
+	if m.prepared || m.tries {
+		q += "DEALLOCATE PREPARE sqlgen_s;"
+	}
+	return q
+}
+
+// RecoveryRan reports whether b, the second column of the recovery of a batch in a transaction the caller began,
+// says that the batch began to run. A server that refuses the whole text before running any of it (TiDB parses all
+// of it first) leaves @sqlgen_b as the connection's previous batch left it: then nothing of this batch ran.
+func (m *MySQLBatch) RecoveryRan(b any) bool {
+	n, ok := summaryInt(b)
+	return ok && n >= 0 && uint64(n) == m.batchNum
+}
+
+// savepointName names the savepoint taken before operation i of a batch in a transaction the caller began. The
+// names start like every savepoint of sqlgen's (DOCS, nested transactions) and differ from the others.
+func (m *MySQLBatch) savepointName(i int) string {
+	return "sqlgen_sp_a" + strconv.FormatUint(m.batchNum, 10) + "_" + strconv.Itoa(i)
+}
 
 // Apply feeds the summary row to the operations: affected-row counts, recorded conditions, and the
 // first failed guard. For a failed guard it returns the index of the operation and the error the
@@ -760,6 +880,44 @@ func (r *mysqlBatchRender) op(i int) error {
 
 func (r *mysqlBatchRender) num(n int) { r.b.Write(strconv.AppendInt(r.numBuf[:0], int64(n), 10)) }
 
+// undoFailedGuard writes the end of a batch in a transaction the caller began. @sqlgen_p becomes CommitPos, so that
+// a failure of the end (the summary included) is not taken for one of the last operation. If operations took
+// savepoints, the one whose assertion failed, if one did, is rolled back to its savepoint (or, on a server that does
+// not prepare ROLLBACK TO SAVEPOINT, a marker naming it stops the batch: GuardRaised), then the batch's first
+// savepoint is released, and every later one with it.
+func (r *mysqlBatchRender) undoFailedGuard() {
+	m := r.batch
+	r.b.WriteString("SET @sqlgen_p=")
+	r.num(m.nOps)
+	r.b.WriteByte(';')
+	m.firstSP = slices.IndexFunc(m.flags, func(f uint8) bool { return f&opSavepoint != 0 })
+	if m.firstSP < 0 {
+		return
+	}
+	if !r.o.Flavor.PreparesSavepoints {
+		m.guardMarker = newMySQLTryMarker()
+	}
+	r.b.WriteString("SET @sqlgen_q=CASE @sqlgen_f")
+	for i, f := range m.flags {
+		if f&opSavepoint == 0 {
+			continue
+		}
+		r.b.WriteString(" WHEN ")
+		r.num(i)
+		r.b.WriteString(" THEN '")
+		if m.guardMarker != "" {
+			r.b.WriteString(m.guardMarker)
+			r.num(i)
+		} else {
+			r.b.WriteString("ROLLBACK TO SAVEPOINT " + m.savepointName(i))
+		}
+		r.b.WriteByte('\'')
+	}
+	r.b.WriteString(" ELSE 'DO 0' END;PREPARE sqlgen_s FROM @sqlgen_q;EXECUTE sqlgen_s;DEALLOCATE PREPARE sqlgen_s;")
+	r.b.WriteString("RELEASE SAVEPOINT " + m.savepointName(m.firstSP) + ";")
+	m.prepared = true
+}
+
 // RenderMySQLBatch renders ops as one multi-statement text for WireFlavorMySQL and sets op.SQL of every
 // operation to its part of it. Nothing is executed. An error wraps ErrWireNotApplicable: the batch cannot
 // be expressed for this flavor (an argument that cannot be inlined, RETURNING without support, a
@@ -772,10 +930,15 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 		o:   &o,
 		ops: ops,
 		batch: &MySQLBatch{
-			nOps:  len(ops),
-			own:   !o.InTx,
-			flags: make([]uint8, len(ops)),
+			nOps:     len(ops),
+			own:      !o.InTx,
+			flags:    make([]uint8, len(ops)),
+			batchNum: o.Batch,
+			firstSP:  -1,
 		},
+	}
+	if !o.InTx && len(o.Preamble) > 0 {
+		return nil, errors.New("sqlgen: a preamble needs a transaction the caller began (MySQLRenderOptions.InTx)")
 	}
 	// Reduce the arguments first: it validates them (nothing is rendered for a batch that cannot be
 	// sent) and lets the estimate know the literal sizes.
@@ -821,6 +984,27 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 		}
 	}
 	r.batch.sum = make([]sumCol, 0, nSum)
+	if o.InTx {
+		// The batch first refuses a session with autocommit off (1242): there SAVEPOINT would begin a transaction
+		// of its own, so the check below would pass after the server rolled the caller's back. Nothing has run then,
+		// and @sqlgen_b still names an earlier batch: the recovery sees a batch the server refused as a whole, as it
+		// does when TiDB refuses a text it parses before running any of it, and the pipeline runs sequentially.
+		// @sqlgen_b names the batch, so that its recovery tells those from a batch that ran up to @sqlgen_p.
+		r.b.WriteString(mysqlAutocommitCheck)
+		r.b.WriteString("SET @sqlgen_b=")
+		r.b.Write(strconv.AppendUint(r.numBuf[:0], o.Batch, 10))
+		r.b.WriteString(";SET @sqlgen_p=")
+		r.num(mysqlPosCheck)
+		r.b.WriteString(";SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;")
+		for j, s := range o.Preamble {
+			r.b.WriteString("SET @sqlgen_p=")
+			r.num(mysqlPosPreamble - j)
+			r.b.WriteByte(';')
+			r.b.WriteString(s)
+			r.b.WriteByte(';')
+		}
+		r.batch.pre = len(o.Preamble)
+	}
 	r.b.WriteString("SET @sqlgen_p=-1;")
 	if hasFail {
 		r.b.WriteString("SET @sqlgen_f=-1;")
@@ -856,7 +1040,10 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 		} else {
 			r.b.WriteString("COMMIT;")
 		}
+	} else {
+		r.undoFailedGuard()
 	}
+	sumAt := r.b.Len()
 	if len(r.batch.sum) > 0 {
 		r.b.WriteString("SELECT ")
 		for i, c := range r.batch.sum {
@@ -894,6 +1081,7 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 		r.b.WriteByte(';')
 	}
 	r.batch.SQL = r.b.String()
+	r.batch.summary = r.batch.SQL[sumAt:]
 	for i := range ops {
 		ops[i].SQL = r.batch.SQL[r.spans[2*i]:r.spans[2*i+1]]
 	}

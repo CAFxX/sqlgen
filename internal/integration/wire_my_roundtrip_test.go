@@ -33,8 +33,8 @@ var myNetSeq atomic.Int64
 // pipelines) or the plain go-sql-driver (the sequential baseline). mutate may adjust the parsed config
 // (session parameters, ...). The pool has two connections so that the single-round-trip path is eligible
 // (it needs db.Conn); measure warms them, so connection establishment is never measured. On the
-// mysqlwire pool that connection's pipeline companion is opened right away too (myWarmCompanion), so a
-// measurement never includes opening it either.
+// mysqlwire pool the connection db hands out next also runs a first batch right away (myWarmPipeline), so a
+// measurement never includes what a connection's first batch costs once (its init query, the capability probe).
 func myOpenCounted(
 	t testing.TB, dsn string, wire bool, mutate func(*mysql.Config), snoops ...*snoop,
 ) (db *sql.DB, turns *atomic.Int64) {
@@ -77,16 +77,15 @@ func myOpenCounted(
 	db.SetMaxIdleConns(2) // and no limit on open ones, as in countingDB: no prepare runs in the background
 	t.Cleanup(func() { _ = db.Close() })
 	if wire {
-		myWarmCompanion(t, db)
+		myWarmPipeline(t, db)
 	}
 	return db, turns
 }
 
-// myWarmCompanion opens the pipeline companion of the connection db hands out next (database/sql reuses the
-// most recently returned idle connection) with a no-op batch sent to it directly (TCP, handshake, one init
-// query and, once per connector, the capability probe: what opening any pooled connection costs). The
-// caller's CacheStats are untouched. A server that cannot run batches has nothing to warm.
-func myWarmCompanion(t testing.TB, db *sql.DB) {
+// myWarmPipeline runs a no-op batch directly on the connection db hands out next (database/sql reuses the most
+// recently returned idle connection): its init query and, once per connector, the capability probe. The caller's
+// CacheStats are untouched. A server that cannot run batches has nothing to warm.
+func myWarmPipeline(t testing.TB, db *sql.DB) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -107,7 +106,7 @@ func myWarmCompanion(t testing.TB, db *sql.DB) {
 		}
 		return err
 	}); err != nil {
-		t.Fatalf("warming the pipeline companion: %v", err)
+		t.Fatalf("warming the pipeline path: %v", err)
 	}
 }
 
@@ -147,8 +146,8 @@ func mySnap(t testing.TB, db *sql.DB) string {
 
 // myConnID returns the CONNECTION_ID() of the session the pipelines of db run their statements on, read by a
 // one-operation PipelineTx with a statement cache of its own (the caller's CacheStats are untouched). On a
-// mysqlwire pool that is the pipeline companion of the pooled connection database/sql hands out next (the
-// most recently returned idle one); on a plain pool, that connection itself. The tests that compare two ids
+// mysqlwire pool and on a plain one, that of the pooled connection database/sql hands out next (the most recently
+// returned idle one). The tests that compare two ids
 // use db one pipeline at a time, so both name the session of the same pooled connection.
 func myConnID(t testing.TB, db *sql.DB) int64 {
 	t.Helper()
@@ -442,18 +441,16 @@ func TestRealEngineMySQLWirePipelineTxIsOneRoundTrip(t *testing.T) {
 }
 
 // A turnCase is one pipeline workload whose cost in network turns is pinned. userTx cases run on a
-// transaction the caller began (BEGIN is sent before the measurement window, COMMIT/ROLLBACK after it):
-// on the mysqlwire pool too they take the sequential path (its batches run on the companion connection,
-// which cannot see that transaction), so they cost what the sequential path costs.
+// transaction the caller began (BEGIN is sent before the measurement window, COMMIT/ROLLBACK after it).
 type myTurnCase struct {
 	name    string
 	userTx  bool
-	wire    int64 // exact turns on the single-round-trip path (userTx: none, the pipeline runs sequentially)
+	wire    int64 // exact turns on the single-round-trip path
 	seqMin  int64 // fewest turns on the sequential path (0: only reported)
 	run     func(ctx context.Context, q *myq.Queries) error
 	wantErr func(error) bool // nil: must succeed
-	// undone is the number of Try blocks the pipeline rolls back: each costs MySQL, which cannot prepare
-	// ROLLBACK TO SAVEPOINT, one more turn.
+	// undone is the number of Try blocks the pipeline rolls back, or of operations whose failed assertion it undoes
+	// in a transaction the caller began: each costs MySQL, which cannot prepare ROLLBACK TO SAVEPOINT, one more turn.
 	undone int64
 }
 
@@ -531,20 +528,20 @@ func myTurnCases() []myTurnCase {
 		{"PipelineTx, duplicate key mid-batch", false, 2, 0, ptx(dupKey), duplicateKey, 0},
 		{"standalone Flush, failed assertion", false, 1, 0, flush(failAssert), myIsAssertion, 0},
 		{"standalone Flush, duplicate key mid-batch", false, 2, 0, flush(dupKey), duplicateKey, 0},
-		// a transaction the caller began: the sequential path on both pools (a statement each: the read, then
-		// the update of the taken branch)
-		{"user-managed tx Flush", true, 0, 2, flush(ok), nil, 0},
-		{"user-managed tx Flush, failed assertion", true, 0, 2, flush(failAssert), myIsAssertion, 0},
-		{"user-managed tx Flush, Abort in a taken branch", true, 0, 2, flush(abort), isStop, 0},
-		{"user-managed tx Flush, duplicate key mid-batch", true, 0, 2, flush(dupKey), duplicateKey, 0},
+		// a transaction the caller began: one turn as well, but the failed assertion's operation is undone (one more
+		// turn on MySQL) and a database error costs the recovery turn (SELECT @sqlgen_p)
+		{"user-managed tx Flush", true, 1, 2, flush(ok), nil, 0},
+		{"user-managed tx Flush, failed assertion", true, 1, 2, flush(failAssert), myIsAssertion, 1},
+		{"user-managed tx Flush, Abort in a taken branch", true, 1, 2, flush(abort), isStop, 0},
+		{"user-managed tx Flush, duplicate key mid-batch", true, 2, 2, flush(dupKey), duplicateKey, 0},
 	}
 }
 
 // Failure and Flush variants of the pipelines have a fixed price too: a failed assertion or an Abort in a
 // transaction of the pipeline's own is still one turn (it is not a server error: the batch rolls itself
 // back and says which operation failed); a database error costs the batch plus ONE recovery turn
-// (ROLLBACK; SELECT @sqlgen_p). In a transaction the caller began the pipeline runs on the sequential path
-// on the mysqlwire pool as well, and costs at least what it costs on the plain driver's.
+// (ROLLBACK; SELECT @sqlgen_p). In a transaction the caller began the same holds, except that the operation whose
+// assertion failed is undone, which MySQL does in a turn of its own.
 func TestRealEngineMySQLWireTurnCountsOfFlushAndFailurePaths(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -580,7 +577,7 @@ func TestRealEngineMySQLWireTurnCountsOfFlushAndFailurePaths(t *testing.T) {
 					if c.wantErr == nil && runErr != nil || c.wantErr != nil && (runErr == nil || !c.wantErr(runErr)) {
 						t.Fatalf("%s (wire=%v): err = %v", c.name, wire, runErr)
 					}
-					if wire && !c.userTx {
+					if wire {
 						if want := c.wireTurns(e); n != want {
 							t.Errorf("%s: wire path cost %d turn(s) (round %d), want exactly %d",
 								c.name, n, round, want)
@@ -595,14 +592,8 @@ func TestRealEngineMySQLWireTurnCountsOfFlushAndFailurePaths(t *testing.T) {
 				}
 			}
 			st := q.CacheStats()
-			userTx := 0
-			for _, c := range myTurnCases() {
-				if c.userTx {
-					userTx += 2 // rounds
-				}
-			}
-			if wire && st.SequentialPipelines != uint64(userTx) {
-				t.Errorf("only the %d pipelines in a transaction of the caller may run sequentially: %+v", userTx, st)
+			if wire && st.SequentialPipelines != 0 {
+				t.Errorf("a pipeline ran sequentially on the mysqlwire pool: %+v", st)
 			}
 			if !wire && st.WirePipelines != 0 {
 				t.Errorf("sequential baseline used the wire path: %+v", st)
@@ -664,6 +655,157 @@ func TestRealEngineMySQLWireConnectionStaysOneTurnAfterFailures(t *testing.T) {
 		t.Logf("TURNS %-12s the caller's own COMMIT after a pipeline in a user-managed tx = %d turn(s)", e.name, commit)
 		if commit != 1 {
 			t.Fatalf("COMMIT cost %d turns", commit)
+		}
+	})
+}
+
+// myTxTurnCase is a pipeline in a transaction, BEGIN and COMMIT included in what is measured: the transaction is
+// sqlgen's (InTx, sqlgen.DB.InTx) or the caller's (WithTx). want is the exact number of turns on the mysqlwire pool,
+// what pgxwire takes for the same work: BEGIN, one turn per flush, one per statement outside a pipeline, COMMIT.
+type myTxTurnCase struct {
+	name string
+	want int64
+	run  myTxRun
+}
+
+// myTxRun runs a workload on the pool wdb, through myq (q) or the handle API (d).
+type myTxRun = func(ctx context.Context, wdb *sql.DB, q *myq.Queries, d *sqlgen.DB) error
+
+func myTxTurnCases() []myTxTurnCase {
+	twoOps := func(p *myq.Pipeline) {
+		p.AddScoreOne(1, 1).AssertRows(1)
+		p.AddScoreOne(1, 2)
+	}
+	fiveOps := func(p *myq.Pipeline) {
+		for i := int64(1); i <= 4; i++ {
+			p.AddScoreOne(1, i).AssertRows(1)
+		}
+		p.GetItem(1).AssertFound()
+	}
+	withTx := func(build func(p *myq.Pipeline)) myTxRun {
+		return func(ctx context.Context, wdb *sql.DB, q *myq.Queries, _ *sqlgen.DB) error {
+			tx, err := wdb.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			p := q.WithTx(tx).Pipeline(ctx)
+			build(p)
+			if err := p.Flush(); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			return tx.Commit()
+		}
+	}
+	errStop := errors.New("never taken")
+	run := func(build func(p *myq.Pipeline)) func(p *sqlgen.Pipeline) {
+		return func(p *sqlgen.Pipeline) { build(myq.WrapPipeline(p)) }
+	}
+	return []myTxTurnCase{
+		{"InTx{flush of 2 operations}", 3, func(ctx context.Context, _ *sql.DB, q *myq.Queries, _ *sqlgen.DB) error {
+			return q.InTx(ctx, nil, func(q *myq.Queries) error {
+				p := q.Pipeline(ctx)
+				twoOps(p)
+				return p.Flush()
+			})
+		}},
+		{"InTx{flush of a read; flush with an If-guarded Abort; assertion}", 4, func(
+			ctx context.Context, _ *sql.DB, q *myq.Queries, _ *sqlgen.DB,
+		) error {
+			return q.InTx(ctx, nil, func(q *myq.Queries) error {
+				p := q.Pipeline(ctx)
+				p.GetItem(1).AssertFound()
+				if err := p.Flush(); err != nil {
+					return err
+				}
+				p = q.Pipeline(ctx)
+				g := p.GetItem(999)
+				p.If(g.Found(), func(p *myq.Pipeline) { p.Abort(errStop) })
+				p.AddScoreOne(1, 1).AssertRows(1)
+				return p.Flush()
+			})
+		}},
+		{"WithTx pipeline of 2 operations", 3, withTx(twoOps)},
+		{"WithTx pipeline of 5 operations", 3, withTx(fiveOps)},
+		{"InTx{PipelineTx}", 3, func(ctx context.Context, _ *sql.DB, q *myq.Queries, _ *sqlgen.DB) error {
+			return q.InTx(ctx, nil, func(q *myq.Queries) error {
+				return q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { twoOps(p); return nil })
+			})
+		}},
+		{"sqlgen.DB InTx{Run}", 3, func(ctx context.Context, _ *sql.DB, _ *myq.Queries, d *sqlgen.DB) error {
+			return d.InTx(ctx, func(tx *sqlgen.Tx) error { return tx.Run(ctx, run(fiveOps)) })
+		}},
+		{"sqlgen.DB InTx{nested InTx{Run}}", 3, func(
+			ctx context.Context, _ *sql.DB, _ *myq.Queries, d *sqlgen.DB,
+		) error {
+			return d.InTx(ctx, func(tx *sqlgen.Tx) error {
+				return tx.InTx(ctx, func(tx *sqlgen.Tx) error { return tx.Run(ctx, run(twoOps)) })
+			})
+		}},
+		{"sqlgen.DB InTx{Run; nested InTx{Run}; Run}", 5, func(
+			ctx context.Context, _ *sql.DB, _ *myq.Queries, d *sqlgen.DB,
+		) error {
+			return d.InTx(ctx, func(tx *sqlgen.Tx) error {
+				if err := tx.Run(ctx, run(twoOps)); err != nil {
+					return err
+				}
+				if err := tx.InTx(ctx, func(tx *sqlgen.Tx) error { return tx.Run(ctx, run(twoOps)) }); err != nil {
+					return err
+				}
+				return tx.Run(ctx, run(fiveOps))
+			})
+		}},
+	}
+}
+
+// A pipeline in a transaction is one turn on the mysqlwire pool, whoever began the transaction: sqlgen's InTx and
+// Tx.Run, a nested transaction (its savepoint travels with the batch), a PipelineTx nested in InTx, and a
+// transaction of the caller's. The plain driver's pool, the sequential baseline, takes a turn per statement.
+func TestRealEngineMySQLWireTransactionTurns(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isMySQL() {
+			t.Skip("MySQL-protocol engines only")
+		}
+		seedItems(t, db)
+		ctx := ctxT(t)
+		cost := map[string][2]int64{} // name -> [sequential, wire] (warmed)
+		for wi, wire := range []bool{false, true} {
+			wdb, turns := myOpenCounted(t, e.dsn, wire, nil)
+			q := myq.New(wdb)
+			d := sqlgen.Open(wdb)
+			for _, c := range myTxTurnCases() {
+				myReseed(t, db)
+				var first, warmed int64
+				for round := 0; round < 2; round++ {
+					var err error
+					n := measure(t, wdb, turns, func() { err = c.run(ctx, wdb, q, d) })
+					if err != nil {
+						t.Fatalf("%s (wire=%v): %v", c.name, wire, err)
+					}
+					first, warmed = warmed, n
+				}
+				r := cost[c.name]
+				r[wi] = warmed
+				cost[c.name] = r
+				if wire && warmed != c.want {
+					t.Errorf("%s: %d turns (first-seen %d), want %d", c.name, warmed, first, c.want)
+				}
+				if !wire && warmed <= c.want {
+					t.Errorf("%s: the sequential baseline took %d turns, no more than the wire path's %d",
+						c.name, warmed, c.want)
+				}
+			}
+			for _, st := range []sqlgen.CacheStats{q.CacheStats(), d.CacheStats()} {
+				if wire && st.SequentialPipelines != 0 {
+					t.Errorf("a pipeline in a transaction ran sequentially on the mysqlwire pool: %+v", st)
+				}
+			}
+			q.Close()
+			_ = d.Close()
+		}
+		for _, c := range myTxTurnCases() {
+			t.Logf("TURNS %-12s %-52s | wire=%d | sequential=%d", e.name, c.name, cost[c.name][1], cost[c.name][0])
 		}
 	})
 }

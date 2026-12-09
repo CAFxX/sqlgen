@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -21,9 +22,15 @@ import (
 // text as ONE statement, so "SELECT 1; DROP TABLE t" is a syntax error instead of two statements.
 const clientMultiStatements = 1 << 16
 
+// The commands of the protocol that carry a statement's text.
+const (
+	comQuery       = 3    // the text protocol
+	comStmtPrepare = 0x16 // a server-side prepared statement
+)
+
 // fakeServer speaks just enough of the MySQL protocol for go-sql-driver to connect: the handshake (any
-// password is accepted), COM_PING, COM_QUIT, and an error for every query. It records, per connection,
-// the capabilities the client asked for and when the connection was closed.
+// password is accepted), COM_PING, COM_QUIT, and an error for every statement. It records, per connection,
+// the capabilities the client asked for, the statements it sent and when the connection was closed.
 type fakeServer struct {
 	ln    net.Listener
 	mu    sync.Mutex
@@ -31,8 +38,14 @@ type fakeServer struct {
 }
 
 type fakeSession struct {
-	flags  uint32
-	closed chan struct{}
+	flags      uint32
+	statements []fakeStatement // guarded by the server's mu
+	closed     chan struct{}
+}
+
+type fakeStatement struct {
+	command byte
+	text    string
 }
 
 func startFakeServer(t *testing.T) *fakeServer {
@@ -110,7 +123,10 @@ func (s *fakeServer) serve(c net.Conn) {
 			return
 		}
 		reply := ok
-		if cmd[0] == 3 { // COM_QUERY: refused, so a companion finds the server not capable
+		if cmd[0] == comQuery || cmd[0] == comStmtPrepare { // refused: the server is found not to run pipelines
+			s.mu.Lock()
+			sess.statements = append(sess.statements, fakeStatement{cmd[0], string(cmd[1:])})
+			s.mu.Unlock()
 			reply = append([]byte{0xff, 0xa9, 0x04}, "#HY000fake: no queries here"...) // error 1193
 		}
 		if writePacket(c, 1, reply) != nil {
@@ -129,71 +145,147 @@ func waitClosed(t *testing.T, s *fakeSession) {
 	}
 }
 
-// The pooled connections keep the configuration as given (multiStatements off unless the DSN turns it on),
-// a pipeline's companion has it on, the caller's config is not modified, and closing the *sql.DB closes
-// both kinds of connection.
-func TestPooledConnectionsKeepTheirMultiStatementsSetting(t *testing.T) {
+func (s *fakeServer) statements(sess *fakeSession) []fakeStatement {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(sess.statements)
+}
+
+// Every pooled connection negotiates multiStatements, which the batches need, and there is no other connection. A
+// caller's text that could stack statements reaches the server as a prepared statement, which it runs as one
+// statement or refuses, unless the caller's own configuration allows several. That configuration is not modified,
+// and closing the *sql.DB closes the connection.
+func TestPooledConnectionsKeepStatementsSingle(t *testing.T) {
 	t.Parallel()
-	srv := startFakeServer(t)
-	ctx := context.Background()
-	open := []struct {
-		name      string
-		open      func() (*sql.DB, error)
-		userMulti bool
-	}{
-		{"OpenDB, default", func() (*sql.DB, error) { return OpenDB("u:p@tcp(" + srv.ln.Addr().String() + ")/db") }, false},
-		{"OpenDB, multiStatements=true", func() (*sql.DB, error) {
-			return OpenDB("u:p@tcp(" + srv.ln.Addr().String() + ")/db?multiStatements=true")
-		}, true},
-		{"Connector", func() (*sql.DB, error) {
-			cfg := mysql.NewConfig()
-			cfg.Net, cfg.Addr = "tcp", srv.ln.Addr().String()
-			c, err := Connector(cfg)
-			if cfg.MultiStatements {
-				return nil, errors.New("Connector modified the caller's config")
-			}
-			if err != nil {
-				return nil, err
-			}
-			return sql.OpenDB(c), nil
-		}, false},
+	dsn := func(params string) func(addr string) (*sql.DB, error) {
+		return func(addr string) (*sql.DB, error) { return OpenDB("u:p@tcp(" + addr + ")/db" + params) }
 	}
-	for i, tc := range open {
+	fromConfig := func(addr string) (*sql.DB, error) {
+		cfg := mysql.NewConfig()
+		cfg.Net, cfg.Addr = "tcp", addr
+		c, err := Connector(cfg)
+		if cfg.MultiStatements {
+			return nil, errors.New("Connector modified the caller's config")
+		}
+		if err != nil {
+			return nil, err
+		}
+		return sql.OpenDB(c), nil
+	}
+	for _, tc := range []struct {
+		name               string
+		open               func(addr string) (*sql.DB, error)
+		multi, interpolate bool
+	}{
+		{"OpenDB", dsn(""), false, false},
+		{"OpenDB, multiStatements=true", dsn("?multiStatements=true"), true, false},
+		{"Connector", fromConfig, false, false},
+		{"interpolateParams=true", dsn("?interpolateParams=true"), false, true},
+		{"interpolateParams and multiStatements", dsn("?interpolateParams=true&multiStatements=true"), true, true},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := tc.open()
+			t.Parallel()
+			ctx := context.Background()
+			srv := startFakeServer(t)
+			db, err := tc.open(srv.ln.Addr().String())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := db.PingContext(ctx); err != nil {
-				t.Fatal(err)
-			}
+			defer func() { _ = db.Close() }()
+			db.SetMaxOpenConns(1)
 			conn, err := db.Conn(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = conn.Raw(func(dc any) error {
-				return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, nil)
-			})
+			err = conn.Raw(func(dc any) error { return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, nil) })
 			if !errors.Is(err, genrt.ErrWireNotApplicable) {
 				t.Fatalf("a server that refuses the session facts must decline the pipeline: %v", err)
 			}
 			_ = conn.Close()
-			ss := srv.sessions()[2*i:]
-			if len(ss) != 2 {
-				t.Fatalf("%d connections, want the pooled one and its companion", len(ss))
+			ss := srv.sessions()
+			if len(ss) != 1 || ss[0].flags&clientMultiStatements == 0 {
+				t.Fatalf("%d connections, want one with multiStatements", len(ss))
 			}
-			if got := ss[0].flags&clientMultiStatements != 0; got != tc.userMulti {
-				t.Fatalf("pooled connection: multiStatements = %v, want %v", got, tc.userMulti)
+
+			// what the server receives for each statement of the caller's
+			type sent struct {
+				query string
+				args  []any
+				want  fakeStatement
 			}
-			if ss[1].flags&clientMultiStatements == 0 {
-				t.Fatal("the companion must have multiStatements")
+			text := func(q string) fakeStatement { return fakeStatement{comQuery, q} }
+			prepared := func(q string) fakeStatement { return fakeStatement{comStmtPrepare, q} }
+			stacked := prepared("DO 0; DO 0")
+			if tc.multi {
+				stacked = text("DO 0; DO 0")
 			}
-			// the companion of a server that cannot run pipelines is closed at once
-			waitClosed(t, ss[1])
+			unsafe, safe := prepared("DO ?"), prepared("DO ?") // bound by the server
+			if tc.interpolate {
+				safe = text("DO 'ab'")
+				if tc.multi {
+					unsafe = text("DO 'a;b'")
+				}
+			}
+			cases := []sent{
+				{"DO 0;", nil, text("DO 0;")},
+				{"DO 0; DO 0", nil, stacked},
+				{"DO ?", []any{"a;b"}, unsafe},
+				{"DO ?", []any{"ab"}, safe},
+			}
+			run := map[string]func(sent) error{
+				"Exec": func(c sent) error { _, err := db.ExecContext(ctx, c.query, c.args...); return err },
+				"Query": func(c sent) error {
+					rows, err := db.QueryContext(ctx, c.query, c.args...)
+					if err == nil {
+						err = errors.Join(errors.New("no error"), rows.Close())
+					}
+					return err
+				},
+			}
+			for method, do := range run {
+				for _, c := range cases {
+					before := len(srv.statements(ss[0]))
+					var me *mysql.MySQLError
+					if err := do(c); !errors.As(err, &me) || me.Number != 1193 {
+						t.Fatalf("%s %q: %v", method, c.query, err)
+					}
+					if got := srv.statements(ss[0])[before:]; !slices.Equal(got, []fakeStatement{c.want}) {
+						t.Errorf("%s %q %v: the server received %v, want %v", method, c.query, c.args, got, c.want)
+					}
+				}
+			}
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
 			waitClosed(t, ss[0])
 		})
+	}
+}
+
+// Through sql.Conn.Raw a pooled connection is the sqlgen.WrapConnector wrapper, which forwards what Connector says.
+func TestRawConnectionImplementsWhatConnectorDocuments(t *testing.T) {
+	t.Parallel()
+	srv := startFakeServer(t)
+	db, err := OpenDB("u:p@tcp(" + srv.ln.Addr().String() + ")/db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	err = conn.Raw(func(dc any) error {
+		if _, ok := dc.(wire.TxPipeliner); !ok {
+			t.Errorf("%T is not a wire.TxPipeliner", dc)
+		}
+		if _, ok := dc.(wire.Pipeliner); !ok {
+			t.Errorf("%T is not a wire.Pipeliner", dc)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

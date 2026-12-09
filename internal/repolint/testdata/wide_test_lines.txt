@@ -19,7 +19,7 @@
 15 genrt/commit_test.go
 9 genrt/compound_cond_test.go
 1 genrt/condof_test.go
-2 genrt/fallback_test.go
+1 genrt/fallback_test.go
 3 genrt/forward_estimate_test.go
 29 genrt/forward_render_test.go
 7 genrt/forward_seq_test.go
@@ -28,7 +28,7 @@
 3 genrt/lastid_test.go
 18 genrt/mysql_cond_model_test.go
 3 genrt/mysql_wire_delete_returning_test.go
-59 genrt/mysql_wire_test.go
+58 genrt/mysql_wire_test.go
 48 genrt/nested_test.go
 1 genrt/noop_fallback_test.go
 4 genrt/one_rows_test.go
@@ -115,14 +115,14 @@
 3 internal/integration/keyset_kspg_test.go
 3 internal/integration/keyset_kssl_test.go
 6 internal/integration/lexing_differential_test.go
-33 internal/integration/nested_test.go
+32 internal/integration/nested_test.go
 1 internal/integration/order_wide_test.go
 5 internal/integration/retry_test.go
 4 internal/integration/rows_deadlock_test.go
 5 internal/integration/scalar_test.go
 10 internal/integration/schema_change_test.go
 5 internal/integration/suite_test.go
-6 internal/integration/try_test.go
+5 internal/integration/try_test.go
 11 internal/integration/try_wire_test.go
 10 internal/integration/txsafety_test.go
 1 internal/integration/values_join_test.go
@@ -140,8 +140,8 @@
 7 internal/integration/wire_my_args_test.go
 3 internal/integration/wire_my_bench_test.go
 9 internal/integration/wire_my_cond_test.go
-28 internal/integration/wire_my_failure_test.go
-12 internal/integration/wire_my_guard_test.go
+27 internal/integration/wire_my_failure_test.go
+11 internal/integration/wire_my_guard_test.go
 24 internal/integration/wire_my_test.go
 22 internal/integration/wire_my_usertx_test.go
 4 internal/integration/wire_one_rows_test.go
@@ -165,9 +165,8 @@
 2 seq_test.go
 2 shared_handle_test.go
 16 surface_test.go
-1 wire/mysqlwire/handshake_test.go
-62 wire/mysqlwire/internal_test.go
-42 wire/mysqlwire/mysqlwire_test.go
+39 wire/mysqlwire/internal_test.go
+39 wire/mysqlwire/mysqlwire_test.go
 4 wire/pgxwire/args_test.go
 11 wire/pgxwire/commit_confirmed_test.go
 1 wire/pgxwire/describe_test.go

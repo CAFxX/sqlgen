@@ -247,11 +247,15 @@ func mkOp(sd shapeDesc, gates []BranchGate, dec OpDecorators) PipelineOp {
 	return PipelineOp{Desc: sd.desc, Input: in, Decorators: dec, Args: shapeArgs(sd.args), HasResultCols: sd.hasRes}
 }
 
+// mysqlInTxCheck is how a batch in a transaction the caller began starts.
+const mysqlInTxCheck = mysqlAutocommitCheck +
+	"SET @sqlgen_b=0;SET @sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;"
+
 var (
 	sqlgenVarRe = regexp.MustCompile(`@sqlgen_[a-z]+[0-9]*`)
 	setVarRe    = regexp.MustCompile(`^SET (@sqlgen_[a-z]+[0-9]*)=(.*)$`)
 	prepareRe   = regexp.MustCompile(`^PREPARE|^EXECUTE|^DEALLOCATE`)
-	savepointRe = regexp.MustCompile(`^SAVEPOINT sqlgen_sp(\d+)$`)
+	savepointRe = regexp.MustCompile(`^SAVEPOINT sqlgen_sp_a\d+_(\d+)$`)
 	summaryRe   = regexp.MustCompile(`^SELECT (@sqlgen_.*)$`)
 )
 
@@ -266,6 +270,15 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 	nAssign := map[string]int{}
 	savepoints := map[int]bool{}
 	begins, commits := 0, 0
+	if inTx {
+		// the check of autocommit, the batch's name and the check that the transaction is open come first
+		if len(stmts) < 5 || stmts[0]+";" != mysqlAutocommitCheck || !strings.HasPrefix(stmts[1], "SET @sqlgen_b=") ||
+			stmts[2] != "SET @sqlgen_p=-2" || stmts[3] != "SAVEPOINT sqlgen_sp_tx" ||
+			stmts[4] != "RELEASE SAVEPOINT sqlgen_sp_tx" {
+			t.Errorf("%s: a batch in the caller's transaction must start by checking that it is open:\n%s", name, b.SQL)
+		}
+		stmts = stmts[5:]
+	}
 	if stmts[0] != "SET @sqlgen_p=-1" {
 		t.Errorf("%s: the batch must start by resetting @sqlgen_p:\n%s", name, b.SQL)
 	}
@@ -304,7 +317,7 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 				}
 			}
 		}
-		if inTx && (prepareRe.MatchString(s) || s == "COMMIT" || s == "ROLLBACK") {
+		if inTx && (s == "COMMIT" || s == "ROLLBACK" || strings.Contains(s, "'COMMIT'") || strings.Contains(s, "'ROLLBACK'")) {
 			t.Errorf("%s: a batch inside the caller's transaction must not end it: %s", name, s)
 		}
 	}
@@ -325,7 +338,7 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 		if op.HasResultCols && !op.Decorators.IsAbort {
 			wantSets++
 		}
-		_, hasSP := b.savepoint(i)
+		hasSP := b.flags[i]&opSavepoint != 0
 		if want := inTx && op.Decorators.AssertRows >= 0 && !op.Decorators.IsAbort; hasSP != want || savepoints[i] != want {
 			t.Errorf("%s: op %d savepoint = %v/%v, want %v", name, i, hasSP, savepoints[i], want)
 		}
@@ -566,37 +579,140 @@ func TestMySQLGoldenShapes(t *testing.T) {
 
 	t.Run("inside the caller's transaction", func(t *testing.T) {
 		t.Parallel()
-		ops := []PipelineOp{mkOp(descs["update-no-where"], nil, OpDecorators{AssertRows: 2})}
-		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
+		// An Abort (no savepoint: it writes nothing), a plain update and two asserted ones (a savepoint each), with
+		// the preamble of a nested transaction.
+		abort := PipelineOp{
+			Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: errors.New("stop"),
+			Input: RenderInput{BranchGates: []BranchGate{{CondID: 4, WantTrue: false}}},
+		}
+		ops := func() []PipelineOp {
+			return []PipelineOp{
+				mkOp(descs["update-no-where"], nil, OpDecorators{AssertRows: 2}),
+				abort,
+				mkOp(descs["update-no-where"], nil, OpDecorators{AssertRows: -1}),
+				mkOp(descs["update-no-where"], nil, OpDecorators{AssertRows: 0}),
+			}
+		}
+		const head = mysqlAutocommitCheck +
+			"SET @sqlgen_b=7;SET @sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;" +
+			"SET @sqlgen_p=-3;RELEASE SAVEPOINT sqlgen_sp1_1;SET @sqlgen_p=-4;SAVEPOINT sqlgen_sp1_2;" +
+			"SET @sqlgen_p=-1;SET @sqlgen_f=-1;" +
+			"SET @sqlgen_p=0;SAVEPOINT sqlgen_sp_a7_0;UPDATE t SET status = 7;SET @sqlgen_n0=ROW_COUNT();" +
+			"SET @sqlgen_f=IF(@sqlgen_f<0 AND (1) AND NOT (@sqlgen_n0<=>2),0,@sqlgen_f);" +
+			"SET @sqlgen_p=1;SET @sqlgen_f=IF(@sqlgen_f<0 AND (@sqlgen_c4=0),1,@sqlgen_f);" +
+			"SET @sqlgen_p=2;UPDATE t SET status = 7 WHERE @sqlgen_f<0;SET @sqlgen_n2=ROW_COUNT();" +
+			"SET @sqlgen_p=3;SAVEPOINT sqlgen_sp_a7_3;" +
+			"UPDATE t SET status = 7 WHERE @sqlgen_f<0;SET @sqlgen_n3=ROW_COUNT();" +
+			"SET @sqlgen_f=IF(@sqlgen_f<0 AND (1) AND NOT (@sqlgen_n3<=>0),3,@sqlgen_f);" +
+			"SET @sqlgen_p=4;SET @sqlgen_q=CASE @sqlgen_f WHEN 0 THEN '%s' WHEN 3 THEN '%s' ELSE 'DO 0' END;" +
+			"PREPARE sqlgen_s FROM @sqlgen_q;EXECUTE sqlgen_s;DEALLOCATE PREPARE sqlgen_s;" +
+			"RELEASE SAVEPOINT sqlgen_sp_a7_0;"
+		const summary = "SELECT @sqlgen_f,@sqlgen_n0,@sqlgen_n2,@sqlgen_n3;"
+		pre := []string{"RELEASE SAVEPOINT sqlgen_sp1_1", "SAVEPOINT sqlgen_sp1_2"}
+		for _, prepares := range []bool{true, false} {
+			f := *fl
+			f.PreparesSavepoints = prepares
+			b, err := RenderMySQLBatch(ops(), MySQLRenderOptions{Flavor: &f, InTx: true, Preamble: pre, Batch: 7})
+			if err != nil {
+				t.Fatal(err)
+			}
+			undo0, undo3 := "ROLLBACK TO SAVEPOINT sqlgen_sp_a7_0", "ROLLBACK TO SAVEPOINT sqlgen_sp_a7_3"
+			if !prepares {
+				if !strings.HasPrefix(b.guardMarker, mysqlTryMarker) {
+					t.Fatalf("marker %q", b.guardMarker)
+				}
+				undo0, undo3 = b.guardMarker+"0", b.guardMarker+"3"
+			}
+			if want := fmt.Sprintf(head, undo0, undo3) + summary; b.SQL != want {
+				t.Fatalf("prepares=%v: got\n%s\nwant\n%s", prepares, b.SQL, want)
+			}
+			if b.OwnsTx() || !b.UsesPrepare() || b.CommitPos() != 4 {
+				t.Fatal("a batch in the caller's transaction owns nothing and ends through a prepared statement")
+			}
+			// Where the batch stopped says how much of the preamble ran, and whether the transaction was open.
+			for p, want := range map[int]int{-2: 0, -3: 0, -4: 1, -5: 2, -1: 2, 0: 2, 4: 2} {
+				if got := b.PreambleDone(p); got != want {
+					t.Errorf("PreambleDone(%d) = %d, want %d", p, got, want)
+				}
+				if b.NotInTx(p) != (p == -2) {
+					t.Errorf("NotInTx(%d)", p)
+				}
+			}
+			// The recovery's @sqlgen_b names this batch only when it began to run.
+			for _, c := range []struct {
+				v    any
+				want bool
+			}{{int64(7), true}, {[]byte("7"), true}, {int64(6), false}, {int64(-7), false}, {nil, false}, {"x", false}} {
+				if b.RecoveryRan(c.v) != c.want {
+					t.Errorf("RecoveryRan(%#v) != %v", c.v, c.want)
+				}
+			}
+			if got, want := b.RecoverySQL(-1), "SELECT @sqlgen_p,@sqlgen_b;DEALLOCATE PREPARE sqlgen_s;"; got != want {
+				t.Fatalf("recovery %q, want %q", got, want)
+			}
+			want := "ROLLBACK TO SAVEPOINT sqlgen_sp_a7_3;RELEASE SAVEPOINT sqlgen_sp_a7_0;" + summary
+			if got := b.RecoverySQL(3); got != want {
+				t.Fatalf("recovery of a raised guard %q, want %q", got, want)
+			}
+			// Only the marker of an operation with a savepoint, quoted as the server quotes it, is a raised guard.
+			raised := func(n uint16, msg string) int {
+				op, ok := b.GuardRaised(n, msg)
+				if !ok {
+					return -1
+				}
+				return op
+			}
+			near := func(s string) string { return "You have an error in your SQL syntax; near '" + s + "' at line 1" }
+			if prepares {
+				if raised(1064, near(mysqlTryMarker+"x:3")) != -1 {
+					t.Fatal("a batch that prepares its undo raises nothing")
+				}
+				continue
+			}
+			for msg, want := range map[string]int{
+				near(b.guardMarker + "3"): 3, near(b.guardMarker + "0"): 0, near(b.guardMarker + "1"): -1,
+				near(b.guardMarker + "9"): -1, near("sg:other:3"): -1, near(b.guardMarker + "03"): -1,
+			} {
+				if got := raised(1064, msg); got != want {
+					t.Errorf("GuardRaised(%q) = %d, want %d", msg, got, want)
+				}
+			}
+			if raised(1146, near(b.guardMarker+"3")) != -1 {
+				t.Fatal("only a syntax error is a raised guard")
+			}
+		}
+		// Without an assertion there is nothing to undo, and the batch ends with its summary.
+		b, err := RenderMySQLBatch([]PipelineOp{abort}, MySQLRenderOptions{Flavor: fl, InTx: true})
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "SET @sqlgen_p=-1;SET @sqlgen_f=-1;SET @sqlgen_p=0;SAVEPOINT sqlgen_sp0;UPDATE t SET status = 7;SET @sqlgen_n0=ROW_COUNT();" +
-			"SET @sqlgen_f=IF(@sqlgen_f<0 AND (1) AND NOT (@sqlgen_n0<=>2),0,@sqlgen_f);SELECT @sqlgen_f,@sqlgen_n0;"
-		if b.SQL != want {
+		want := mysqlInTxCheck + "SET @sqlgen_p=-1;SET @sqlgen_f=-1;" +
+			"SET @sqlgen_p=0;SET @sqlgen_f=IF(@sqlgen_f<0 AND (@sqlgen_c4=0),0,@sqlgen_f);" +
+			"SET @sqlgen_p=1;SELECT @sqlgen_f;"
+		if b.SQL != want || b.UsesPrepare() || b.PreambleDone(-1) != 0 {
 			t.Fatalf("got\n%s\nwant\n%s", b.SQL, want)
 		}
-		if sp, ok := b.savepoint(0); !ok || sp != "sqlgen_sp0" {
-			t.Fatalf("savepoint = %q %v", sp, ok)
+		if got := b.RecoverySQL(-1); got != "SELECT @sqlgen_p,@sqlgen_b;" {
+			t.Fatalf("recovery %q", got)
 		}
-		if _, ok := b.savepoint(5); ok {
-			t.Fatal("savepoint of an unknown operation")
-		}
-		if b.own || b.UsesPrepare() {
-			t.Fatal("a batch in the caller's transaction owns nothing")
+		if _, err := RenderMySQLBatch([]PipelineOp{abort}, MySQLRenderOptions{Flavor: fl, Preamble: pre}); err == nil {
+			t.Fatal("a preamble outside a transaction the caller began")
 		}
 	})
 
-	t.Run("an Abort is only a gated failure record", func(t *testing.T) {
+	t.Run("own transaction recovery rolls back", func(t *testing.T) {
 		t.Parallel()
-		ops := []PipelineOp{{Decorators: OpDecorators{AssertRows: -1, IsAbort: true}, AbortErr: errors.New("stop"), Input: RenderInput{BranchGates: []BranchGate{{CondID: 4, WantTrue: false}}}}}
-		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, InTx: true})
+		op := mkOp(descs["update-no-where"], nil, OpDecorators{AssertRows: 1})
+		b, err := RenderMySQLBatch([]PipelineOp{op}, MySQLRenderOptions{Flavor: fl})
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "SET @sqlgen_p=-1;SET @sqlgen_f=-1;SET @sqlgen_p=0;SET @sqlgen_f=IF(@sqlgen_f<0 AND (@sqlgen_c4=0),0,@sqlgen_f);SELECT @sqlgen_f;"
-		if b.SQL != want {
-			t.Fatalf("got\n%s\nwant\n%s", b.SQL, want)
+		want := "ROLLBACK;SELECT @sqlgen_p;DEALLOCATE PREPARE sqlgen_s;"
+		if got := b.RecoverySQL(-1); got != want || !b.OwnsTx() || b.NotInTx(-2) {
+			t.Fatalf("recovery %q, want %q", got, want)
+		}
+		if _, ok := b.GuardRaised(1064, "near '"+mysqlTryMarker+"x:0'"); ok {
+			t.Fatal("an own-transaction batch raises no guard")
 		}
 	})
 
@@ -693,7 +809,7 @@ func TestMySQLReturning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if b.SQL != "SET @sqlgen_p=-1;SET @sqlgen_p=0;INSERT INTO t (id) VALUES (3) RETURNING id;" || b.TrimColumns(0) != 0 {
+		if b.SQL != mysqlInTxCheck+"SET @sqlgen_p=-1;SET @sqlgen_p=0;INSERT INTO t (id) VALUES (3) RETURNING id;SET @sqlgen_p=1;" || b.TrimColumns(0) != 0 {
 			t.Fatalf("got %q trim=%v", b.SQL, b.TrimColumns(0))
 		}
 	})
@@ -704,7 +820,7 @@ func TestMySQLReturning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "SET @sqlgen_p=0;SAVEPOINT sqlgen_sp0;SET @sqlgen_k=0;INSERT INTO t (id) VALUES (3) RETURNING id, (@sqlgen_k:=@sqlgen_k+1);SET @sqlgen_n0=@sqlgen_k;"
+		want := "SET @sqlgen_p=0;SAVEPOINT sqlgen_sp_a0_0;SET @sqlgen_k=0;INSERT INTO t (id) VALUES (3) RETURNING id, (@sqlgen_k:=@sqlgen_k+1);SET @sqlgen_n0=@sqlgen_k;"
 		if !strings.Contains(b.SQL, want) || b.TrimColumns(0) != 1 {
 			t.Fatalf("got %q trim=%v", b.SQL, b.TrimColumns(0))
 		}
@@ -953,12 +1069,4 @@ func BenchmarkRenderMySQLBatch(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-}
-
-// savepoint returns the name of the savepoint taken before operation i, if there is one.
-func (m *MySQLBatch) savepoint(i int) (string, bool) {
-	if i < 0 || i >= len(m.flags) || m.flags[i]&opSavepoint == 0 {
-		return "", false
-	}
-	return mysqlSavepointName(i), true
 }

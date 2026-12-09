@@ -14,7 +14,6 @@ const (
 const (
 	FallbackOther	FallbackReason	= iota
 	FallbackNotWireConn
-	FallbackUserTx
 	FallbackStatement
 	FallbackArgument
 	FallbackTxOptions
@@ -161,8 +160,14 @@ func (f *SliceFuture[T]) RowsLt(n int64) PipelineCond
 func (m *ManagedStmt) Release() error
 func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error)
 func (m *MySQLBatch) CommitPos() int
+func (m *MySQLBatch) GuardRaised(number uint16, message string) (op int, ok bool)
 func (m *MySQLBatch) HasSummary() bool
 func (m *MySQLBatch) HasTryBlocks() bool
+func (m *MySQLBatch) NotInTx(p int) bool
+func (m *MySQLBatch) OwnsTx() bool
+func (m *MySQLBatch) PreambleDone(p int) int
+func (m *MySQLBatch) RecoveryRan(b any) bool
+func (m *MySQLBatch) RecoverySQL(raised int) string
 func (m *MySQLBatch) ResultSetOps() []int
 func (m *MySQLBatch) SummaryLen() int
 func (m *MySQLBatch) TrimColumns(i int) int
@@ -221,7 +226,6 @@ func IsSQLNull(t reflect.Type) bool
 func JoinTx(d *DB, tx *sql.Tx) Tx
 func LeadingCommand(sql string) string
 func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...uint64) VariantKey
-func MarkWireDriver(d driver.Driver) driver.Driver
 func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int
 func NewInvalidQuery(err error) Query
 func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxStmtCache, usePrepared bool, engine Engine) *Pipeline
@@ -346,9 +350,11 @@ type MySQLFlavor struct {
 	PreparesSavepoints	bool
 }
 type MySQLRenderOptions struct {
-	Flavor	*MySQLFlavor
-	InTx	bool
-	TxOpts	*sql.TxOptions
+	Flavor		*MySQLFlavor
+	InTx		bool
+	Preamble	[]string
+	Batch		uint64
+	TxOpts		*sql.TxOptions
 }
 type OpDecorators struct {
 	AssertRows	int64

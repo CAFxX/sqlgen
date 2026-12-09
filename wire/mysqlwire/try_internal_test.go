@@ -5,7 +5,6 @@ package mysqlwire
 
 import (
 	"context"
-	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -73,19 +72,17 @@ func summaryOf(q string, vals map[string]int64) driver.Rows {
 	return rowsOf(fset{cols: cols, rows: [][]driver.Value{row}})
 }
 
-// tryRun runs, on a companion of a MySQL server that route answers, a PipelineTx of two blocks, each with an
-// assertion, and a statement behind them; it returns the pipeline's error, the blocks', the companion's queries
-// behind the probes, and the companion.
+// tryRun runs, on a connection to a MySQL server that route answers, a PipelineTx of two blocks, each with an
+// assertion, and a statement behind them; it returns the pipeline's error, the blocks', the connection's queries
+// behind the probes, and the connection.
 func tryRun(t *testing.T, ctx context.Context, route func(q string) (driver.Rows, error, bool)) (
-	err error, blocks [2]error, batches []string, comp *validConn,
+	err error, blocks [2]error, batches []string, mc *minConn,
 ) {
 	t.Helper()
-	comp = &validConn{minConn: capableConn(), valid: true}
-	comp.sp = func() (driver.Rows, error) { return nil, myErr(1295) } // MySQL
-	comp.route = route
-	multi := &seqConnector{conns: []driver.Conn{comp}}
-	db := sql.OpenDB(fakeConnector{conn: &userConn{Conn: &minConn{}, c: &connector{loc: time.UTC, multi: multi}}})
-	t.Cleanup(func() { _ = db.Close() })
+	mc = capableConn()
+	mc.sp = func() (driver.Rows, error) { return nil, myErr(1295) } // MySQL
+	mc.route = route
+	db := openFake(t, &connector{base: fakeConnector{conn: mc}, loc: time.UTC})
 	cache := genrt.NewStmtCache()
 	t.Cleanup(func() { _ = cache.Close() })
 	var tries [2]*genrt.Try[*genrt.Pipeline]
@@ -103,12 +100,12 @@ func tryRun(t *testing.T, ctx context.Context, route func(q string) (driver.Rows
 	for i, b := range tries {
 		blocks[i] = b.Err()
 	}
-	for _, q := range comp.log() {
+	for _, q := range mc.log() {
 		if !strings.HasPrefix(q, "SELECT @@max_allowed_packet") && !strings.Contains(q, "sqlgen_probe") {
 			batches = append(batches, q)
 		}
 	}
-	return err, blocks, batches, comp
+	return err, blocks, batches, mc
 }
 
 // The probe asks whether the server prepares ROLLBACK TO SAVEPOINT. Any error of the server, one that is no verdict
@@ -148,7 +145,7 @@ func TestProbeOfSavepoints(t *testing.T) {
 		conn, cn, mc := probeConn(func() (driver.Rows, error) { return goodProbe(), nil })
 		mc.sp = c.sp
 		err := conn.probe(context.Background(), cn, "8.4.0")
-		_, _, _, _, savepoints := conn.capable()
+		_, _, _, _, savepoints, _ := conn.capable()
 		if (err != nil) != (c.state == capUnknown) || conn.state != c.state || savepoints != c.savepoints {
 			t.Errorf("%s: err = %v, state %v, savepoints %v", c.name, err, conn.state, savepoints)
 		}
@@ -281,7 +278,7 @@ func TestTryBlocksFailOnAnyOtherError(t *testing.T) {
 }
 
 // A batch that ends between its round trips (behind the end of a block to be undone) leaves no transaction open on
-// the companion, which the next batch's START TRANSACTION would commit: it is rolled back, or the companion closed.
+// the connection, which the next batch's START TRANSACTION would commit: it is rolled back, or the connection closed.
 // Only a context that ended before the next round trip was sent says that nothing was committed; nothing is sent
 // again.
 func TestTryBlocksEndedBetweenTurns(t *testing.T) {
@@ -293,7 +290,7 @@ func TestTryBlocksEndedBetweenTurns(t *testing.T) {
 		recovery func() (driver.Rows, error) // what the recovery answers
 		unknown  bool                        // the outcome is unknown, not known to be uncommitted
 		turns    int                         // round trips sent, the recovery included
-		closed   bool                        // the companion is closed
+		closed   bool                        // the connection is closed
 	}{
 		{"the context ends", nil, recovered, false, 2, false},
 		{"the context ends, the rollback fails", nil, probeFails(errTransport), false, 2, true},
@@ -306,7 +303,7 @@ func TestTryBlocksEndedBetweenTurns(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			turn := 0
-			err, _, batches, comp := tryRun(t, ctx, func(q string) (driver.Rows, error, bool) {
+			err, _, batches, mc := tryRun(t, ctx, func(q string) (driver.Rows, error, bool) {
 				switch {
 				case strings.HasPrefix(q, "ROLLBACK;SELECT @sqlgen_p;"):
 					r, err := c.recovery()
@@ -330,8 +327,8 @@ func TestTryBlocksEndedBetweenTurns(t *testing.T) {
 			if !errors.Is(err, want) || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) != c.unknown {
 				t.Fatalf("err = %v, want %v, outcome unknown: %v", err, want, c.unknown)
 			}
-			if len(batches) != c.turns || comp.closed != c.closed {
-				t.Fatalf("queries %q, companion closed: %v", batches, comp.closed)
+			if len(batches) != c.turns || mc.closed != c.closed {
+				t.Fatalf("queries %q, connection closed: %v", batches, mc.closed)
 			}
 			const recovery = "ROLLBACK;SELECT @sqlgen_p;"
 			if c.turns > 2 && !strings.HasPrefix(batches[2], recovery) ||
@@ -343,19 +340,19 @@ func TestTryBlocksEndedBetweenTurns(t *testing.T) {
 }
 
 // A context that has ended before the first round trip leaves nothing to undo: the batch sends nothing, the
-// companion is not asked to roll back, and the failure says that nothing was committed.
+// connection is not asked to roll back, and the failure says that nothing was committed.
 func TestTryBlocksContextEndedBeforeTheFirstTurn(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	err, _, batches, comp := tryRun(t, ctx, func(q string) (driver.Rows, error, bool) {
+	err, _, batches, mc := tryRun(t, ctx, func(q string) (driver.Rows, error, bool) {
 		if strings.HasPrefix(q, "SELECT @@max_allowed_packet") {
-			cancel() // the companion has just been opened: the batch is about to be sent
+			cancel() // the connection is being readied: the batch is about to be sent
 		}
 		return nil, nil, false
 	})
 	if !errors.Is(err, context.Canceled) || errors.Is(err, sqlgen.ErrCommitOutcomeUnknown) || len(batches) != 0 ||
-		comp.closed {
-		t.Fatalf("err = %v, queries %q, companion closed: %v", err, batches, comp.closed)
+		mc.closed {
+		t.Fatalf("err = %v, queries %q, connection closed: %v", err, batches, mc.closed)
 	}
 }

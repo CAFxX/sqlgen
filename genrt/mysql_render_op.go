@@ -108,7 +108,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	counter := hasRes && !isSelect && guarded
 	if r.o.InTx && dec.AssertRows >= 0 {
 		r.b.WriteString("SAVEPOINT ")
-		r.b.WriteString(mysqlSavepointName(i))
+		r.b.WriteString(r.batch.savepointName(i))
 		r.b.WriteByte(';')
 		r.batch.flags[i] |= opSavepoint
 	}

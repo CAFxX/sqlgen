@@ -265,54 +265,57 @@ func poolIdle(t *testing.T, db *sql.DB) {
 	}
 }
 
-// onCompanion runs query on the pipeline companion of the pooled connection that ran the last pipeline of
-// db and returns its first row. The tests that use it run everything on db one at a time, so the pool hands
-// back that connection (database/sql reuses the most recently returned idle connection); one without a
-// companion fails the test.
-func onCompanion(t *testing.T, db *sql.DB, query string) ([]string, error) {
+// onSession runs query on the pooled connection that ran the last pipeline of db and returns its first row. The
+// tests that use it run everything on db one at a time, so the pool hands back that connection (database/sql reuses
+// the most recently returned idle connection).
+func onSession(t *testing.T, db *sql.DB, query string) (row []string, err error) {
 	t.Helper()
-	ctx := ctxT(t)
-	conn, err := db.Conn(ctx)
+	rows, err := db.QueryContext(ctxT(t), query)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	defer conn.Close()
-	row, err := mysqlwire.CompanionQuery(ctx, conn, query)
-	if errors.Is(err, mysqlwire.ErrNoCompanion) {
-		t.Fatal(err)
+	cols, err := rows.Columns()
+	if err == nil && rows.Next() {
+		row = make([]string, len(cols))
+		dest := make([]any, len(cols))
+		for i := range row {
+			dest[i] = &row[i]
+		}
+		err = rows.Scan(dest...)
 	}
-	return row, err
+	return row, errors.Join(err, rows.Err(), rows.Close())
 }
 
-// companionID is the CONNECTION_ID() of the session the batches of db run on (see onCompanion).
-func companionID(t *testing.T, db *sql.DB) string {
+// sessionID is the CONNECTION_ID() of the session the batches of db run on (see onSession).
+func sessionID(t *testing.T, db *sql.DB) string {
 	t.Helper()
-	row, err := onCompanion(t, db, "SELECT CONNECTION_ID()")
+	row, err := onSession(t, db, "SELECT CONNECTION_ID()")
 	if err != nil || len(row) != 1 {
-		t.Fatalf("companion CONNECTION_ID() = %v, %v", row, err)
+		t.Fatalf("CONNECTION_ID() = %v, %v", row, err)
 	}
 	return row[0]
 }
 
-// companionClean checks that the session the batches of db run on (see onCompanion) is clean: no
-// sqlgen_s prepared statement is left (a DEALLOCATE of an unknown statement is error 1243; TiDB: 8111) and
-// no transaction is open (SET TRANSACTION is refused inside one with error 1568; unlike
-// information_schema.innodb_trx, the answer is not a cache). TiDB accepts it there, and lists open
-// transactions in a table of its own.
-func companionClean(t *testing.T, e testEngine, db *sql.DB) {
+// sessionClean checks that the session the batches of db run on (see onSession) is clean: no sqlgen_s prepared
+// statement is left (a DEALLOCATE of an unknown statement is error 1243; TiDB: 8111) and no transaction is open
+// (SET TRANSACTION is refused inside one with error 1568; unlike information_schema.innodb_trx, the answer is not a
+// cache). TiDB accepts it there, and lists open transactions in a table of its own.
+func sessionClean(t *testing.T, e testEngine, db *sql.DB) {
 	t.Helper()
-	_, err := onCompanion(t, db, "DEALLOCATE PREPARE sqlgen_s")
+	_, err := onSession(t, db, "DEALLOCATE PREPARE sqlgen_s")
 	var me *mysql.MySQLError
 	if !errors.As(err, &me) || (me.Number != 1243 && me.Number != 8111) {
 		t.Fatalf("a prepared statement leaked on the session (DEALLOCATE: %v)", err)
 	}
 	if !e.tidb {
-		if _, err := onCompanion(t, db, "SET TRANSACTION READ WRITE"); err != nil {
+		if _, err := onSession(t, db, "SET TRANSACTION READ WRITE"); err != nil {
 			t.Fatalf("a transaction was left open on the session: %v", err)
 		}
 		return
 	}
-	if row, err := onCompanion(t, db, "SELECT COUNT(*) FROM information_schema.tidb_trx WHERE session_id = CONNECTION_ID()"); err != nil || len(row) != 1 || row[0] != "0" {
+	row, err := onSession(t, db,
+		"SELECT COUNT(*) FROM information_schema.tidb_trx WHERE session_id = CONNECTION_ID()")
+	if err != nil || len(row) != 1 || row[0] != "0" {
 		t.Fatalf("open transactions of the session = %v, %v", row, err)
 	}
 }
@@ -428,7 +431,7 @@ func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
 		if err := k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error { k.Get(p, 1); return nil }); err != nil {
 			t.Fatal(err)
 		}
-		companion := companionID(t, db)
+		session := sessionID(t, db)
 		err := k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
 			k.Upd(p, 1, 1).AssertRows(1)
 			k.Upd(p, 1, 99).AssertRows(1) // no such row
@@ -446,8 +449,8 @@ func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
 		stats(t, k, 2, 0)
 
 		// the session that ran the batch is clean (no open transaction, no prepared statement) and is
-		// reused: the failure did not cost the companion
-		companionClean(t, e, db)
+		// reused: the failure did not cost the connection
+		sessionClean(t, e, db)
 		if err := db.Ping(); err != nil {
 			t.Fatal(err)
 		}
@@ -462,18 +465,18 @@ func TestAssertionFailureRollsBackAndKeepsTheConnectionClean(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 		stats(t, k, 4, 0)
-		companionClean(t, e, db)
-		if got := companionID(t, db); got != companion {
-			t.Fatalf("the batches moved from session %s to %s", companion, got)
+		sessionClean(t, e, db)
+		if got := sessionID(t, db); got != session {
+			t.Fatalf("the batches moved from session %s to %s", session, got)
 		}
 		poolIdle(t, db)
 
-		// closing the pool closes the companions too: the server session goes away
+		// closing the pool ends the server session
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _, _ = plain.Exec("DROP TABLE IF EXISTS " + k.table) }) // db can no longer drop it
-		waitSessionGone(t, plain, companion)
+		waitSessionGone(t, plain, session)
 	})
 }
 
@@ -565,7 +568,7 @@ func TestAbortAndConditionsOverTheWire(t *testing.T) {
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 113}, {2, 29}, {3, 45}})
 		stats(t, k, 5, 0)
-		companionClean(t, e, db)
+		sessionClean(t, e, db)
 		poolIdle(t, db)
 	})
 }
@@ -575,7 +578,7 @@ func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
-		companion := ""
+		session := ""
 		for _, withGuard := range []bool{false, true} { // the guard makes the batch end through a prepared COMMIT
 			var failing *genrt.ExecFuture
 			err := k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
@@ -598,12 +601,12 @@ func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
 			sameRows(t, k.rows(t, plain), orig)
 			// rolled back and recovered on the same session: clean, and kept for the next batch
 			// (with the guard the recovery deallocates sqlgen_s, which is not there: error 1243, on TiDB 8111;
-			// either must leave the position known and the companion open)
-			companionClean(t, e, db)
-			if id := companionID(t, db); companion == "" {
-				companion = id
-			} else if id != companion {
-				t.Fatalf("the batches moved from session %s to %s", companion, id)
+			// either must leave the position known and the connection open)
+			sessionClean(t, e, db)
+			if id := sessionID(t, db); session == "" {
+				session = id
+			} else if id != session {
+				t.Fatalf("the batches moved from session %s to %s", session, id)
 			}
 			poolIdle(t, db)
 		}
@@ -633,57 +636,58 @@ func TestServerErrorMidBatchRollsBackAndIsAttributed(t *testing.T) {
 	})
 }
 
-// A pipeline in a transaction the caller began runs on the sequential path, statement by statement in that
-// transaction (a batch on the companion could not see it): with exactly the results of the plain driver,
-// guard failures included (the failing statement's own effect stays in the open transaction, like any
-// failed statement's would), the transaction stays usable, and no companion is opened for it.
+// A pipeline in a transaction the caller began runs in that transaction in one round trip, with the results of the
+// plain driver, guard failures included, and the transaction stays usable. The one difference: the effect of the
+// operation whose assertion failed is undone, where the sequential path keeps it.
 func TestUserManagedTransaction(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, db, plain *sql.DB) {
 		base := newKVTable(t, db)
 		ctx := ctxT(t)
-		db.SetMaxOpenConns(1) // one connection: the one the transactions ran on is checked at the end
+		db.SetMaxOpenConns(1) // one connection: no failure may cost it
+		session := sessionID(t, db)
 		abortErr := errors.New("stop")
 		isAssertion := func(err error) bool { return errors.Is(err, sqlgen.ErrAssertionFailed) }
 		for _, tc := range []struct {
-			name   string
-			build  func(k *kv, p *genrt.Pipeline) (read func() any)
-			check  func(err error) bool
-			commit bool
-			want   []row
+			name     string
+			build    func(k *kv, p *genrt.Pipeline) (read func() any)
+			check    func(err error) bool
+			commit   bool
+			want     []row
+			wireWant []row // nil: want
 		}{
 			{"rolled back by the caller", func(k *kv, p *genrt.Pipeline) func() any {
 				k.Upd(p, 1, 1)
 				g := k.Get(p, 1)
 				return func() any { v, err := g.Get(); return fmt.Sprint(v, err) }
-			}, func(err error) bool { return err == nil }, false, orig},
+			}, func(err error) bool { return err == nil }, false, orig, nil},
 			{"committed by the caller", func(k *kv, p *genrt.Pipeline) func() any {
 				f := k.Upd(p, 1, 1)
 				return func() any { n, err := f.RowsAffected(); return fmt.Sprint(n, err) }
-			}, func(err error) bool { return err == nil }, true, []row{{1, 11}, {2, 20}, {3, 130}}},
+			}, func(err error) bool { return err == nil }, true, []row{{1, 11}, {2, 20}, {3, 130}}, nil},
 			{"assertion", func(k *kv, p *genrt.Pipeline) func() any {
 				k.Upd(p, 1, 1).AssertRows(1)
 				k.Upd(p, 5, 2)
 				k.Upd(p, 1, 404).AssertRows(1) // fails
 				k.Upd(p, 1000, 3)
 				return nil
-			}, isAssertion, true, []row{{1, 11}, {2, 25}, {3, 130}}},
+			}, isAssertion, true, []row{{1, 11}, {2, 25}, {3, 130}}, nil},
 			{"abort", func(k *kv, p *genrt.Pipeline) func() any {
 				k.Upd(p, 1, 1).AssertRows(1)
 				g := k.Get(p, 1)
 				ifp(p, g.Found(), func(p *genrt.Pipeline) { p.Abort(abortErr) })
 				k.Upd(p, 1000, 3)
 				return nil
-			}, func(err error) bool { return errors.Is(err, abortErr) }, true, []row{{1, 11}, {2, 20}, {3, 130}}},
+			}, func(err error) bool { return errors.Is(err, abortErr) }, true, []row{{1, 11}, {2, 20}, {3, 130}}, nil},
 			{"assertion on the update that fails after changing a row", func(k *kv, p *genrt.Pipeline) func() any {
-				k.Upd(p, 5, 2).AssertRows(2) // changes row 2, then fails: the change stays in the caller's transaction
+				k.Upd(p, 5, 2).AssertRows(2) // changes row 2, then fails
 				return nil
-			}, isAssertion, true, []row{{1, 10}, {2, 25}, {3, 130}}},
+			}, isAssertion, true, []row{{1, 10}, {2, 25}, {3, 130}}, []row{{1, 10}, {2, 20}, {3, 130}}},
 			{"database error", func(k *kv, p *genrt.Pipeline) func() any {
 				k.Upd(p, 1, 1).AssertRows(1)
 				k.Ins(p, 1, 0).AssertRows(1) // duplicate key: the transaction stays open, like on the sequential path
 				return nil
-			}, func(err error) bool { return mysqlNumber(err) == 1062 }, false, orig},
+			}, func(err error) bool { return mysqlNumber(err) == 1062 }, false, orig, nil},
 		} {
 			var errs, reads [2]string
 			for i, pool := range []*sql.DB{db, plain} {
@@ -716,23 +720,25 @@ func TestUserManagedTransaction(t *testing.T) {
 				if err := end(); err != nil {
 					t.Fatalf("%s (pool %d): commit/rollback: %v", tc.name, i, err)
 				}
-				sameRows(t, k.rows(t, plain), tc.want)
-				stats(t, k, 0, 1)
+				want := tc.want
+				if pool == db {
+					if tc.wireWant != nil {
+						want = tc.wireWant
+					}
+					stats(t, k, 1, 0)
+				} else {
+					stats(t, k, 0, 1)
+				}
+				sameRows(t, k.rows(t, plain), want)
 			}
 			if errs[0] != errs[1] || reads[0] != reads[1] {
 				t.Fatalf("%s: mysqlwire pool: %s / %s, plain pool: %s / %s", tc.name, errs[0], reads[0], errs[1], reads[1])
 			}
 		}
 
-		// no companion was opened on the (only) connection for any of it
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			t.Fatal(err)
+		if got := sessionID(t, db); got != session {
+			t.Fatalf("a failed pipeline cost the connection: session %s, now %s", session, got)
 		}
-		if _, err := mysqlwire.CompanionQuery(ctx, conn, "SELECT 1"); !errors.Is(err, mysqlwire.ErrNoCompanion) {
-			t.Fatalf("a user transaction's pipeline opened a companion: %v", err)
-		}
-		_ = conn.Close()
 		poolIdle(t, db)
 	})
 }
@@ -832,7 +838,8 @@ func tidbTransactionOptions(t *testing.T, k *kv, db *sql.DB) {
 			t.Fatalf("%+v: err = %v, want error %d", c.opts, err, c.num)
 		}
 	}
-	if level, err := onCompanion(t, db, "SELECT @@transaction_isolation"); err != nil || len(level) != 1 || level[0] != "REPEATABLE-READ" {
+	level, err := onSession(t, db, "SELECT @@transaction_isolation")
+	if err != nil || len(level) != 1 || level[0] != "REPEATABLE-READ" {
 		t.Fatalf("isolation of the session that ran the batches = %q, %v", level, err)
 	}
 	stats(t, k, 5, 0)
@@ -913,7 +920,8 @@ func TestTransactionOptionsOverTheWire(t *testing.T) {
 		}
 		// SET TRANSACTION applies to the next transaction only: the default of the session that ran the
 		// batches is untouched
-		if level, err := onCompanion(t, db, "SELECT "+isoVar); err != nil || len(level) != 1 || level[0] != "REPEATABLE-READ" {
+		level, err := onSession(t, db, "SELECT "+isoVar)
+		if err != nil || len(level) != 1 || level[0] != "REPEATABLE-READ" {
 			t.Fatalf("isolation of the session that ran the batches = %q, %v", level, err)
 		}
 		stats(t, k, 2+runs, 0)
@@ -979,16 +987,14 @@ func TestRawConnectionContract(t *testing.T) {
 		defer conn.Close()
 		err = conn.Raw(func(dc any) error {
 			wtp, ok := dc.(wire.TxPipeliner)
-			fl, ok2 := dc.(wire.Flavored)
-			if !ok || !ok2 || fl.WireFlavor() != genrt.WireFlavorMySQL {
-				return errors.New("mysqlwire connections must implement wire.TxPipeliner and wire.Flavored (MySQL)")
+			wp, ok2 := dc.(wire.Pipeliner)
+			if !ok || !ok2 {
+				return errors.New("mysqlwire connections must implement wire.TxPipeliner and wire.Pipeliner")
 			}
-			// a pipeline in a transaction of the caller is never offered to the connection: the batches run on
-			// the companion, which cannot see that transaction
-			if _, ok := dc.(interface {
-				ExecPipeline(context.Context, []genrt.PipelineOp) error
-			}); ok {
-				return errors.New("mysqlwire connections must not run pipelines in a transaction of the caller")
+			// without a transaction of the caller's there is none to run in: declined, nothing is sent
+			err := wp.ExecPipeline(ctx, []genrt.PipelineOp{upd(1, 1, -1)})
+			if !errors.Is(err, genrt.ErrWireNotApplicable) {
+				return fmt.Errorf("ExecPipeline outside a transaction: %v", err)
 			}
 			// the batch begins and commits a transaction of its own
 			ops := []genrt.PipelineOp{upd(1, 1, 1), upd(1, 2, -1)}
@@ -1111,14 +1117,14 @@ func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
 				run := func(ops ...genrt.PipelineOp) error {
 					return conn.Raw(func(dc any) error { return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, ops) })
 				}
-				// the companion is opened (dial, handshake, probe) before the cut is armed, which therefore
-				// hits the batch and nothing else; only the companion writes during a pipeline
+				// the first pipeline reads the session facts and probes the server before the cut is armed, which
+				// therefore hits the batch and nothing else
 				if err := run(add(0, 1)); err != nil {
 					t.Fatal(err)
 				}
-				session, err := mysqlwire.CompanionQuery(ctx, conn, "SELECT CONNECTION_ID()")
-				if err != nil || len(session) != 1 {
-					t.Fatalf("companion CONNECTION_ID() = %v, %v", session, err)
+				var session string
+				if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&session); err != nil {
+					t.Fatal(err)
 				}
 				mode.Store(c.mode)
 				err = run(add(1, 1), add(1, 2))
@@ -1131,7 +1137,7 @@ func TestTransportErrorInOwnTransactionIsACommitError(t *testing.T) {
 				}
 				// only once the server is done with the session is an absent change one that will never appear
 				// (a plain read does not see a transaction that is still running)
-				waitSessionGone(t, plain, session[0])
+				waitSessionGone(t, plain, session)
 				got := k.rows(t, plain)
 				applied := []row{{1, 11}, {2, 21}, {3, 30}}
 				if !reflect.DeepEqual(got, orig) && (c.mode == cutWriting || !reflect.DeepEqual(got, applied)) {
@@ -1164,10 +1170,10 @@ func TestConnectorAndPlainBehaviour(t *testing.T) {
 		k := newKVTable(t, db)
 		ctx := ctxT(t)
 
-		// the pool keeps multiStatements off like the plain driver (only the companions have it): a stacked
-		// statement is refused (TiDB refuses it with its own error 8130 rather than a syntax error)
+		// like the plain driver, which has multiStatements off, the pool refuses a stacked statement (TiDB refuses
+		// it with its own error 8130, or 8115 through the prepared protocol, rather than a syntax error)
 		for name, pool := range map[string]*sql.DB{"mysqlwire": db, "plain": plain} {
-			if _, err := pool.ExecContext(ctx, "DO 0; DO 0"); mysqlNumber(err) != 1064 && (!e.tidb || mysqlNumber(err) != 8130) {
+			if _, err := pool.ExecContext(ctx, "DO 0; DO 0"); mysqlNumber(err) != 1064 && (!e.tidb || mysqlNumber(err) != 8130 && mysqlNumber(err) != 8115) {
 				t.Fatalf("multi-statement exec on the %s pool: %v", name, err)
 			}
 		}

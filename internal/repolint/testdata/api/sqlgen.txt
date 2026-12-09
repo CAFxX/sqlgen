@@ -3,7 +3,6 @@ package sqlgen
 const (
 	FallbackOther		= genrt.FallbackOther
 	FallbackNotWireConn	= genrt.FallbackNotWireConn
-	FallbackUserTx		= genrt.FallbackUserTx
 	FallbackStatement	= genrt.FallbackStatement
 	FallbackArgument	= genrt.FallbackArgument
 	FallbackTxOptions	= genrt.FallbackTxOptions

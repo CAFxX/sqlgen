@@ -123,44 +123,29 @@ func TestRealEngineMySQLWireRequired(t *testing.T) {
 		wantCounted(t, q.CacheStats(), 1, 0, 0)
 		mustExec(t, db, "DELETE FROM sg_items")
 
-		// in a transaction you began the driver runs the pipeline statement by statement: refused, the
-		// transaction stays usable
+		// in a transaction you began the batch runs in it, in one round trip, under WireRequired too, and the
+		// transaction stays yours
 		tx, err := wdb.BeginTx(ctxT(t), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		p := q.WithTx(tx).Pipeline(ctxT(t))
 		p.InsertItem(2, 1, "b", 1, "new")
-		wantRefused(t, p.Flush(), sqlgen.FallbackUserTx, "PipelineTx")
-		if _, err := tx.Exec("INSERT INTO sg_items VALUES (3, 1, 'c', 1, 'new')"); err != nil {
-			t.Fatalf("the transaction is not usable: %v", err)
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
-		if n := itemCount(t, db); n != 1 {
-			t.Fatalf("%d rows, want only the one the caller wrote", n)
-		}
-		mustExec(t, db, "DELETE FROM sg_items")
-
-		// the same, counted when the fallback is allowed
-		q2 := myq.New(wdb)
-		defer q2.Close()
-		tx, err = wdb.BeginTx(ctxT(t), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p = q2.WithTx(tx).Pipeline(ctxT(t))
-		p.InsertItem(2, 1, "b", 1, "new")
 		if err := p.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		if err := tx.Commit(); err != nil {
+		if _, err := tx.Exec("INSERT INTO sg_items VALUES (3, 1, 'c', 1, 'new')"); err != nil {
+			t.Fatalf("the transaction is not usable: %v", err)
+		}
+		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
-		wantCounted(t, q2.CacheStats(), 0, 1, sqlgen.FallbackUserTx)
+		if n := itemCount(t, db); n != 0 {
+			t.Fatalf("%d rows behind a rolled-back transaction", n)
+		}
+		wantCounted(t, q.CacheStats(), 2, 0, 0)
 
-		// one connection: the batch takes it, and runs on its companion
+		// one connection: the batch takes it
 		one := openMyWire(t, dsn, true)
 		one.SetMaxOpenConns(1)
 		q3 := myq.New(one, sqlgen.WithWire(sqlgen.WireRequired))

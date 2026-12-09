@@ -17,7 +17,7 @@ func TestServerErrorWhileStreamingRowsIsABatchError(t *testing.T) {
 		{rows: rowsOf(one(int64(0)))}, // the recovery turn: @sqlgen_p
 	}}
 	ops := selUpdOps(nil, nil)
-	err := newConn(mc).exec(context.Background(), nil, ops)
+	err := newConn(mc).ExecTxPipeline(context.Background(), nil, ops)
 	if !isMySQL(err, 1062) || strings.Contains(err.Error(), "result sets") {
 		t.Fatalf("err = %v", err)
 	}
