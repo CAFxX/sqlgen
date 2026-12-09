@@ -75,7 +75,7 @@ type MySQLFlavor struct {
 	// Forwarding reports that the server runs what forwarded values (RowFuture.Arg,
 	// ExecFuture.LastInsertIDArg) are made of on this flavor: a user-variable assignment inside an
 	// expression (SELECT ..., (@v:=col); deprecated by MySQL 8.0 but still accepted) and DO
-	// LAST_INSERT_ID(0). Without it a batch with forwarded values is not applicable (it runs sequentially).
+	// LAST_INSERT_ID(x). Without it a batch with forwarded values is not applicable (it runs sequentially).
 	Forwarding bool
 	// PreparesSavepoints reports that the server runs ROLLBACK TO SAVEPOINT as a prepared statement (MariaDB,
 	// TiDB): a Try block is undone inside the batch, which stays one round trip. Without it (MySQL answers
@@ -518,6 +518,7 @@ type MySQLBatch struct {
 	flags    []uint8 // per operation: opTrim, opSavepoint
 	extra    []uint8 // per operation (nil when none): hidden condition columns after the result's own
 	prepared bool    // the end of the batch is a server-side prepared statement (sqlgen_s)
+	resetsID bool    // an operation sets LAST_INSERT_ID() to mysqlNoID around its statement (writeLastIDReset)
 	sum      []sumCol
 	summary  string // the statement that selects the summary row ("" without one)
 
@@ -654,6 +655,9 @@ func (m *MySQLBatch) RecoverySQL(raised int) string {
 	}
 	if m.prepared || m.tries {
 		q += "DEALLOCATE PREPARE sqlgen_s;"
+	}
+	if m.resetsID {
+		q += mysqlRestoreID // the statement that failed may be one an operation's reset is around
 	}
 	return q
 }
@@ -991,9 +995,10 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 		// does when TiDB refuses a text it parses before running any of it, and the pipeline runs sequentially.
 		// @sqlgen_b names the batch, so that its recovery tells those from a batch that ran up to @sqlgen_p.
 		r.b.WriteString(mysqlAutocommitCheck)
+		// One statement sets both, so that no failure leaves @sqlgen_p of an earlier batch behind @sqlgen_b of this one.
 		r.b.WriteString("SET @sqlgen_b=")
 		r.b.Write(strconv.AppendUint(r.numBuf[:0], o.Batch, 10))
-		r.b.WriteString(";SET @sqlgen_p=")
+		r.b.WriteString(",@sqlgen_p=")
 		r.num(mysqlPosCheck)
 		r.b.WriteString(";SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;")
 		for j, s := range o.Preamble {

@@ -1177,6 +1177,26 @@ func TestConnectorAndPlainBehaviour(t *testing.T) {
 				t.Fatalf("multi-statement exec on the %s pool: %v", name, err)
 			}
 		}
+		// a statement with a ';' in it that the server does not prepare (MySQL: a stored routine; MariaDB prepares
+		// it, TiDB has none) fails with a hint at the way out, and still as the server's error; the plain driver
+		// runs it
+		if !e.tidb {
+			const routine = "CREATE PROCEDURE %s() BEGIN DO 1; DO 2; END"
+			proc := k.table + "_p"
+			_, err := db.ExecContext(ctx, fmt.Sprintf(routine, proc))
+			var ue *mysqlwire.UnpreparableError
+			if e.maria && err != nil || !e.maria && (!errors.As(err, &ue) || mysqlNumber(err) != 1295) {
+				t.Fatalf("a routine through mysqlwire: %v", err)
+			}
+			if !e.maria {
+				if _, err := plain.ExecContext(ctx, fmt.Sprintf(routine, proc)); err != nil {
+					t.Fatalf("a routine through go-sql-driver: %v", err)
+				}
+			}
+			if _, err := plain.ExecContext(ctx, "DROP PROCEDURE "+proc); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// ... unless the DSN turns it on: the caller's choice is kept, and the pipelines still run
 		cfg, err := mysql.ParseDSN(e.dsn)
 		if err != nil {

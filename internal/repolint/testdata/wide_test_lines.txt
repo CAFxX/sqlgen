@@ -25,7 +25,7 @@
 7 genrt/forward_seq_test.go
 10 genrt/guard_shape_test.go
 41 genrt/handle_test.go
-3 genrt/lastid_test.go
+2 genrt/lastid_test.go
 18 genrt/mysql_cond_model_test.go
 3 genrt/mysql_wire_delete_returning_test.go
 58 genrt/mysql_wire_test.go

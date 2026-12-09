@@ -282,9 +282,11 @@ func (c *connector) probe(ctx context.Context, cn *conn, version string) error {
 		return nil
 	}
 	// Forwarded values assign a user variable inside an expression (deprecated by MySQL 8.0, so a later
-	// server may refuse it) and reset LAST_INSERT_ID with DO. A server that refuses either keeps the
-	// pipelines that forward values on the sequential path; the others are unaffected.
-	const fq = "DO LAST_INSERT_ID(0);SELECT (@sqlgen_probe_v:=2),LAST_INSERT_ID();"
+	// server may refuse it) and set LAST_INSERT_ID with DO. A server that refuses either keeps the
+	// pipelines that forward values on the sequential path; the others are unaffected. The probe sets
+	// LAST_INSERT_ID to the value it has: the session's is left alone.
+	const fq = "DO LAST_INSERT_ID(LAST_INSERT_ID());" +
+		"SELECT (@sqlgen_probe_v:=2),LAST_INSERT_ID(LAST_INSERT_ID())-LAST_INSERT_ID();"
 	two := make([]driver.Value, 2)
 	ferr := readProbe(pctx, cn, fq, two)
 	v, vok := summaryInt(two[0])
@@ -472,6 +474,9 @@ type conn struct {
 
 	inTx    bool   // a transaction begun through BeginTx is open
 	batches uint64 // batches sent in transactions of the caller's: numbers each (genrt.MySQLRenderOptions.Batch)
+	// declined is the statement of the caller's that ExecContext or QueryContext last declined because it could
+	// stack statements: database/sql prepares it next (PrepareContext).
+	declined string
 
 	ready     bool // init ran: what follows is known
 	maxPacket int  // statement size limit: the smaller of the server's and the driver's
@@ -628,8 +633,12 @@ func (t *trackedTx) Rollback() error { t.c.inTx = false; return t.Tx.Rollback() 
 // ExecContext runs a statement of the caller's; one that could stack statements is declined (driver.ErrSkip), so
 // that database/sql runs it as a prepared statement.
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if c.c.stacks(query, args) {
+		c.declined = query
+		return nil, driver.ErrSkip
+	}
 	ex, ok := c.Conn.(driver.ExecerContext)
-	if !ok || c.c.stacks(query, args) {
+	if !ok {
 		return nil, driver.ErrSkip
 	}
 	return ex.ExecContext(ctx, query, args)
@@ -638,17 +647,50 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 // QueryContext is ExecContext for a query.
 func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if c.c.stacks(query, args) {
+		c.declined = query
 		return nil, driver.ErrSkip
 	}
 	return c.qc.QueryContext(ctx, query, args)
 }
 
+// PrepareContext prepares a statement. A statement ExecContext or QueryContext declined that the server does not
+// prepare (1295) fails with an *UnpreparableError that says why it was prepared.
 func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	declined := c.declined == query
+	c.declined = ""
+	var s driver.Stmt
+	var err error
 	if p, ok := c.Conn.(driver.ConnPrepareContext); ok {
-		return p.PrepareContext(ctx, query)
+		s, err = p.PrepareContext(ctx, query)
+	} else {
+		s, err = c.Conn.Prepare(query)
 	}
-	return c.Conn.Prepare(query)
+	if me := (*mysql.MySQLError)(nil); declined && errors.As(err, &me) && me.Number == errUnpreparable {
+		return nil, &UnpreparableError{Err: err}
+	}
+	return s, err
 }
+
+// errUnpreparable is the server's error for a statement it does not run as a prepared statement.
+const errUnpreparable = 1295
+
+// UnpreparableError is the error of a statement of yours that holds a ';' (or, with interpolateParams, an argument
+// that does) and that the server does not run as a prepared statement (1295): CREATE PROCEDURE, FUNCTION, TRIGGER or
+// EVENT with a body, LOCK TABLES with a comment, LOAD DATA with a ';' in a literal. The pool's connections run several
+// statements per text, so such a text goes through the prepared protocol, which runs one statement or none. Run such
+// statements (migrations included) on a separate sql.DB opened with go-sql-driver/mysql, or on a mysqlwire pool
+// whose DSN turns multiStatements on. Err is the server's error: errors.As finds its *mysql.MySQLError.
+type UnpreparableError struct {
+	Err error
+}
+
+func (e *UnpreparableError) Error() string {
+	return e.Err.Error() + " (mysqlwire: the statement holds a ';', so it was sent as a prepared statement, which the " +
+		"server does not take for it: run it on a sql.DB of go-sql-driver/mysql, or on a mysqlwire pool whose DSN " +
+		"turns multiStatements on)"
+}
+
+func (e *UnpreparableError) Unwrap() error { return e.Err }
 
 func (c *conn) Ping(ctx context.Context) error {
 	if p, ok := c.Conn.(driver.Pinger); ok {

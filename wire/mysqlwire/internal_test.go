@@ -5,6 +5,7 @@ package mysqlwire
 // summary row that is missing). No database is needed.
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -101,12 +102,15 @@ type minConn struct {
 	fwd     func() (driver.Rows, error) // answers the forwarding probe (default: a capable server)
 	sp      func() (driver.Rows, error) // answers the savepoint probe (default: a server that prepares them)
 	// tp answers the probe of SAVEPOINT (default: 1305, a server that runs it, outside a transaction)
-	tp func() (driver.Rows, error)
+	tp    func() (driver.Rows, error)
+	prepE error // of Prepare (default: one that is not the server's)
 }
 
-func (c *minConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("fake: prepare") }
-func (c *minConn) Close() error                        { c.closed = true; return nil }
-func (c *minConn) Begin() (driver.Tx, error)           { c.begins++; return &fakeTx{err: c.endE}, c.beginE }
+func (c *minConn) Prepare(string) (driver.Stmt, error) {
+	return nil, cmp.Or(c.prepE, errors.New("fake: prepare"))
+}
+func (c *minConn) Close() error              { c.closed = true; return nil }
+func (c *minConn) Begin() (driver.Tx, error) { c.begins++; return &fakeTx{err: c.endE}, c.beginE }
 
 // IsValid is false once the connection was closed or a transport error ended it.
 func (c *minConn) IsValid() bool {
@@ -155,7 +159,7 @@ func (c *minConn) answer(q string) (driver.Rows, error) {
 			return r, err
 		}
 	}
-	if strings.HasPrefix(q, "DO LAST_INSERT_ID(0);SELECT (@sqlgen_probe_v") {
+	if strings.HasPrefix(q, "DO LAST_INSERT_ID(LAST_INSERT_ID());SELECT (@sqlgen_probe_v") {
 		if c.fwd != nil {
 			return c.fwd()
 		}
@@ -1788,6 +1792,50 @@ func TestStackedStatementsAreSkipped(t *testing.T) {
 	}
 }
 
+// A statement declined for its ';' that the server does not prepare (1295) fails with an *UnpreparableError naming
+// the way out, which still unwraps to the server's error. Any other failure, or a statement prepared without being
+// declined first (an explicit Prepare, which go-sql-driver refuses the same way), is the driver's error as it is.
+func TestUnpreparableDeclinedStatement(t *testing.T) {
+	t.Parallel()
+	const routine = "CREATE PROCEDURE p() BEGIN DO 1; DO 2; END"
+	exec := func(c *conn) error { _, err := c.ExecContext(context.Background(), routine, nil); return err }
+	query := func(c *conn) error { _, err := c.QueryContext(context.Background(), routine, nil); return err }
+	none := func(*conn) error { return driver.ErrSkip }
+	for _, tc := range []struct {
+		name    string
+		decline func(*conn) error
+		query   string
+		prepE   error
+		hinted  bool
+	}{
+		{"declined by Exec", exec, routine, myErr(1295), true},
+		{"declined by Query", query, routine, myErr(1295), true},
+		{"prepared without a decline", none, routine, myErr(1295), false},
+		{"another statement prepared", exec, "DO 1; DO 2", myErr(1295), false},
+		{"another server error", exec, routine, myErr(1064), false},
+		{"not the server's error", exec, routine, errTransport, false},
+	} {
+		mc := &minConn{prepE: tc.prepE}
+		cn := &conn{Conn: mc, qc: mc, c: &connector{single: true}}
+		if err := tc.decline(cn); err != driver.ErrSkip {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		_, err := cn.PrepareContext(context.Background(), tc.query)
+		var ue *UnpreparableError
+		var me *mysql.MySQLError
+		mine := errors.As(tc.prepE, &me)
+		if errors.As(err, &ue) != tc.hinted || !errors.Is(err, tc.prepE) || errors.As(err, &me) != mine {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if tc.hinted && (me.Number != 1295 || !strings.Contains(err.Error(), "multiStatements")) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if cn.declined != "" {
+			t.Errorf("%s: the decline outlives the prepare", tc.name)
+		}
+	}
+}
+
 // ---- transactions of the caller's ----
 
 // A connection knows whether a transaction begun through database/sql is open on it, until its Commit or Rollback,
@@ -2059,7 +2107,7 @@ func TestBatchInACallersTransaction(t *testing.T) {
 				}
 				ahead, _, found := strings.Cut(q[0], "SET @sqlgen_p=-1;")
 				const check = "SET @sqlgen_ac=(SELECT 1 UNION ALL SELECT 1 FROM DUAL WHERE @@autocommit=0);" +
-					"SET @sqlgen_b=0;SET @sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;"
+					"SET @sqlgen_b=0,@sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;"
 				if !found || !strings.HasPrefix(ahead, check) ||
 					strings.Contains(q[0], "START TRANSACTION") || strings.Contains(q[0], "COMMIT") ||
 					strings.Contains(ahead, "SAVEPOINT a;") != withPre ||

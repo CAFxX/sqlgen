@@ -249,7 +249,7 @@ func mkOp(sd shapeDesc, gates []BranchGate, dec OpDecorators) PipelineOp {
 
 // mysqlInTxCheck is how a batch in a transaction the caller began starts.
 const mysqlInTxCheck = mysqlAutocommitCheck +
-	"SET @sqlgen_b=0;SET @sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;"
+	"SET @sqlgen_b=0,@sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;"
 
 var (
 	sqlgenVarRe = regexp.MustCompile(`@sqlgen_[a-z]+[0-9]*`)
@@ -272,12 +272,12 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 	begins, commits := 0, 0
 	if inTx {
 		// the check of autocommit, the batch's name and the check that the transaction is open come first
-		if len(stmts) < 5 || stmts[0]+";" != mysqlAutocommitCheck || !strings.HasPrefix(stmts[1], "SET @sqlgen_b=") ||
-			stmts[2] != "SET @sqlgen_p=-2" || stmts[3] != "SAVEPOINT sqlgen_sp_tx" ||
-			stmts[4] != "RELEASE SAVEPOINT sqlgen_sp_tx" {
+		if len(stmts) < 4 || stmts[0]+";" != mysqlAutocommitCheck || !strings.HasPrefix(stmts[1], "SET @sqlgen_b=") ||
+			!strings.HasSuffix(stmts[1], ",@sqlgen_p=-2") || stmts[2] != "SAVEPOINT sqlgen_sp_tx" ||
+			stmts[3] != "RELEASE SAVEPOINT sqlgen_sp_tx" {
 			t.Errorf("%s: a batch in the caller's transaction must start by checking that it is open:\n%s", name, b.SQL)
 		}
-		stmts = stmts[5:]
+		stmts = stmts[4:]
 	}
 	if stmts[0] != "SET @sqlgen_p=-1" {
 		t.Errorf("%s: the batch must start by resetting @sqlgen_p:\n%s", name, b.SQL)
@@ -594,7 +594,7 @@ func TestMySQLGoldenShapes(t *testing.T) {
 			}
 		}
 		const head = mysqlAutocommitCheck +
-			"SET @sqlgen_b=7;SET @sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;" +
+			"SET @sqlgen_b=7,@sqlgen_p=-2;SAVEPOINT sqlgen_sp_tx;RELEASE SAVEPOINT sqlgen_sp_tx;" +
 			"SET @sqlgen_p=-3;RELEASE SAVEPOINT sqlgen_sp1_1;SET @sqlgen_p=-4;SAVEPOINT sqlgen_sp1_2;" +
 			"SET @sqlgen_p=-1;SET @sqlgen_f=-1;" +
 			"SET @sqlgen_p=0;SAVEPOINT sqlgen_sp_a7_0;UPDATE t SET status = 7;SET @sqlgen_n0=ROW_COUNT();" +
