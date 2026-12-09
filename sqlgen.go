@@ -208,8 +208,9 @@ func WithObserver(fn func(*Trace)) CacheOption { return genrt.WithObserver(fn) }
 // may be sensitive: they are left out unless asked for.
 func WithObservedArgs() CacheOption { return genrt.WithObservedArgs() }
 
-// TraceTo returns an observer (WithObserver) that writes each Trace to w as Trace.String renders it: one line for
-// the unit, one per statement. Writes are serialized; a failed write is dropped.
+// TraceTo returns an observer (WithObserver) that writes each Trace to w as Trace.String renders it: the SQL
+// script the unit sent, whole, annotated with comments (DOCS.md, "Observing what ran"). Writes are serialized; a
+// failed write is dropped.
 func TraceTo(w io.Writer) func(*Trace) {
 	var mu sync.Mutex
 	return func(t *Trace) {

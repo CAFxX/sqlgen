@@ -7,12 +7,24 @@ import (
 	"time"
 )
 
-// maxTraceSQL bounds the text of a statement in the rendering of a Trace (Trace.String); the Trace keeps it all.
-const maxTraceSQL = 96
-
-// String renders t for people: a line for the unit (what it is, the path, the turns, the transaction, the time,
-// the error), then a line per statement, BEGIN and COMMIT (or ROLLBACK) of a transaction of its own included, and
-// the units of an InTx transaction indented below it. Statement texts are put on one line and shortened.
+// String renders t as the SQL script the unit sent, annotated with comments, so that it reads, and pastes into psql
+// or mysql, as SQL:
+//
+//   - a block comment heads the unit: what it is, the path (one batch, or sequential and why), the statement count,
+//     the network turns when known, the transaction's outcome, the duration, the error;
+//   - BEGIN; and COMMIT; (or ROLLBACK;) of a transaction of the unit's own, at the unit's indentation;
+//   - each statement, indented below the unit, after a block comment naming its method and what is known of it (its
+//     branch, rows, prepared, rolled back, error), whole as it was sent and ended with ";" (one whose last line may
+//     end in a comment, "--" or "#" in it, gets its ";" on a line of its own; one already ended with it has none
+//     added), with its
+//     arguments (WithObservedArgs) in a comment below;
+//   - a statement that did not run (skipped) is commented out, "-- " before every line, so that the text is still
+//     whole and nothing of it runs;
+//   - the units of an InTx transaction, indented below it.
+//
+// Nothing of a statement is shortened and its words are untouched: only the white space around it, its line ends
+// and the indentation of its lines are the rendering's. Text that is not SQL (names, errors, arguments, notes) is
+// kept on one line and cannot end or open a block comment: "*/" and "/*" in it are written "* /" and "/ *".
 func (t *Trace) String() string {
 	var b strings.Builder
 	t.render(&b, "")
@@ -20,7 +32,33 @@ func (t *Trace) String() string {
 }
 
 func (t *Trace) render(b *strings.Builder, indent string) {
-	b.WriteString(indent)
+	writeLine(b, indent, "/* "+commentSafe(t.header())+" */")
+	if t.Tx != TxNone {
+		writeLine(b, indent, "BEGIN;")
+	}
+	in := indent + "  "
+	for i := range t.Statements {
+		t.Statements[i].render(b, in, t.Kind == TraceCall)
+	}
+	for _, u := range t.Units {
+		u.render(b, in)
+	}
+	if t.Omitted > 0 {
+		writeLine(b, in, "/* ... "+countOf(int64(t.Omitted), "more")+" */")
+	}
+	switch t.Tx {
+	case TxCommitted:
+		writeLine(b, indent, "COMMIT;")
+	case TxRolledBack:
+		writeLine(b, indent, "ROLLBACK;")
+	case TxUnknown:
+		writeLine(b, indent, "COMMIT; /* outcome unknown */")
+	}
+}
+
+// header is the text of the comment that heads the unit.
+func (t *Trace) header() string {
+	var b strings.Builder
 	b.WriteString(t.Kind.String())
 	if t.Name != "" {
 		b.WriteByte(' ')
@@ -36,18 +74,18 @@ func (t *Trace) render(b *strings.Builder, indent string) {
 	case t.Wire:
 		b.WriteString("one batch, ")
 	case t.Kind == TracePipeline || t.Kind == TracePipelineTx:
-		b.WriteString("one statement at a time (")
+		b.WriteString("sequential (")
 		b.WriteString(t.Fallback.String())
 		b.WriteString("), ")
 	}
 	if t.Kind == TraceInTx {
-		writeCount(b, int64(len(t.Units)), "unit")
+		b.WriteString(countOf(int64(len(t.Units)), "unit"))
 	} else {
-		writeCount(b, int64(len(t.Statements)), "statement")
+		b.WriteString(countOf(int64(len(t.Statements)), "statement"))
 	}
 	if t.Turns >= 0 {
 		b.WriteString(", ")
-		writeCount(b, int64(t.Turns), "network turn")
+		b.WriteString(countOf(int64(t.Turns), "network turn"))
 	}
 	if t.Tx != TxNone {
 		b.WriteString(", ")
@@ -57,53 +95,14 @@ func (t *Trace) render(b *strings.Builder, indent string) {
 	b.WriteString(t.Duration.Round(time.Microsecond).String())
 	if t.Err != nil {
 		b.WriteString(", error: ")
-		b.WriteString(oneLine(t.Err.Error(), 2*maxTraceSQL))
+		b.WriteString(t.Err.Error())
 	}
-	b.WriteByte('\n')
-
-	in := indent + "  "
-	if t.Tx != TxNone {
-		b.WriteString(in)
-		b.WriteString("BEGIN\n")
-	}
-	for i := range t.Statements {
-		t.Statements[i].render(b, in, t.Kind == TraceCall)
-	}
-	for _, u := range t.Units {
-		u.render(b, in)
-	}
-	if t.Omitted > 0 {
-		b.WriteString(in)
-		b.WriteString("... ")
-		writeCount(b, int64(t.Omitted), "more")
-		b.WriteByte('\n')
-	}
-	switch t.Tx {
-	case TxCommitted:
-		b.WriteString(in)
-		b.WriteString("COMMIT\n")
-	case TxRolledBack:
-		b.WriteString(in)
-		b.WriteString("ROLLBACK\n")
-	case TxUnknown:
-		b.WriteString(in)
-		b.WriteString("COMMIT (outcome unknown)\n")
-	}
+	return b.String()
 }
 
-// render writes the statement's line; a call's statement goes without the name the call's line gives.
+// render writes the statement: its comment, its text (commented out when it did not run), its arguments. A call's
+// statement goes without the name the call's header gives.
 func (s *TraceStatement) render(b *strings.Builder, indent string, unnamed bool) {
-	b.WriteString(indent)
-	named := s.Name != "" && !unnamed
-	if named {
-		b.WriteString(s.Name)
-	}
-	if s.SQL != "" { // a skipped statement of the sequential path was never rendered
-		if named {
-			b.WriteString(": ")
-		}
-		b.WriteString(oneLine(s.SQL, maxTraceSQL))
-	}
 	var notes []string
 	if s.Branch != "" {
 		notes = append(notes, s.Branch)
@@ -120,36 +119,76 @@ func (s *TraceStatement) render(b *strings.Builder, indent string, unnamed bool)
 	if s.RolledBack {
 		notes = append(notes, "rolled back")
 	}
-	if len(s.Args) > 0 {
-		notes = append(notes, "args "+oneLine(argsText(s.Args), maxTraceSQL))
-	}
 	if s.Err != nil {
-		notes = append(notes, "error: "+oneLine(s.Err.Error(), maxTraceSQL))
+		notes = append(notes, "error: "+s.Err.Error())
 	}
-	if len(notes) > 0 {
-		b.WriteString("  [")
-		b.WriteString(strings.Join(notes, ", "))
-		b.WriteByte(']')
+	text := strings.Join(notes, ", ")
+	switch {
+	case s.Name == "" || unnamed:
+	case text == "":
+		text = s.Name
+	default:
+		text = s.Name + ": " + text
 	}
+	if text != "" {
+		writeLine(b, indent, "/* "+commentSafe(text)+" */")
+	}
+	// A skipped statement of the sequential path was never rendered: it has no text.
+	if strings.TrimSpace(s.SQL) != "" {
+		writeSQL(b, indent, s.SQL, s.Skipped)
+	}
+	if len(s.Args) > 0 {
+		writeLine(b, indent, "/* args: "+commentSafe(argsText(s.Args))+" */")
+	}
+}
+
+// writeSQL writes the text of a statement, one line per line of it, ended with ";". commented puts "-- " before
+// every line: the statement did not run.
+func writeSQL(b *strings.Builder, indent, sql string, commented bool) {
+	lines := strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimSpace(sql)), "\n")
+	// The ";" follows the text on its line, unless it would be hidden by a comment to the end of the line.
+	switch last := &lines[len(lines)-1]; {
+	case strings.Contains(*last, "--") || strings.Contains(*last, "#"):
+		lines = append(lines, ";")
+	case strings.HasSuffix(*last, ";"):
+	default:
+		*last += ";"
+	}
+	if commented {
+		indent += "-- "
+	}
+	for _, l := range lines {
+		if l == "" { // no white space at the end of a line
+			writeLine(b, strings.TrimRight(indent, " "), "")
+			continue
+		}
+		writeLine(b, indent, l)
+	}
+}
+
+func writeLine(b *strings.Builder, indent, text string) {
+	b.WriteString(indent)
+	b.WriteString(text)
 	b.WriteByte('\n')
 }
 
-// oneLine is s with every run of white space made one space, shortened to at most max runes ("..." ends a
-// shortened one).
-func oneLine(s string, max int) string {
+// commentSafe is s on one line (its runs of white space made one space) that can be put in a block comment: it holds
+// neither "*/", which would end the comment, nor "/*", which PostgreSQL nests. They are written "* /" and "/ *".
+func commentSafe(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > max {
-		return string(r[:max-3]) + "..."
-	}
-	return s
+	return strings.ReplaceAll(strings.ReplaceAll(s, "*/", "* /"), "/*", "/ *")
 }
 
+// argsText lists the arguments by position ($1 is the first, whatever the placeholder of the engine).
 func argsText(args []any) string {
 	var b strings.Builder
 	for i, a := range args {
 		if i > 0 {
 			b.WriteString(", ")
 		}
+		b.WriteByte('$')
+		b.WriteString(strconv.Itoa(i + 1))
+		b.WriteByte('=')
 		b.WriteString(argText(a))
 	}
 	return b.String()
@@ -166,8 +205,6 @@ func argText(a any) string {
 	}
 	return fmt.Sprint(a)
 }
-
-func writeCount(b *strings.Builder, n int64, what string) { b.WriteString(countOf(n, what)) }
 
 func countOf(n int64, what string) string {
 	s := strconv.FormatInt(n, 10) + " " + what

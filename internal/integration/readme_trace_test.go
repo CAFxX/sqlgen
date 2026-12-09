@@ -247,7 +247,36 @@ var durations = regexp.MustCompile(`\d+(\.\d+)?(µs|ms|s)\b`)
 
 // readmeBlock matches the code block after the marker <!-- trace:name --> of the README.
 func readmeBlock(name string) *regexp.Regexp {
-	return regexp.MustCompile("(?s)<!-- trace:" + name + " -->\n```text\n(.*?)```")
+	return regexp.MustCompile("(?s)<!-- trace:" + name + " -->\n```[a-z]+\n(.*?)```")
+}
+
+// annotationDiff is how the README shows the trace of another outcome of the same transaction without repeating it:
+// the lines of its comments that differ from those of the trace of base, as a diff. The statements are the same, so
+// the rest of the script is too, except that a statement that ran in one outcome is commented out ("-- ") in the
+// other, which its own comment says; that is checked here, so that the diff cannot hide a change of the SQL.
+func annotationDiff(t *testing.T, base, other string) string {
+	t.Helper()
+	baseLines := strings.Split(strings.TrimSuffix(durations.ReplaceAllString(base, "D"), "\n"), "\n")
+	otherLines := strings.Split(strings.TrimSuffix(durations.ReplaceAllString(other, "D"), "\n"), "\n")
+	if len(baseLines) != len(otherLines) {
+		t.Fatalf("%d and %d lines: not the same statements:\n%s\n%s", len(baseLines), len(otherLines), base, other)
+	}
+	uncomment := func(l string) string {
+		indent := l[:len(l)-len(strings.TrimLeft(l, " "))]
+		return indent + strings.TrimPrefix(strings.TrimLeft(l, " "), "-- ")
+	}
+	var diff strings.Builder
+	for i, b := range baseLines {
+		o := otherLines[i]
+		switch {
+		case b == o:
+		case strings.HasPrefix(strings.TrimSpace(b), "/*") && strings.HasPrefix(strings.TrimSpace(o), "/*"):
+			diff.WriteString("-" + b + "\n+" + o + "\n")
+		case uncomment(b) != uncomment(o):
+			t.Fatalf("line %d is not the same SQL in both traces:\n%s\n%s", i+1, b, o)
+		}
+	}
+	return diff.String()
 }
 
 // checkReadme fails when the block <!-- trace:name --> of the README differs from text (but for durations);
@@ -403,6 +432,7 @@ func TestReadmeTraces(t *testing.T) {
 			}}}
 		}
 		table := ""
+		shown := map[string]string{} // the renderings the README shows, by sale
 		for _, pth := range paths {
 			for range 4 { // until its statements are prepared
 				for _, sc := range sales {
@@ -425,9 +455,12 @@ func TestReadmeTraces(t *testing.T) {
 					t.Fatalf("%s: the outcomes that keep the Try block take %d and %d turns", pth.name, fits, n)
 				}
 				if e.isPG() && pth.name == "wire" && (sc.name == "short" || sc.name == "low") {
-					text := strings.NewReplacer("sg_items", "items", "pgq.", "store.").Replace(tr.String())
-					checkReadme(t, "wire-"+sc.name, text)
+					shown[sc.name] = strings.NewReplacer("sg_items", "items", "pgq.", "store.").Replace(tr.String())
 				}
+			}
+			if e.isPG() && pth.name == "wire" {
+				checkReadme(t, "wire-short", shown["short"])
+				checkReadme(t, "wire-low", annotationDiff(t, shown["short"], shown["low"]))
 			}
 			if pth.afterIdle != nil && pth.name == "wire" {
 				if n := pth.afterIdle(sales[3]); n != fits {
