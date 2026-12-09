@@ -106,7 +106,7 @@ err := q.PipelineTx(ctx, nil, func(p *store.Pipeline) error {
 })
 ```
 
-On PostgreSQL 18, once its statements are hot (a test, `TestReadmeTraces`, runs it and fails if this drifts):
+On PostgreSQL 18, once its statements are hot, on a connection used again within a second (pgx pings a connection idle for longer before handing it out: one more turn), as `TestReadmeTraces` runs it, failing if this drifts:
 
 <!-- trace:wire -->
 ```text

@@ -192,8 +192,9 @@ type unit struct {
 	// records each operation's statement there).
 	run *pipelineState
 
-	mu    sync.Mutex // guards what units ending on other goroutines change: t.Units, t.Omitted, ended
-	ended bool
+	mu     sync.Mutex // guards what units ending on other goroutines change: t.Units, t.Omitted, nested, ended
+	ended  bool
+	nested int // statements of the units in t.Units
 }
 
 // newUnit begins a unit of kind, part of parent (nil: reported to obs on its own).
@@ -285,12 +286,20 @@ func recordSent(ctx context.Context, desc *QueryDescriptor, text string, ms *Man
 		text = ms.text
 	}
 	s := sentStmt{sql: text, prepared: ms != nil || prepare > 0, sent: true}
-	if u.argsOn {
-		s.args = copyArgs(args)
-	}
-	if r := u.run; r != nil && r.trace.op >= 0 {
+	r := u.run
+	if r != nil && r.trace.op >= 0 {
+		if u.argsOn && u.room(r.trace.op) { // copied only for an operation the Trace will hold
+			s.args = copyArgs(args)
+		}
 		r.trace.traced[r.trace.op] = s
 		return
+	}
+	if !u.room(0) {
+		u.t.Omitted++
+		return
+	}
+	if u.argsOn {
+		s.args = copyArgs(args)
 	}
 	u.addStatement(TraceStatement{Name: qualify(desc.Package, desc.Name), SQL: s.sql, Args: s.args, Prepared: s.prepared, Rows: -1})
 }
@@ -371,10 +380,19 @@ func (p *Pipeline) endTrace(err error) {
 		if op.noOp || op.Decorators.IsAbort {
 			continue
 		}
+		if !u.room(0) {
+			u.t.Omitted++
+			continue
+		}
 		st := TraceStatement{Name: op.qualName(), Rows: -1, Err: op.Err}
 		switch {
 		case t.wire:
+			// The MySQL flavor's text of an operation is its part of the batch, with the arguments inlined as
+			// literals and sqlgen's bookkeeping around them: the Trace has the statement with its placeholders.
 			st.SQL, st.Prepared, st.Skipped = op.SQL, op.Named, op.Skipped
+			if p.dialect == DialectQuestion && op.Desc != nil {
+				st.SQL = BuildComposedSQL(op.Desc, &op.Input, p.dialect)
+			}
 			if u.argsOn {
 				st.Args = copyArgs(op.Args)
 			}
@@ -428,6 +446,9 @@ func trackTx(ctx context.Context, db *sql.DB, tx *sql.Tx) {
 }
 
 // addStatement appends st, within MaxTraceEntries. Only the unit's goroutine adds statements.
+// room reports whether the Trace can hold k statements more than it holds (MaxTraceEntries).
+func (u *unit) room(k int) bool { return len(u.t.Statements)+k < MaxTraceEntries }
+
 func (u *unit) addStatement(st TraceStatement) {
 	if len(u.t.Statements) >= MaxTraceEntries {
 		u.t.Omitted++
@@ -525,9 +546,15 @@ func (u *unit) adopt(t *Trace) bool {
 	}
 	if len(u.t.Units) >= MaxTraceEntries {
 		u.t.Omitted++
-	} else {
-		u.t.Units = append(u.t.Units, t)
+		return true
 	}
+	// The whole Trace is bounded too: the units of a transaction hold MaxTraceEntries statements between them.
+	if n := len(t.Statements); u.nested+n > MaxTraceEntries {
+		t.Omitted += n
+		t.Statements = nil
+	}
+	u.nested += len(t.Statements)
+	u.t.Units = append(u.t.Units, t)
 	return true
 }
 

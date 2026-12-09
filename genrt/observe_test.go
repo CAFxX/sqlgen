@@ -889,6 +889,59 @@ func TestSentAgainBlamesTheFailedSend(t *testing.T) {
 	}
 }
 
+// The MySQL flavor inlines the arguments into its batch (RenderMySQLBatch sets each op.SQL to its part of it): the
+// Trace has the statement with its placeholders, and no argument value anywhere unless WithObservedArgs.
+func TestObserveMySQLBatchCarriesNoArguments(t *testing.T) {
+	t.Parallel()
+	for _, args := range []bool{false, true} {
+		cfg := &mockDriverConfig{enableWire: true, wireHandler: func(_ context.Context, ops []PipelineOp) error {
+			_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{}})
+			return err
+		}}
+		var opts []CacheOption
+		if args {
+			opts = append(opts, WithObservedArgs())
+		}
+		e := newObsEnv(t, cfg, opts...)
+		p := NewPipeline(context.Background(), e.db, e.cache, nil, true, EngineMySQL)
+		e.queue(p, int64(-987654), int64(424242))
+		if err := p.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		tr := e.log.one(t)
+		st := tr.Statements[0]
+		text := tr.String()
+		leaked := strings.Contains(text, "987654") || strings.Contains(text, "424242")
+		if !tr.Wire || st.SQL != "UPDATE items SET n = ? WHERE id = ?" || leaked != args || (st.Args != nil) != args {
+			t.Fatalf("args %v: %q, args %v:\n%s", args, st.SQL, st.Args, text)
+		}
+	}
+}
+
+// A transaction's Trace is bounded as a whole: its units hold MaxTraceEntries statements between them, and a unit
+// that would exceed that keeps its line, its statements counted in its Omitted.
+func TestAdoptBoundsTheWholeTrace(t *testing.T) {
+	t.Parallel()
+	tx := newUnit(TraceInTx, nil, nil)
+	half := MaxTraceEntries/2 + 1
+	for i := range 3 {
+		child := &Trace{Statements: make([]TraceStatement, half)}
+		if !tx.adopt(child) {
+			t.Fatal("refused")
+		}
+		want := 0
+		if i == 0 {
+			want = half
+		}
+		if len(child.Statements) != want || child.Omitted != half-want {
+			t.Fatalf("unit %d: %d statements, %d omitted", i, len(child.Statements), child.Omitted)
+		}
+	}
+	if len(tx.t.Units) != 3 || tx.nested != half {
+		t.Fatalf("%d units, %d statements", len(tx.t.Units), tx.nested)
+	}
+}
+
 // A named []byte type is copied too, keeping its type.
 func TestCopyArgsCopiesNamedByteSlices(t *testing.T) {
 	t.Parallel()
@@ -1255,6 +1308,15 @@ func TestObserveChunkedCalls(t *testing.T) {
 	}
 	if tr := e.log.one(t); tr.Kind != TraceCall || tr.Tx != TxRolledBack || !errors.Is(tr.Err, boom) {
 		t.Fatalf("a failed chunked call:\n%s", tr)
+	}
+
+	// a COMMIT that fails without proof that nothing was committed: the outcome is unknown
+	e = newObsEnv(t, &mockDriverConfig{failCommit: errors.New("connection reset")})
+	if _, err := runChunks(ctx, e.db, e.cache, nil, 2); !errors.Is(err, ErrCommitOutcomeUnknown) {
+		t.Fatalf("err = %v", err)
+	}
+	if tr := e.log.one(t); tr.Kind != TraceCall || tr.Tx != TxUnknown || !errors.Is(tr.Err, ErrCommitOutcomeUnknown) {
+		t.Fatalf("a chunked call whose COMMIT outcome is unknown:\n%s", tr)
 	}
 }
 

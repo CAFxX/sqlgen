@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/internal/integration/myq"
 	"github.com/CAFxX/sqlgen/internal/integration/pgq"
 )
 
@@ -143,6 +144,85 @@ func TestRealEngineTraceTurnsAreCounted(t *testing.T) {
 				}
 			}
 			q.Close()
+		}
+	})
+}
+
+// No argument value is in any text of a trace unless WithObservedArgs, through pgxwire and mysqlwire (whose batch
+// inlines the arguments as literals): calls, a guarded pipeline with a condition, an InTx, on both paths.
+func TestRealEngineTracesCarryNoArguments(t *testing.T) {
+	t.Parallel()
+	const delta, min = -987654, -424242 // values found nowhere else in the statements
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if e.name != "postgres18" && !e.isMySQL() {
+			t.Skip("pgxwire on PostgreSQL 18, and mysqlwire")
+		}
+		seedItems(t, db)
+		ctx := ctxT(t)
+		for _, wire := range []sqlgen.WireMode{sqlgen.WirePreferred, sqlgen.WireOff} {
+			var seen traces
+			opts := []sqlgen.CacheOption{sqlgen.WithWire(wire), sqlgen.WithObserver(seen.add)}
+			var err error
+			if e.isPG() {
+				wdb, _ := countingDB(t, e.dsn, true)
+				q := pgq.New(wdb, opts...)
+				_, err = q.AddScoreOne(ctx, delta, 1)
+				if err == nil {
+					err = q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
+						f := p.GetItem(1).AssertFound()
+						p.If(pgq.GetItemWhere(f).ScoreAtLeast(min), func(p *pgq.Pipeline) { p.AddScoreOne(delta, 2) })
+						return nil
+					})
+				}
+				if err == nil {
+					err = q.InTx(ctx, nil, func(q *pgq.Queries) error {
+						_, err := q.AddScoreOne(ctx, delta, 3)
+						return err
+					})
+				}
+				q.Close()
+			} else {
+				wdb, _ := myOpenCounted(t, e.dsn, true, nil)
+				q := myq.New(wdb, opts...)
+				_, err = q.AddScoreOne(ctx, delta, 1)
+				if err == nil {
+					err = q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
+						f := p.GetItem(1).AssertFound()
+						p.If(myq.GetItemWhere(f).ScoreAtLeast(min), func(p *myq.Pipeline) { p.AddScoreOne(delta, 2) })
+						return nil
+					})
+				}
+				if err == nil {
+					err = q.InTx(ctx, nil, func(q *myq.Queries) error {
+						_, err := q.AddScoreOne(ctx, delta, 3)
+						return err
+					})
+				}
+				q.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := seen.take()
+			if len(got) != 3 {
+				t.Fatalf("%v: %d traces, want 3", wire, len(got))
+			}
+			for _, tr := range got {
+				texts := []string{tr.String()} // which shortens the statements: their whole texts too
+				for _, u := range append([]*sqlgen.Trace{tr}, tr.Units...) {
+					for _, st := range u.Statements {
+						texts = append(texts, st.SQL)
+					}
+				}
+				for _, s := range texts {
+					if strings.Contains(s, "987654") || strings.Contains(s, "424242") {
+						t.Fatalf("%v: an argument value in a trace:\n%s\n%s", wire, s, tr)
+					}
+				}
+			}
+			if wire == sqlgen.WirePreferred && !got[1].Wire {
+				t.Fatalf("the pipeline did not take the single round trip:\n%s", got[1])
+			}
 		}
 	})
 }
