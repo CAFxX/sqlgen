@@ -31,7 +31,9 @@ type WireMode uint8
 const (
 	// WirePreferred (the default) runs a pipeline in a single round trip when the connection and the
 	// batch allow it and otherwise statement by statement, with identical results. The fallback is counted
-	// in CacheStats.SequentialPipelines and, by reason, in CacheStats.FallbackReasons.
+	// in CacheStats.SequentialPipelines and, by reason, in CacheStats.FallbackReasons, and logged once per
+	// reason and Queries at Warn through log/slog's default logger, with the fix (not on SQLite, which has
+	// no single-round-trip path).
 	WirePreferred WireMode = iota
 	// WireRequired turns every fallback into an error: the flush runs nothing and returns an error that
 	// wraps ErrWireNotApplicable and says why. Use it where the single round trip is the point (a
@@ -39,8 +41,8 @@ const (
 	// the *sql.DB through the wrong driver should fail instead of running slower.
 	WireRequired
 	// WireOff runs every pipeline statement by statement, on the sequential path and with its results, also
-	// where a single round trip is available, and counts each under FallbackWireOff: the way to measure what
-	// the single round trip saves.
+	// where a single round trip is available, and counts each under FallbackWireOff, without logging them: the
+	// way to say that is intended, or to measure what the single round trip saves.
 	WireOff
 )
 
@@ -147,6 +149,7 @@ type StmtCache struct {
 	wirePipelines atomic.Uint64
 	seqPipelines  atomic.Uint64
 	fallbacks     [NumFallbackReasons]atomic.Uint64
+	warned        atomic.Uint32 // the FallbackReasons already logged (bit i: reason i), see warnFallback
 	wireRequired  bool
 	wireOff       bool
 	unprepared    bool
@@ -836,6 +839,18 @@ func (c *StmtCache) noteSequential(reason FallbackReason) {
 	}
 	c.seqPipelines.Add(1)
 	c.fallbacks[reason].Add(1)
+}
+
+// warned holds one bit per FallbackReason.
+const _ = uint32(32 - NumFallbackReasons)
+
+// firstWarning reports whether reason is the first one of its kind to ask, once per cache: the caller logs it.
+func (c *StmtCache) firstWarning(reason FallbackReason) bool {
+	if reason >= NumFallbackReasons { // as noteSequential files it
+		reason = FallbackOther
+	}
+	bit := uint32(1) << reason
+	return c.warned.Load()&bit == 0 && c.warned.Or(bit)&bit == 0
 }
 
 // requiresWire reports whether the cache's Queries were made with WireRequired. Safe on a nil cache.

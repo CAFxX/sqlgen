@@ -619,12 +619,13 @@ func TestInbandConcurrentCallers(t *testing.T) {
 }
 
 // BenchmarkPipelineFlushWarm is the pipeline hot path: four statements the cache knows, flushed through a
-// single-round-trip connection.
+// single-round-trip connection, and (sequential) through one that cannot run batches, whose fallback is
+// reported once and then only counted.
 func BenchmarkPipelineFlushWarm(b *testing.B) {
-	for _, inband := range []bool{false, true} {
-		b.Run(fmt.Sprintf("in-band=%v", inband), func(b *testing.B) {
+	for _, mode := range []string{"in-band=false", "in-band=true", "sequential"} {
+		b.Run(mode, func(b *testing.B) {
 			ctx := context.Background()
-			db := newMockDB(b, &mockDriverConfig{enableWire: true, inband: inband})
+			db := newMockDB(b, &mockDriverConfig{enableWire: mode != "sequential", inband: mode == "in-band=true"})
 			c := NewStmtCache()
 			b.Cleanup(func() { _ = c.Close() })
 			const n = 4

@@ -3,6 +3,7 @@ package genrt
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -83,6 +84,48 @@ func (r FallbackReason) detail() string {
 		return "the single-round-trip path is switched off by WithWire(WireOff)"
 	}
 	return "a wire driver declined the batch"
+}
+
+// remedy is what to do about a reason, for the warning logged when a pipeline first falls back for it.
+func (r FallbackReason) remedy() string {
+	switch r {
+	case FallbackNotWireConn:
+		return "open the *sql.DB with pgxwire.OpenDB / mysqlwire.OpenDB, or give sqlgen.WrapConnector the wire connector itself " +
+			"(pgxwire.Connector / mysqlwire.Connector) with no connector wrapper in between (otelsql, sqlhooks, ...: " +
+			"a plain pgx or MySQL driver, and any wrapper around the wire connector, hide its connections)"
+	case FallbackStatement:
+		return "rewrite the statement the detail names, or accept the fallback"
+	case FallbackArgument:
+		return "pass an argument the batch can carry (the detail names it)"
+	case FallbackTxOptions:
+		return "use an isolation level the server has"
+	case FallbackPacketSize:
+		return "raise the server's max_allowed_packet, or flush smaller pipelines; the whole pipeline runs statement by statement while it does not fit"
+	case FallbackServer:
+		return "the server or its connection cannot run what the batch is made of (the detail says what): upgrade it, or accept the fallback"
+	case FallbackSession:
+		return "set the session setting the detail names to what it asks (pgx: RuntimeParams in the connection config), or accept the fallback"
+	case FallbackTry:
+		return "run the pipeline on a connection whose wire driver runs Try blocks, outside a transaction you began, or accept the fallback"
+	case FallbackProbing:
+		return "transient: the wire driver is still finding out what the server runs and asks again shortly; if CacheStats.FallbackReasons keeps counting it, look at the server (this is logged only once)"
+	}
+	return "see the detail"
+}
+
+// warnFallback logs, once per reason and cache, that this pipeline ran statement by statement (CacheStats
+// counts every one, this makes the first of each visible without anybody reading them). It is called only on
+// the sequential path, which costs far more than the one atomic load it adds once the reason was logged: the
+// path of a pipeline that ran in one round trip never gets here. Not logged: WireOff (asked for), SQLite (has
+// no single-round-trip path, so every pipeline is sequential there by design).
+func (p *Pipeline) warnFallback() {
+	if p.cache == nil || p.fbReason == FallbackWireOff || p.engine == EngineSQLite || !p.cache.firstWarning(p.fbReason) {
+		return
+	}
+	slog.WarnContext(p.ctx, "sqlgen: a pipeline ran statement by statement instead of in one network round trip; "+
+		"logged once per reason and Queries, CacheStats.FallbackReasons counts them, WithWire(WireRequired) makes them errors "+
+		"and WithWire(WireOff) states that it is intended",
+		"reason", p.fbReason.String(), "detail", p.fallbackWhy(), "fix", p.fbReason.remedy())
 }
 
 // notApplicableError is what the renderers and the wire drivers return for a batch that cannot run in a
