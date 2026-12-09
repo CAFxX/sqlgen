@@ -38,6 +38,9 @@ type snoopConn struct {
 	snoops []*snoop
 }
 
+// NetConn returns the connection c snoops on (pgxwire looks at its socket, see pgxwire.Connector).
+func (c snoopConn) NetConn() net.Conn { return c.Conn }
+
 func (c snoopConn) Write(p []byte) (int, error) {
 	for _, s := range c.snoops {
 		if bytes.Contains(p, s.needle) {
@@ -80,13 +83,13 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, s
 		}
 		return countedConn(c, turns, rtt, snoops), nil
 	}
-	// pgx's stdlib driver pings a pooled connection that was idle for more than a second before handing it
-	// out again. That health check is a turn that has nothing to do with sqlgen; keep it out of the numbers.
-	noPing := stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool { return false })
 	if wire {
-		db = sql.OpenDB(pgxwire.Connector(cfg, noPing))
+		db = sql.OpenDB(pgxwire.Connector(cfg)) // as deployed: it pings only connections idle for a minute
 	} else {
-		db = sql.OpenDB(stdlib.GetConnector(*cfg, noPing))
+		// pgx's stdlib driver pings a pooled connection that was idle for more than a second before handing it
+		// out again. That health check is a turn that has nothing to do with sqlgen; keep it out of the numbers.
+		db = sql.OpenDB(stdlib.GetConnector(*cfg, stdlib.OptionShouldPing(
+			func(context.Context, stdlib.ShouldPingParams) bool { return false })))
 	}
 	// Two connections kept idle, which measure warms. No limit on open ones: a statement run in a transaction is
 	// then prepared before the run returns, never in the background, where it could add its turn to a later

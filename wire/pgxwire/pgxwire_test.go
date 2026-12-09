@@ -806,10 +806,11 @@ func TestConnectorOptionsAndOpenDBErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	var called atomic.Bool
-	c := pgxwire.Connector(cfg, stdlib.OptionBeforeConnect(func(context.Context, *pgx.ConnConfig) error {
+	before := stdlib.OptionBeforeConnect(func(context.Context, *pgx.ConnConfig) error {
 		called.Store(true)
 		return nil
-	}))
+	})
+	c := pgxwire.Connector(cfg, pgxwire.WithStdlib(before))
 	if c.Driver() == nil {
 		t.Fatal("Driver() must not be nil")
 	}

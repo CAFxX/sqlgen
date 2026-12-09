@@ -143,6 +143,9 @@ type turnConn struct {
 	prepared map[string]struct{} // the statements set up on this connection
 }
 
+// NetConn returns the connection c counts (pgxwire looks at its socket, see pgxwire.Connector).
+func (c *turnConn) NetConn() net.Conn { return c.Conn }
+
 func (c *turnConn) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	c.asked = append(c.asked, p...)
@@ -272,8 +275,8 @@ func (t *Turns) count(cfg *pgconn.Config) error {
 }
 
 // OpenCounting returns a pool for role opened as a deployment opens it, whose turns are counted:
-// pgxwire's connector (pgxwire.OpenDB is it, over the parsed DSN) with the defaults of
-// database/sql and of pgx, the idle ping included.
+// pgxwire.OpenDBConfig (pgxwire.OpenDB is it, over the parsed DSN) with its defaults: its pool
+// size, and its check of a reused connection (a ping only after a minute idle).
 func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
 	tb.Helper()
 	cfg, err := pgx.ParseConfig(d.DSN(role))
@@ -284,7 +287,7 @@ func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
 	if err := turns.count(&cfg.Config); err != nil {
 		tb.Fatal(err)
 	}
-	db := sql.OpenDB(pgxwire.Connector(cfg))
+	db := pgxwire.OpenDBConfig(cfg)
 	tb.Cleanup(func() { db.Close() })
 	turns.noRepeats(tb)
 	return db, turns

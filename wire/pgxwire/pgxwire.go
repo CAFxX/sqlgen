@@ -44,9 +44,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,31 +61,79 @@ import (
 )
 
 // OpenDB parses dsn (a URL or key/value connection string, as accepted by pgx.ParseConfig) and returns
-// a *sql.DB whose connections run sqlgen pipelines in a single round-trip.
-func OpenDB(dsn string) (*sql.DB, error) {
+// OpenDBConfig's *sql.DB for it.
+func OpenDB(dsn string, opts ...Option) (*sql.DB, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
-	return sql.OpenDB(Connector(cfg)), nil
+	return OpenDBConfig(cfg, opts...), nil
 }
 
-// Connector returns a driver.Connector for sql.OpenDB. cfg is copied. Options are those of
-// stdlib.GetConnector (for example stdlib.OptionAfterConnect). The connections implement
+// OpenDBConfig returns a *sql.DB over Connector(cfg, opts...) whose connections run sqlgen pipelines in a single
+// round-trip. It keeps DefaultMaxIdleConns idle connections (database/sql keeps 2): each connection the pool closes
+// and opens again costs the turns of connecting (3 on PostgreSQL 18) and of describing its statements again.
+// SetMaxIdleConns overrides it; SetMaxOpenConns below it lowers it too.
+func OpenDBConfig(cfg *pgx.ConnConfig, opts ...Option) *sql.DB {
+	db := sql.OpenDB(Connector(cfg, opts...))
+	db.SetMaxIdleConns(DefaultMaxIdleConns())
+	return db
+}
+
+// DefaultMaxIdleConns is the number of idle connections OpenDB and OpenDBConfig keep: max(4, GOMAXPROCS), a default
+// that grows with the machine; callers waiting on the database are not bounded by it (SetMaxIdleConns).
+func DefaultMaxIdleConns() int { return max(4, runtime.GOMAXPROCS(0)) }
+
+// Option configures Connector, OpenDB and OpenDBConfig.
+type Option func(*options)
+
+type options struct {
+	stdlib        []stdlib.OptionOpenDB
+	pingAfterIdle time.Duration
+}
+
+// WithPingAfterIdle pings (one round trip) a pooled connection last handed out (or made) more than d ago as
+// database/sql hands it out again, on top of the check that costs none (liveness.go): 0 pings on every reuse. The default is
+// DefaultPingAfterIdle. d must not be negative.
+func WithPingAfterIdle(d time.Duration) Option {
+	if d < 0 {
+		panic(fmt.Sprintf("pgxwire.WithPingAfterIdle(%v): a negative duration", d))
+	}
+	return func(o *options) { o.pingAfterIdle = d }
+}
+
+// WithStdlib passes opts to pgx's stdlib connector (stdlib.GetConnector), for example stdlib.OptionAfterConnect.
+// stdlib's own ping is off (see WithPingAfterIdle); a stdlib.OptionShouldPing among opts turns it back on, on top.
+func WithStdlib(opts ...stdlib.OptionOpenDB) Option {
+	return func(o *options) { o.stdlib = append(o.stdlib, opts...) }
+}
+
+// noStdlibPing turns off pgx stdlib's ping of a reused connection: ResetSession checks it instead (liveness.go).
+var noStdlibPing = stdlib.OptionShouldPing(func(context.Context, stdlib.ShouldPingParams) bool { return false })
+
+// Connector returns a driver.Connector for sql.OpenDB. cfg is copied. The connections implement
 // wire.Pipeliner and wire.TxPipeliner and are already wrapped with sqlgen.WrapConnector
 // so that user-managed transactions (q.WithTx(tx).Pipeline(ctx)) also flush in one round-trip.
 //
 // The connections count their network turns (genrt.TurnCounter) for sqlgen's observer (sqlgen.WithObserver):
-// cfg's DialFunc (or a net.Dialer, when it has none) is wrapped to count them.
-func Connector(cfg *pgx.ConnConfig, opts ...stdlib.OptionOpenDB) driver.Connector {
+// cfg's DialFunc (or a net.Dialer, when it has none) is wrapped to count them. A DialFunc's net.Conn that wraps
+// another should hand it out through a NetConn method, as *tls.Conn does: the check of a reused connection looks
+// at its socket (liveness.go).
+func Connector(cfg *pgx.ConnConfig, opts ...Option) driver.Connector {
+	o := options{pingAfterIdle: DefaultPingAfterIdle}
+	for _, opt := range opts {
+		opt(&o)
+	}
 	counted := cfg.Copy()
 	counted.DialFunc = countingDial(cfg.DialFunc)
-	return sqlgen.WrapConnector(&connector{base: stdlib.GetConnector(*counted, opts...), names: &typeNames{}})
+	base := stdlib.GetConnector(*counted, append([]stdlib.OptionOpenDB{noStdlibPing}, o.stdlib...)...)
+	return sqlgen.WrapConnector(&connector{base: base, names: &typeNames{}, pingAfterIdle: o.pingAfterIdle})
 }
 
 type connector struct {
-	base  driver.Connector
-	names *typeNames // shared by the connections: user-defined type OIDs are per database
+	base          driver.Connector
+	names         *typeNames    // shared by the connections: user-defined type OIDs are per database
+	pingAfterIdle time.Duration // WithPingAfterIdle
 }
 
 // turnCounterKey carries, in the context of a connect, the TurnCounter of the connection being made to its dial.
@@ -123,7 +173,8 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		_ = dc.Close()
 		return nil, fmt.Errorf("pgxwire: unexpected connection type %T", dc)
 	}
-	cn := &conn{Conn: sc, names: c.names, turns: turns}
+	cn := &conn{Conn: sc, names: c.names, turns: turns, pingAfterIdle: c.pingAfterIdle, handedOut: time.Now(),
+		socket: socketOf(sc.Conn().PgConn().Conn())}
 	if sc.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeCacheStatement {
 		// The only mode in which pgx itself names statements. The others are, per pgx, those of a
 		// statement-unaware proxy (a transaction-mode pooler), where a named statement may not be found on the
@@ -134,13 +185,17 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 }
 
 // conn is a pgx stdlib connection that can also run pipelines. Everything else (prepare, query, exec,
-// begin, reset, validity) is promoted from the embedded *stdlib.Conn.
+// begin, validity) is promoted from the embedded *stdlib.Conn; ResetSession checks the connection first (liveness.go).
 type conn struct {
 	*stdlib.Conn
 	conv  map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
 	names *typeNames           // the connector's, see DescribeParams
 	named *namedStmts          // the statements prepared on this connection; nil when nothing is (Connect)
 	turns *genrt.TurnCounter   // counts the connection's network turns (wire.TurnCounting)
+	// socket, handedOut and pingAfterIdle serve the check of a reused connection (liveness.go).
+	socket        syscall.RawConn // under the net.Conn, nil when hidden
+	handedOut     time.Time       // when the connection was made, or last handed out by database/sql
+	pingAfterIdle time.Duration
 	// refs, results and build are the room a batch's bookkeeping takes, kept (empty) for the next one.
 	refs    []stmtRef
 	results []*pgconn.Result
