@@ -35,11 +35,6 @@ func TestMarksOfSeesThroughTheWrappers(t *testing.T) {
 		{"WrapConnector under in-band", MarkInbandPreparer(wrap(&mockDriverConfig{})),
 			driverMarks{wrapped: true, inband: true}},
 		{"WrapConnector", wrap(&mockDriverConfig{}), driverMarks{wrapped: true}},
-		{"in-band under wire", MarkWireDriver(MarkInbandPreparer(base)), driverMarks{wire: true, inband: true}},
-		{"wire under in-band", MarkInbandPreparer(MarkWireDriver(base)), driverMarks{wire: true, inband: true}},
-		{"wire", MarkWireDriver(base), driverMarks{wire: true}},
-		{"all three", MarkWireDriver(MarkInbandPreparer(wrap(&mockDriverConfig{}))),
-			driverMarks{wrapped: true, wire: true, inband: true}},
 	} {
 		if got := marksOf(tc.d); got != tc.want {
 			t.Errorf("%s: marksOf = %+v, want %+v", tc.name, got, tc.want)
@@ -97,27 +92,23 @@ func TestInbandMarkOrderDoesNotMatter(t *testing.T) {
 			t.Errorf("%s: hints %v, %+v", name, prepares, st)
 		}
 	}
-	for name, mark := range map[string]func(driver.Driver) driver.Driver{
-		"wire under in-band": func(d driver.Driver) driver.Driver { return MarkInbandPreparer(MarkWireDriver(d)) },
-		"in-band under wire": func(d driver.Driver) driver.Driver { return MarkWireDriver(MarkInbandPreparer(d)) },
-	} {
-		db := sql.OpenDB(markConnector{&mockConnector{cfg: &mockDriverConfig{}}, mark})
-		t.Cleanup(func() { _ = db.Close() })
-		c := NewStmtCache()
-		t.Cleanup(func() { _ = c.Close() })
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := NewPipeline(ctx, db, c, NewTxStmtCache(tx), true, EnginePostgres)
-		QueueExec(p, desc, key, nil)
-		if err := p.Flush(); err != nil {
-			t.Fatal(err)
-		}
-		_ = tx.Rollback()
-		if st := c.Stats(); st.FallbackReasons[FallbackUserTx] != 1 {
-			t.Errorf("%s: fallback reasons %v", name, st.FallbackReasons)
-		}
+	// Without WrapConnector the in-band mark carries no batch: the pipeline falls back for that reason.
+	db := sql.OpenDB(markConnector{&mockConnector{cfg: &mockDriverConfig{}}, MarkInbandPreparer})
+	t.Cleanup(func() { _ = db.Close() })
+	c := NewStmtCache()
+	t.Cleanup(func() { _ = c.Close() })
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := NewPipeline(ctx, db, c, NewTxStmtCache(tx), true, EnginePostgres)
+	QueueExec(p, desc, key, nil)
+	if err := p.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	_ = tx.Rollback()
+	if st := c.Stats(); st.FallbackReasons[FallbackNotWireConn] != 1 {
+		t.Errorf("in-band alone: fallback reasons %v", st.FallbackReasons)
 	}
 }
 

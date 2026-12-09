@@ -34,7 +34,7 @@ var userSurface = []string{
 	"method DB.Pipeline", "method DB.PipelineTx",
 	"type Tx", "method Tx.Close", "method Tx.InTx", "method Tx.Run", "method Tx.SQL",
 	"type Handle",
-	"type FallbackReason", "const FallbackOther", "const FallbackNotWireConn", "const FallbackUserTx",
+	"type FallbackReason", "const FallbackOther", "const FallbackNotWireConn",
 	"const FallbackStatement", "const FallbackArgument", "const FallbackTxOptions", "const FallbackPacketSize", "const FallbackServer", "const FallbackSession",
 	"const FallbackWireOff", "const FallbackTry", "const FallbackProbing", "const NumFallbackReasons",
 	"func WrapConnector",

@@ -6,13 +6,13 @@ package integration
 // theirs on mock lanes.
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,13 +82,12 @@ func (f hFixture) n(t *testing.T, db *sql.DB, id int) (n int64) {
 type hUse struct {
 	name string
 	run  func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error
-	// pgTrips and myTrips are the network round trips it costs on pgxwire and on mysqlwire once warm, for
-	// two rows.
-	pgTrips, myTrips int64
+	// trips is the network round trips it costs on pgxwire and on mysqlwire once warm, for two rows.
+	trips int64
 }
 
 var hUses = []hUse{
-	{name: "Pipeline", pgTrips: 1, myTrips: 1, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+	{name: "Pipeline", trips: 1, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
 		return d.Pipeline(ctx, func(p *sqlgen.Pipeline) error {
 			attempt()
 			for _, id := range ids {
@@ -97,7 +96,7 @@ var hUses = []hUse{
 			return nil
 		})
 	}},
-	{name: "PipelineTx", pgTrips: 1, myTrips: 1, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+	{name: "PipelineTx", trips: 1, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
 		return d.PipelineTx(ctx, func(p *sqlgen.Pipeline) error {
 			attempt()
 			for _, id := range ids {
@@ -107,7 +106,7 @@ var hUses = []hUse{
 		}, scopeRetry)
 	}},
 	// BEGIN, the batch, COMMIT; mysqlwire runs a batch inside a transaction statement by statement
-	{name: "InTx", pgTrips: 3, myTrips: 4, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+	{name: "InTx", trips: 3, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
 		return d.InTx(ctx, func(tx *sqlgen.Tx) error {
 			attempt()
 			return tx.Run(ctx, func(p *sqlgen.Pipeline) {
@@ -118,7 +117,7 @@ var hUses = []hUse{
 		}, scopeRetry)
 	}},
 	// the SAVEPOINT travels with the batch on pgxwire; the COMMIT covers its release
-	{name: "InTx nested", pgTrips: 3, myTrips: 5, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+	{name: "InTx nested", trips: 3, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
 		return d.InTx(ctx, func(tx *sqlgen.Tx) error {
 			attempt()
 			return tx.InTx(ctx, func(in *sqlgen.Tx) error {
@@ -156,8 +155,11 @@ func (c lossyConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// commitWord finds a COMMIT statement, not the @@autocommit that a mysqlwire batch in a transaction reads.
+var commitWord = regexp.MustCompile(`(?i)\bcommit\b`)
+
 func (c lossyConn) Write(p []byte) (int, error) {
-	if !c.armed.Load() || !bytes.Contains(bytes.ToLower(p), []byte("commit")) || !c.armed.CompareAndSwap(true, false) {
+	if !c.armed.Load() || !commitWord.Match(p) || !c.armed.CompareAndSwap(true, false) {
 		return c.Conn.Write(p)
 	}
 	c.lost.Store(true)
@@ -250,12 +252,8 @@ func TestRealEngineHandles(t *testing.T) {
 						t.Fatalf("%s: %v", u.name, err)
 					}
 				}
-				want := u.myTrips
-				if e.isPG() {
-					want = u.pgTrips
-				}
-				if cost != want {
-					t.Errorf("%s: %d network round trips, want %d", u.name, cost, want)
+				if cost != u.trips {
+					t.Errorf("%s: %d network round trips, want %d", u.name, cost, u.trips)
 				}
 			}
 			if st := d.CacheStats(); st.WirePipelines == 0 {

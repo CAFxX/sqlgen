@@ -176,18 +176,15 @@ func MarkInbandPreparer(d driver.Driver) driver.Driver { return inbandDriver{d} 
 // driverMarks are the wrappers of this package found on a *sql.DB's driver.Driver.
 type driverMarks struct {
 	wrapped bool // WrapConnector: transactions can carry batches
-	wire    bool // MarkWireDriver: a wire driver that runs batches only in transactions of its own
 	inband  bool // MarkInbandPreparer
 }
 
 // marksOf returns the marks on d, in whatever order they wrap each other.
 func marksOf(d driver.Driver) (m driverMarks) {
-	for range 3 { // each wrapper at most once
+	for range 2 { // each wrapper at most once
 		switch v := d.(type) {
 		case inbandDriver:
 			m.inband, d = true, v.Driver
-		case markedDriver:
-			m.wire, d = true, v.Driver
 		case *wrappedDriver:
 			m.wrapped, d = true, v.base
 		default:

@@ -84,8 +84,8 @@ func myNoOpenTrx(t *testing.T, e engine, db *sql.DB, id int64, what string) {
 	}
 }
 
-// myNoPrepared asserts that the session the batches of the mysqlwire pool db run on (the pipeline companion
-// of the pooled connection database/sql hands out next, see myConnID) has no server-side prepared statement
+// myNoPrepared asserts that the session the batches of the mysqlwire pool db run on (that of the pooled
+// connection database/sql hands out next, see myConnID) has no server-side prepared statement
 // named sqlgen_s: a batch of its own (and its own statement cache) runs DEALLOCATE PREPARE there, which
 // fails with error 1243 (TiDB: 8111 "Prepared statement not found") when the statement is absent.
 func myNoPrepared(t testing.TB, db *sql.DB, what string) {
@@ -520,7 +520,7 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 			t.Fatalf("pipeline afterwards (the pool must have discarded the dead connection): %v", err)
 		}
 
-		// at driver level: the batches of a pinned connection run on its companion, whose id a first batch reads
+		// at driver level, on a pinned connection whose id a first batch reads
 		conn, err := wdb.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -538,7 +538,7 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		if err := onWire(func(wtp wire.TxPipeliner) error {
 			return wtp.ExecTxPipeline(ctx, nil, []genrt.PipelineOp{myConnIDOp(&cid)})
 		}); err != nil || cid == 0 {
-			t.Fatalf("reading the companion's CONNECTION_ID(): %d, %v", cid, err)
+			t.Fatalf("reading the connection's CONNECTION_ID(): %d, %v", cid, err)
 		}
 		lockName, kill = park()
 		var rawErr error
@@ -809,11 +809,7 @@ func TestRealEngineMySQLWireSessionVariablesDoNotLeakBetweenBatches(t *testing.T
 					defer dq.Close()
 					id := myConnID(t, dirty)
 
-					userTxRuns := 0 // a pipeline in a transaction of the caller runs on the sequential path
 					for _, sc := range myWireScenarios {
-						if mode.name == "user-managed tx" {
-							userTxRuns++
-						}
 						// a brand new connection for the reference
 						freshO := func() myScenarioOutcome {
 							fresh.SetMaxIdleConns(0) // every run gets a new connection
@@ -830,8 +826,8 @@ func TestRealEngineMySQLWireSessionVariablesDoNotLeakBetweenBatches(t *testing.T
 					if got := myConnID(t, dirty); got != id {
 						t.Fatalf("the long-lived connection was replaced (%d -> %d)", id, got)
 					}
-					if st := dq.CacheStats(); st.SequentialPipelines != uint64(userTxRuns) {
-						t.Fatalf("stats = %+v, want %d sequential pipelines (those in a transaction of the caller)", st, userTxRuns)
+					if st := dq.CacheStats(); st.SequentialPipelines != 0 {
+						t.Fatalf("stats = %+v, want no sequential pipeline", st)
 					}
 				})
 			}
@@ -936,13 +932,10 @@ func TestRealEngineMySQLWireRandomShapesMatchSequential(t *testing.T) {
 		r := rand.New(rand.NewPCG(20260101, uint64(len(e.name))))
 		iterations := 160
 		ctx := ctxT(t)
-		failed, userTx := 0, 0
+		failed := 0
 		for i := 0; i < iterations; i++ {
 			sc := myRandomScenario(r)
 			mode := myRunModes[i%len(myRunModes)]
-			if mode.name == "user-managed tx" {
-				userTx++ // runs on the sequential path on both pools
-			}
 			before := mySnap(t, db)
 			rowsBefore := mySnapshotRows(t, db)
 			// sequential reference
@@ -980,15 +973,14 @@ func TestRealEngineMySQLWireRandomShapesMatchSequential(t *testing.T) {
 			t.Logf("%s: the long-lived connection was replaced (%d -> %d)", e.name, id, got)
 		}
 		st := wq.CacheStats()
-		owned := uint64(iterations - userTx)
 		if e.family == famTiDB {
 			// scenarios with a backslash in a string argument run sequentially on TiDB
 			// (genrt.MySQLFlavor.HexLiteralIsNumber); every other one still takes the wire path
-			if st.SequentialPipelines+st.WirePipelines != uint64(iterations) || st.WirePipelines < owned/2 {
-				t.Fatalf("wire stats = %+v (%d in a transaction of the caller)", st, userTx)
+			if st.SequentialPipelines+st.WirePipelines != uint64(iterations) || st.WirePipelines < uint64(iterations)/2 {
+				t.Fatalf("wire stats = %+v", st)
 			}
-		} else if st.SequentialPipelines != uint64(userTx) || st.WirePipelines != owned {
-			t.Fatalf("wire stats = %+v, want %d wire and %d sequential (in a transaction of the caller)", st, owned, userTx)
+		} else if st.SequentialPipelines != 0 || st.WirePipelines != uint64(iterations) {
+			t.Fatalf("wire stats = %+v, want %d wire and none sequential", st, iterations)
 		}
 		myNoPrepared(t, wire, "after the random run")
 	})

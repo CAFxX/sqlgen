@@ -478,7 +478,7 @@ func myRunOnce(t *testing.T, e engine, pr myPair, wire bool, mode myMode, sc myS
 	q := myNewQueries(e, pool)
 	defer q.Close()
 	ifs, report, err := mode.run(ctxT(t), pool, q, sc)
-	o := myOutcome{State: mySnapshot(t, pr.admin), Err: myErrKind(err)}
+	o := myOutcome{State: mySnapshot(t, pr.admin), Err: myErrKind(err), undoneOnWire: myUndoneOnWire(err)}
 	for _, r := range ifs {
 		if r != nil {
 			o.Taken = append(o.Taken, takenArms(r)...)
@@ -492,17 +492,18 @@ func myRunOnce(t *testing.T, e engine, pr myPair, wire bool, mode myMode, sc myS
 	return o
 }
 
-// myCompare runs sc on both paths and fails unless they observe the same. In a user-managed transaction
-// the mysqlwire pool runs the pipeline on the sequential path too (its batches run on a companion
-// connection, which cannot see that transaction): the outcome, final state included, must be identical.
+// myCompare runs sc on both paths and fails unless they observe the same. In a user-managed transaction,
+// which the caller commits after a failure too, the final state is compared except behind a failed assertion
+// on an operation that changed rows (myUndoneOnWire).
 func myCompare(t *testing.T, e engine, pr myPair, mode myMode, sc myScn) {
 	t.Helper()
 	seq, wire := myRunOnce(t, e, pr, false, mode, sc), myRunOnce(t, e, pr, true, mode, sc)
-	if seq.Err != wire.Err || seq.Report != wire.Report || !slices.Equal(seq.Taken, wire.Taken) || seq.State != wire.State {
+	sameState := seq.State == wire.State || mode.name == "user-managed tx" && seq.undoneOnWire
+	if seq.Err != wire.Err || seq.Report != wire.Report || !slices.Equal(seq.Taken, wire.Taken) || !sameState {
 		t.Fatalf("wire pipeline diverges from sequential fallback:\n  sequential %+v\n  wire       %+v", seq, wire)
 	}
 	wantSeq, wantWire := [2]uint64{0, 1}, [2]uint64{1, 0}
-	if sc.fallback || mode.name == "user-managed tx" {
+	if sc.fallback {
 		wantWire = [2]uint64{0, 1}
 	}
 	if seq.Stats != wantSeq || wire.Stats != wantWire {

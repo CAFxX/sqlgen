@@ -201,8 +201,6 @@ const (
 	// FallbackNotWireConn: the connections are not sqlgen wire connections (a plain database/sql driver,
 	// SQLite, a *sql.DB not opened through pgxwire or mysqlwire).
 	FallbackNotWireConn = genrt.FallbackNotWireConn
-	// FallbackUserTx: the pipeline runs in a transaction you began, on a driver that cannot run a batch in it.
-	FallbackUserTx = genrt.FallbackUserTx
 	// FallbackStatement: a statement of the batch has no single-round-trip form.
 	FallbackStatement = genrt.FallbackStatement
 	// FallbackArgument: an argument cannot be sent in the batch.

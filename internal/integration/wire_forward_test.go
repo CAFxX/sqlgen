@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -320,7 +321,86 @@ func TestRealEngineForwardLastInsertID(t *testing.T) {
 				})
 			})
 		}
+		t.Run("the session's LAST_INSERT_ID()", func(t *testing.T) {
+			var got [2]string
+			for i, wire := range []bool{false, true} {
+				reset()
+				got[i] = mySessionLastInsertIDs(t, openMyWire(t, dsn, wire), wire)
+			}
+			// fresh: 0; an INSERT that generated nothing keeps the value, one that did sets it
+			if !strings.HasPrefix(got[0], "0 0 42 ") || got[0] != got[1] {
+				t.Fatalf("LAST_INSERT_ID() after each pipeline:\n  sequential %s\n  wire       %s", got[0], got[1])
+			}
+		})
 	})
+}
+
+// mySessionLastInsertIDs runs pipelines over sg_fwd_auto on one connection of db (a fresh pool: the first pipeline
+// probes the server) and returns the session's LAST_INSERT_ID() after each, which a pipeline leaves as its
+// statements one by one would: in transactions of their own and of the caller's, failed or not.
+func mySessionLastInsertIDs(t *testing.T, db *sql.DB, wire bool) string {
+	t.Helper()
+	ctx := ctxT(t)
+	db.SetMaxOpenConns(1)
+	q := myq.New(db)
+	defer q.Close()
+	var out []string
+	read := func(qr interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}) {
+		var id uint64
+		if err := qr.QueryRowContext(ctx, "SELECT LAST_INSERT_ID()").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, strconv.FormatUint(id, 10))
+	}
+	pipe := func(build func(p *myq.Pipeline), fails bool) {
+		err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { build(p); return nil })
+		if (err != nil) != fails {
+			t.Fatalf("wire %v, after %v: %v", wire, out, err)
+		}
+		read(db)
+	}
+	dup := func(p *myq.Pipeline) { p.FwdInsertItem(sqlgen.Val(int64(1)), "dup", sqlgen.Val(int64(1))) }
+	pipe(func(p *myq.Pipeline) { p.GetItem(1) }, false)                  // no INSERT
+	pipe(func(p *myq.Pipeline) { p.FwdAutoInsertIgnore(100, 1) }, false) // ignored: no key
+	mustExec(t, db, "DO LAST_INSERT_ID(42)")
+	pipe(func(p *myq.Pipeline) { p.FwdAutoInsertIgnore(1000, 1) }, false) // an explicit key: none generated
+	pipe(func(p *myq.Pipeline) { p.FwdAutoInsert(7) }, false)             // generated
+	pipe(func(p *myq.Pipeline) { p.FwdAutoInsertIgnore(1001, 1); p.FwdAutoInsert(8); dup(p) }, true)
+	mustExec(t, db, "DO LAST_INSERT_ID(42)")
+	pipe(func(p *myq.Pipeline) { p.FwdAutoInsertIgnore(1002, 1); dup(p) }, true) // failed at an INSERT, none generated
+
+	// the same in a transaction of the caller's
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, "DO LAST_INSERT_ID(43)"); err != nil {
+		t.Fatal(err)
+	}
+	tq := q.WithTx(tx)
+	for _, tc := range []struct {
+		build func(p *myq.Pipeline)
+		fails bool
+	}{
+		{func(p *myq.Pipeline) { p.FwdAutoInsertIgnore(1003, 1) }, false},
+		{func(p *myq.Pipeline) { p.FwdAutoInsertIgnore(1004, 1); dup(p) }, true},
+		{func(p *myq.Pipeline) { p.FwdAutoInsert(9).AssertRows(1) }, false},
+		{func(p *myq.Pipeline) { p.FwdAutoInsertIgnore(100, 1).AssertRows(1) }, true}, // ignored: a failed assertion
+	} {
+		p := tq.Pipeline(ctx)
+		tc.build(p)
+		if err := p.Flush(); (err != nil) != tc.fails {
+			t.Fatalf("wire %v, after %v: %v", wire, out, err)
+		}
+		read(tx)
+	}
+	if st := q.CacheStats(); wire && st.SequentialPipelines != 0 || !wire && st.WirePipelines != 0 {
+		t.Fatalf("wire %v: stats %+v", wire, st)
+	}
+	return strings.Join(out, " ")
 }
 
 // MariaDB INSERT ... RETURNING as a producer (the forwarded value is one more item of the RETURNING list).

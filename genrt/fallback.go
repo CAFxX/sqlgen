@@ -1,7 +1,6 @@
 package genrt
 
 import (
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,9 +17,6 @@ const (
 	// FallbackNotWireConn: the pool's connections are not sqlgen wire connections (a plain database/sql
 	// driver, SQLite, or a *sql.DB not opened through pgxwire / mysqlwire).
 	FallbackNotWireConn
-	// FallbackUserTx: the pipeline runs in a transaction the caller began on a driver that cannot run a
-	// batch inside it (mysqlwire).
-	FallbackUserTx
 	// FallbackStatement: a statement of the batch has no single-round-trip form (a RETURNING it would
 	// have to run twice, an INSERT inside an If arm that cannot be gated, an ordered SELECT whose order the
 	// wrapper cannot keep, a statement that reads LAST_INSERT_ID() itself, ...).
@@ -32,7 +28,7 @@ const (
 	// FallbackPacketSize: the batch is larger than the connection's max_allowed_packet.
 	FallbackPacketSize
 	// FallbackServer: the server (or its capability probe) cannot run what the batch is made of: no
-	// RETURNING, no forwarded values, parameter types that cannot be described, an unusable companion
+	// RETURNING, no forwarded values, no savepoints, parameter types that cannot be described, an unusable
 	// connection.
 	FallbackServer
 	// FallbackSession: the connection's session settings would keep the batch's results from being read
@@ -45,8 +41,7 @@ const (
 	// wire.TryPipeliner), that could not start then (its transaction is busy with other work), or that the
 	// batch cannot hold: on the PostgreSQL flavor rendered with ? placeholders, or (pgxwire) followed by a
 	// statement that sets a mode of the transaction; on the MySQL flavor in a transaction the caller began
-	// (RenderMySQLBatch with InTx, which only a third-party driver asks for: mysqlwire runs every pipeline there
-	// sequentially).
+	// (RenderMySQLBatch with InTx).
 	FallbackTry
 	// FallbackProbing: the wire driver does not know yet what the server runs (mysqlwire): the last probe was
 	// inconclusive (the server was shutting down, killing sessions, short of a resource, ...) and the next waits a
@@ -60,7 +55,6 @@ const (
 var fallbackNames = [NumFallbackReasons]string{
 	FallbackOther:       "other",
 	FallbackNotWireConn: "not-wire-connection",
-	FallbackUserTx:      "user-transaction",
 	FallbackStatement:   "statement",
 	FallbackArgument:    "argument",
 	FallbackTxOptions:   "tx-options",
@@ -72,7 +66,7 @@ var fallbackNames = [NumFallbackReasons]string{
 	FallbackProbing:     "probing",
 }
 
-// String returns the reason's short name ("user-transaction", "packet-size", ...).
+// String returns the reason's short name ("packet-size", "server", ...).
 func (r FallbackReason) String() string {
 	if r < NumFallbackReasons {
 		return fallbackNames[r]
@@ -85,8 +79,6 @@ func (r FallbackReason) detail() string {
 	switch r {
 	case FallbackNotWireConn:
 		return "the *sql.DB is not opened through a sqlgen wire driver (pgxwire.OpenDB, mysqlwire.OpenDB, or sqlgen.WrapConnector over one), or its connection does not run batches"
-	case FallbackUserTx:
-		return "the pipeline runs in a transaction you began and this driver cannot run a batch inside it; use PipelineTx or a standalone Pipeline"
 	case FallbackWireOff:
 		return "the single-round-trip path is switched off by WithWire(WireOff)"
 	}
@@ -141,14 +133,6 @@ func fallbackReasonOf(err error) FallbackReason {
 func fallbackText(err error) string {
 	return strings.TrimSuffix(err.Error(), ": "+ErrWireNotApplicable.Error())
 }
-
-// markedDriver is the driver.Driver a wire driver (mysqlwire) reports from its connector: the runtime
-// then knows that a pipeline it runs sequentially was not lacking a wire driver.
-type markedDriver struct{ driver.Driver }
-
-// MarkWireDriver wraps d, the driver.Driver a connector of a wire driver returns, so that the runtime can
-// tell that a *sql.DB is opened through a wire driver that runs batches only in transactions of its own.
-func MarkWireDriver(d driver.Driver) driver.Driver { return markedDriver{d} }
 
 // WireRequiredError is the error the flush of a pipeline returns on a Queries made with WireRequired when the
 // pipeline would have run statement by statement: nothing was executed. errors.Is(err, ErrWireNotApplicable)
