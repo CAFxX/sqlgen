@@ -51,6 +51,9 @@ func atPtr[T any](v T) *T { return &v }
 var (
 	atNY   = time.FixedZone("EST", -5*3600)
 	atWall = time.Date(2024, 3, 1, 22, 30, 0, 123456000, time.UTC)
+	// nanoseconds below a microsecond, which pgx's binary encodings drop and PostgreSQL would round
+	atNanos = []time.Time{time.Date(2024, 3, 1, 22, 30, 0, 1500, time.UTC), time.Date(2024, 3, 1, 22, 30, 0, 999, atNY),
+		time.Date(1960, 3, 1, 22, 30, 0, 999_999_999, atNY), time.Date(-50, 3, 1, 22, 30, 0, 1500, time.UTC)}
 	// floats exactly halfway between two float32s: pgx rounds them to even, PostgreSQL their text to the
 	// nearer one (1 + 2^-24 to 1 and 1.0000001)
 	atTies = []float64{1 + 0x1p-24, 1 + 3*0x1p-24, 0.5 + 0x1p-25}
@@ -92,10 +95,14 @@ var (
 			false},
 		{"date", "date", []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1,
 			23, 30, 0, 0, atNY), "2024-03-01"}, false},
-		{"timestamp", "timestamp", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall,
-			time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), "2024-03-01 22:30:00.123456"}, false},
-		{"timestamptz", "timestamptz", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall,
-			time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), time.Date(2024, 3, 2, 3, 30, 0, 0, time.UTC)}, false},
+		{"timestamp", "timestamp", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), atNanos[0], atNanos[2]},
+			[]any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), "2024-03-01 22:30:00.123456", atNanos[0],
+				atNanos[1], atNanos[2], atNanos[3]}, false},
+		{"timestamptz", "timestamptz", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), atNanos[1], atNanos[3]},
+			[]any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), time.Date(2024, 3, 2, 3, 30, 0, 0, time.UTC),
+				atNanos[0], atNanos[1], atNanos[2], atNanos[3]}, false},
+		{"timestamptzArray", "timestamptz[]", []any{[]time.Time{atNanos[0], atNanos[3]}}, []any{[]time.Time{atNanos[0],
+			atNanos[3]}}, false},
 		{"uuid", "uuid", []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}, []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
 			"A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11", [16]byte{0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d,
 				0x6b, 0xb9, 0xbd, 0x38, 0x0a, 0x11}}, false},

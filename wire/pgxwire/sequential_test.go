@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
 // seqGet reads row id as generated code does on the sequential path: through the statement cache, on db or in
@@ -497,6 +498,55 @@ func TestSequentialResultsUnderSessionSettings(t *testing.T) {
 		}
 		_ = rows.Close()
 		check("inexact after a prepared statement's Query", nil, 0)
+		// nor does a call of sqlgen's own whose text names a setting
+		set(db, "RESET extra_float_digits")
+		check("exact again, checked", nil, 1)
+		setCall := stmtDesc("SettingsSetInACall", "SELECT set_config('extra_float_digits', ", ", false)", 1)
+		if _, err := seqRows(ctx, db, nil, cache, setCall, "0"); err != nil {
+			t.Fatal(err)
+		}
+		check("inexact after a call that names a setting", nil, 0)
+	})
+}
+
+// A call that fails after the server answered part of its write (here the Parse of a statement prepared on the
+// connection for the first time, its table gone) reads the rest of the answer: the connection is the one the next
+// call runs on, in one turn, not one database/sql had to replace.
+func TestSequentialFailureLeavesTheConnectionInUse(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
+		ctx := ctxT(t)
+		db, n := onePool(t, e, 0)
+		cache := genrt.NewStmtCache()
+		t.Cleanup(func() { _ = cache.Close() })
+		table := newTable(t, shared, "CREATE TABLE %s (id int primary key)")
+		read := stmtDesc("FailingParse", "SELECT count(*) FROM "+table+" WHERE id > ", "", 1)
+		backend := func() string {
+			var pid string
+			err := db.QueryRowContext(ctx, "SELECT pg_backend_pid()::text", pgx.QueryExecModeSimpleProtocol).Scan(&pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pid
+		}
+		before := backend()
+		if _, err := seqRows(ctx, db, nil, cache, read, 0); err != nil { // cold: unnamed
+			t.Fatal(err)
+		}
+		if _, err := shared.ExecContext(ctx, "DROP TABLE "+table); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := seqRows(ctx, db, nil, cache, read, 0); pgCode(err) != "42P01" { // hot: Close, Parse, Bind
+			t.Fatalf("the call on the dropped table: %v", err)
+		}
+		other := stmtDesc("AfterFailingParse", "SELECT ", "::int", 1)
+		turns, _, err := n.measure(func() error { _, err := seqRows(ctx, db, nil, cache, other, 1); return err })
+		if err != nil || turns != 1 {
+			t.Fatalf("the next call: %d turns, %v", turns, err)
+		}
+		if after := backend(); after != before {
+			t.Fatalf("the connection was replaced: backend %s, then %s", before, after)
+		}
 	})
 }
 
@@ -509,16 +559,36 @@ func TestSequentialLargeArgument(t *testing.T) {
 		cache := genrt.NewStmtCache()
 		t.Cleanup(func() { _ = cache.Close() })
 		length := stmtDesc("LargeArgument", "SELECT length(", "::text)", 1)
-		for _, size := range []int{1 << 17, 3} {
+		held := func() (n int) {
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.Raw(func(dc any) error { n = pgxwire.HeldArgBytes(dc); return nil })
+			return n
+		}
+		call := func(size int) (turns int64) {
 			var got [][]any
 			turns, _, err := n.measure(func() (err error) {
 				got, err = seqRows(ctx, db, nil, cache, length, strings.Repeat("x", size))
 				return err
 			})
-			if err != nil || turns != 1 || len(got) != 1 || got[0][0] != int64(size) {
-				t.Fatalf("%d bytes: %v in %d turns, %v", size, got, turns, err)
+			if err != nil || len(got) != 1 || got[0][0] != int64(size) || held() > 64<<10 {
+				t.Fatalf("%d bytes: %v, %v, %d bytes held", size, got, err, held())
+			}
+			return turns
+		}
+		for _, size := range []int{1 << 17, 3} {
+			if turns := call(size); turns != 1 {
+				t.Fatalf("%d bytes in %d turns", size, turns)
 			}
 		}
+		// declined before it is sent (a DateStyle results are not read in), it is not kept either
+		if _, err := db.ExecContext(ctx, "SET DateStyle = 'German'"); err != nil {
+			t.Fatal(err)
+		}
+		call(1 << 17)
 		// a failing exec run in-band returns the server's error
 		fails := stmtDesc("FailingExec", "SELECT 1 / (", "::int - 1)", 1)
 		in := genrt.RenderInput{}

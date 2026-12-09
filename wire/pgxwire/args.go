@@ -27,7 +27,8 @@ import (
 //     as text that keeps the value's OWN offset. PostgreSQL ignores the offset for timestamp, date and
 //     time columns (the wall clock of the Go value is stored, as with a prepared statement), and honours
 //     it for timestamptz. pgx's own text encoding converts to UTC first, which stored 22:30-05:00 into
-//     a timestamp column as 03:30 of the next day.
+//     a timestamp column as 03:30 of the next day. Its nanoseconds below a microsecond are dropped, as pgx's
+//     binary encodings drop them (PostgreSQL would round them).
 //   - []byte is sent as raw bytes in the binary format. A server that infers bytea, text, varchar, json
 //     or uuid reads the bytes as they are. It is NOT valid for jsonb (the server expects a version
 //     prefix); cast explicitly there ($1::text::jsonb), or pass a string / json.RawMessage / map.
@@ -229,8 +230,10 @@ func isJSONKind(arg any) bool {
 const timeLayout = "2006-01-02 15:04:05.999999999Z07:00:00"
 
 // formatTime renders t in PostgreSQL's input syntax, keeping t's own offset. Years before 1 are
-// written the way PostgreSQL wants them: year 0 is 1 BC.
+// written the way PostgreSQL wants them: year 0 is 1 BC. The nanoseconds below a microsecond are dropped, as
+// pgx's binary encodings of timestamp, timestamptz and time drop them: PostgreSQL would round them.
 func formatTime(t time.Time) string {
+	t = t.Add(-time.Duration(t.Nanosecond() % 1000))
 	if y := t.Year(); y <= 0 {
 		return fmt.Sprintf("%04d-", 1-y) + t.Format("01-02 15:04:05.999999999Z07:00:00") + " BC"
 	}

@@ -10,9 +10,11 @@ package pgxwire
 //     pgx's mode is what the application chose;
 //   - an Exec without arguments: pgx sends it through the simple protocol, one turn, which also runs a text of
 //     several statements;
+//   - an argument of a type outside inBandType's list, whose text the tests have not proven to store what pgx
+//     binds (a []byte or a named byte slice, a time.Duration, a netip.Addr, a driver.Valuer of the application's
+//     own, a map, a struct, ...): pgx describes the statement and binds it for its types, as without this package;
 //   - an argument whose text means another value than pgx binds for its placeholder's type (genrt.TypedArgs,
-//     which a pipeline asks the server's types for), and a []byte, which travels as raw binary that only some
-//     types accept: pgx describes the statement and binds it for its types, as without this package;
+//     which a pipeline asks the server's types for);
 //   - an argument the text encoding refuses (pgx may still bind it for the type it describes);
 //   - a query while the session's settings do not allow exact text results (resultSettings), and a statement
 //     that names one of those settings;
@@ -24,9 +26,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/CAFxX/sqlgen/genrt"
@@ -81,6 +86,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		if !errors.Is(err, errDeclined) {
 			return rows, err
 		}
+		c.releaseArgs() // declined before they were sent
 	}
 	return c.Conn.QueryContext(ctx, query, args)
 }
@@ -148,6 +154,11 @@ func (c *conn) inBand(ctx context.Context, query string, args []driver.NamedValu
 			c.argVals = vals[:0]
 		}
 	}()
+	for _, v := range vals {
+		if v != nil && !inBandType(reflect.TypeOf(v), false) {
+			return 0, false
+		}
+	}
 	m, cockroach := pc.TypeMap(), c.isCockroach()
 	if genrt.TypedArgs(vals, cockroach) {
 		return 0, false
@@ -157,9 +168,54 @@ func (c *conn) inBand(ctx context.Context, query string, args []driver.NamedValu
 		return 0, false
 	}
 	if err := c.args.Build(m, nil, resolved); err != nil {
+		c.releaseArgs()
 		return 0, false
 	}
 	return prepare, true
+}
+
+// inBandPlain are the argument types whose in-band text stores what pgx binds for every type the server gives the
+// placeholder, but for the differences DOCS.md lists (Known divergences, row 6). TestSequentialArgumentsStoreWhatPgxStores
+// is the proof; a type joins only with cases there.
+var inBandPlain = map[reflect.Type]bool{}
+
+func init() {
+	for _, v := range []any{"", false, 0, int8(0), int16(0), int32(0), int64(0), uint(0), uint8(0), uint16(0),
+		uint32(0), uint64(0), float32(0), float64(0), time.Time{}} {
+		inBandPlain[reflect.TypeOf(v)] = true
+	}
+}
+
+var (
+	valuerType     = reflect.TypeFor[driver.Valuer]()
+	textValuerType = reflect.TypeFor[pgtype.TextValuer]()
+	uuidType       = reflect.TypeFor[[16]byte]()
+)
+
+// inBandType reports whether an argument of type t runs in-band (elem: as an element of a list): the plain types,
+// a [16]byte (a UUID), database/sql's Null types, a string type of the application's own that pgx binds as its
+// string (one with no Value or TextValue method), pointers to those, and unnamed slices of the plain types other
+// than bytes, of the Null types and of pointers to them (an array, or a list of named strings, is sent as JSON). Anything else, which pgx may bind otherwise than its text means (a named non-string type, through
+// its underlying type or a Value method pgx calls only when it has no encoding of its own; a duration; an address;
+// a map or a struct, which pgx does not send as JSON), runs on pgx's own path.
+func inBandType(t reflect.Type, elem bool) bool {
+	switch {
+	case inBandPlain[t], genrt.IsSQLNull(t):
+		return true
+	case t == uuidType:
+		return !elem
+	case t.Kind() == reflect.Pointer && genrt.IsSQLNull(t.Elem()):
+		return true
+	case t.Implements(valuerType) || t.Implements(textValuerType):
+		return false
+	case t.Kind() == reflect.Pointer:
+		return inBandType(t.Elem(), elem)
+	case t.Kind() == reflect.String:
+		return !elem
+	case t.Kind() == reflect.Slice && t.Name() == "" && !elem:
+		return t.Elem().Kind() != reflect.Uint8 && inBandType(t.Elem(), true)
+	}
+	return false
 }
 
 // queryInBand runs query, whose arguments c.args holds, and returns its rows as they arrive. It declines while the
