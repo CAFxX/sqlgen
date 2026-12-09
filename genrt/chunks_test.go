@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
 	"slices"
@@ -12,13 +13,14 @@ import (
 
 // runChunks runs n one-row chunks of one statement as a generated method does.
 func runChunks(ctx context.Context, db *sql.DB, cache *StmtCache, caller *TxStmtCache, n int) (sql.Result, error) {
-	run, err := BeginChunks(ctx, db, cache, caller, true, EnginePostgres, pgExecDesc, 0, n)
+	var run ChunkRun
+	err := run.Begin(ctx, db, cache, caller, true, EnginePostgres, pgExecDesc, 0, n)
 	if err != nil {
 		return nil, err
 	}
 	defer run.Close()
 	for range n {
-		if err := execChunk(run, RenderInput{}); err != nil {
+		if err := execChunk(&run, RenderInput{}); err != nil {
 			return nil, err
 		}
 	}
@@ -150,12 +152,13 @@ func TestChunkRunGroupsAreBoundedAndInOrder(t *testing.T) {
 			return nil
 		}
 		db, cache := newChunkDB(t, cfg)
-		run, err := BeginChunks(context.Background(), db, cache, nil, true, EnginePostgres, pgExecDesc, 0, n)
+		var run ChunkRun
+		err := run.Begin(context.Background(), db, cache, nil, true, EnginePostgres, pgExecDesc, 0, n)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i := range n {
-			if err := execChunk(run, RenderInput{TupleLens: []int{i}}); err != nil {
+			if err := execChunk(&run, RenderInput{TupleLens: []int{i}}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -262,29 +265,39 @@ func TestChunkRunFailure(t *testing.T) {
 	})
 }
 
-// A run that is closed before Finish sends nothing of what it queued and rolls back the transaction it began.
+// A run that is closed before Finish sends nothing of what it queued: a run on a wire pool begins its transaction
+// only when a second group is due, so it has none to roll back; one that began a transaction rolls it back.
 func TestChunkRunCloseWithoutFinish(t *testing.T) {
 	t.Parallel()
 	for _, n := range []int{3, 3 * MaxChunksPerRoundTrip} {
 		cfg := &mockDriverConfig{enableWireTx: true}
 		db, cache := newChunkDB(t, cfg)
-		run, err := BeginChunks(context.Background(), db, cache, nil, true, EnginePostgres, pgExecDesc, 0, n)
-		if err != nil {
+		var run ChunkRun
+		if err := run.Begin(context.Background(), db, cache, nil, true, EnginePostgres, pgExecDesc, 0, n); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
-			if err := execChunk(run, RenderInput{}); err != nil {
+			if err := execChunk(&run, RenderInput{}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		run.Close()
-		want := chunkCalls{}
-		if n > MaxChunksPerRoundTrip {
-			want = chunkCalls{begin: 1, rollback: 1}
+		if got := callsOf(cfg); got != (chunkCalls{}) {
+			t.Fatalf("n=%d: calls = %+v, want none", n, got)
 		}
-		if got := callsOf(cfg); got != want {
-			t.Fatalf("n=%d: calls = %+v, want %+v", n, got, want)
-		}
+	}
+	cfg := &mockDriverConfig{}
+	db, cache := newChunkDB(t, cfg)
+	var run ChunkRun
+	if err := run.Begin(context.Background(), db, cache, nil, true, EnginePostgres, pgExecDesc, 0, 3); err != nil {
+		t.Fatal(err)
+	}
+	if err := execChunk(&run, RenderInput{}); err != nil {
+		t.Fatal(err)
+	}
+	run.Close()
+	if got := callsOf(cfg); got != (chunkCalls{begin: 1, rollback: 1, exec: 1}) {
+		t.Fatalf("sequential pool: calls = %+v, want the transaction of the run rolled back", got)
 	}
 }
 
@@ -376,7 +389,8 @@ func scanInt64(rs RowScanner, dst *int64) error { return rs.Scan(dst) }
 func queryChunks(
 	ctx context.Context, db *sql.DB, cache *StmtCache, caller *TxStmtCache, n int, scan func(RowScanner, *int64) error,
 ) ([]int64, error) {
-	run, err := BeginChunks(ctx, db, cache, caller, true, EnginePostgres, chunkSelDesc, 0, n)
+	var run ChunkRun
+	err := run.Begin(ctx, db, cache, caller, true, EnginePostgres, chunkSelDesc, 0, n)
 	if err != nil {
 		return nil, err
 	}
@@ -384,7 +398,7 @@ func queryChunks(
 	var out []int64
 	for range n {
 		vk := MakeVariantKey(8, 0, 0, 0)
-		if err := QueryChunk(run, &out, vk, 1, RenderInput{}, AcquireArgsCap(0), scan); err != nil {
+		if err := QueryChunk(&run, &out, vk, 1, RenderInput{}, AcquireArgsCap(0), scan); err != nil {
 			return nil, err
 		}
 	}
@@ -507,4 +521,215 @@ func TestQueryChunk(t *testing.T) {
 			t.Fatalf("batch: err = %v", err)
 		}
 	})
+}
+
+// execChunkOf runs one one-row chunk of the test statement whose arguments are args.
+func execChunkOf(run *ChunkRun, i int, args ...any) error {
+	a := AcquireArgsCap(len(args))
+	*a = append(*a, args...)
+	return run.Exec(MakeVariantKey(7, 0, 0, 0), 1, RenderInput{TupleLens: []int{i}}, a)
+}
+
+func TestArgsBytes(t *testing.T) {
+	t.Parallel()
+	big := string(make([]byte, 1000))
+	for name, c := range map[string]struct {
+		args []any
+		want int
+	}{
+		"none":          {nil, 0},
+		"numbers":       {[]any{1, int64(2), 3.5, true, nil}, 5 * ArgBytes},
+		"string":        {[]any{big}, ArgBytes + 1000},
+		"bytes":         {[]any{[]byte(big), 7}, 2*ArgBytes + 1000},
+		"raw json":      {[]any{json.RawMessage(big)}, ArgBytes + 1000},
+		"null string":   {[]any{sql.NullString{String: big, Valid: true}}, ArgBytes + 1000},
+		"empty strings": {[]any{"", []byte(nil)}, 2 * ArgBytes},
+	} {
+		if got := ArgsBytes(c.args); got != c.want {
+			t.Errorf("%s: ArgsBytes = %d, want %d", name, got, c.want)
+		}
+	}
+}
+
+// The groups of a call are closed by payload as well as by count, before the chunk that would pass either bound is
+// queued: whatever the sizes, no group holds more than MaxChunksPerRoundTrip chunks or MaxBatchBytes (except a chunk
+// that is larger on its own), a group is closed only when the next chunk did not fit, and the chunks arrive in order,
+// in one transaction when there are several groups and in the batch's own when there is one.
+func TestChunkRunGroupsAreBoundedByPayload(t *testing.T) {
+	t.Parallel()
+	const m = MaxChunksPerRoundTrip
+	sizes := []int{0, 100, 1 << 10, 256 << 10, 1 << 20, 3 << 20, MaxBatchBytes, 5 << 20}
+	r := rand.New(rand.NewPCG(11, 12))
+	for iter := range 60 {
+		n := 2 + r.IntN(3*m)
+		payload := make([]int, n)
+		for i := range payload {
+			payload[i] = sizes[r.IntN(len(sizes))]
+			if iter%3 == 0 { // a mostly small call, which the count closes
+				payload[i] = sizes[r.IntN(3)]
+			}
+		}
+		cfg := &mockDriverConfig{enableWireTx: true}
+		var groups [][]int
+		take := func(ops []PipelineOp) {
+			var g []int
+			for i := range ops {
+				g = append(g, ops[i].Input.TupleLens[0])
+				ops[i].RowCount = 1
+			}
+			groups = append(groups, g)
+		}
+		cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error { take(ops); return nil }
+		cfg.wireTxHandler = func(_ context.Context, _ *sql.TxOptions, ops []PipelineOp) error { take(ops); return nil }
+		db, cache := newChunkDB(t, cfg)
+		var run ChunkRun
+		if err := run.Begin(context.Background(), db, cache, nil, true, EnginePostgres, pgExecDesc, 0, n); err != nil {
+			t.Fatal(err)
+		}
+		for i, p := range payload {
+			if err := execChunkOf(&run, i, make([]byte, p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if res, err := run.Finish(); err != nil {
+			t.Fatal(err)
+		} else if rows, _ := res.RowsAffected(); rows != int64(n) {
+			t.Fatalf("iter %d: %d rows, want %d", iter, rows, n)
+		}
+		run.Close()
+
+		next := 0
+		weight := func(i int) int { return ArgBytes + payload[i] }
+		for gi, g := range groups {
+			sum := 0
+			for _, i := range g {
+				if i != next {
+					t.Fatalf("iter %d: chunk %d arrived where %d was due: %v", iter, i, next, groups)
+				}
+				next++
+				sum += weight(i)
+			}
+			if len(g) > m || (len(g) > 1 && sum > MaxBatchBytes) {
+				t.Fatalf("iter %d: group %d holds %d chunks, %d bytes", iter, gi, len(g), sum)
+			}
+			if gi+1 < len(groups) && len(g) < m && sum+weight(next) <= MaxBatchBytes { // closed with room left
+				t.Fatalf("iter %d: group %d (%d chunks, %d bytes) was closed with room for chunk %d",
+					iter, gi, len(g), sum, next)
+			}
+		}
+		if next != n {
+			t.Fatalf("iter %d: %d chunks arrived, want %d", iter, next, n)
+		}
+		want := chunkCalls{begin: 1, commit: 1, wire: int64(len(groups))}
+		if len(groups) == 1 {
+			want = chunkCalls{wireTx: 1}
+		}
+		if got := callsOf(cfg); got != want {
+			t.Fatalf("iter %d: %d groups, calls = %+v, want %+v", iter, len(groups), got, want)
+		}
+	}
+}
+
+// A batch the connection declines is not rendered again for each group of the rest of the call: the rest runs
+// statement by statement, in the transaction of the run.
+func TestChunkRunDeclineIsRememberedForTheCall(t *testing.T) {
+	t.Parallel()
+	const n = 3 * MaxChunksPerRoundTrip
+	cfg := &mockDriverConfig{enableWireTx: true}
+	cfg.wireHandler = func(context.Context, []PipelineOp) error {
+		return NotApplicable(FallbackPacketSize, "too large")
+	}
+	db, cache := newChunkDB(t, cfg)
+	res, err := runChunks(context.Background(), db, cache, nil, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := res.RowsAffected(); rows != n {
+		t.Fatalf("%d rows, want %d", rows, n)
+	}
+	if got := callsOf(cfg); got != (chunkCalls{begin: 1, commit: 1, exec: n, wire: 1}) {
+		t.Fatalf("calls = %+v: want one declined batch, then the chunks one by one in one transaction", got)
+	}
+}
+
+// When a chunk of a call of several fails, the transaction InTx ends is doomed, whichever way the chunks ran, so
+// that a callback that swallows the error cannot commit the chunks before it; a call of one chunk is one statement,
+// whose failure is the callback's to handle.
+func TestChunkRunFailureDoomsTheCallersTransaction(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"sequential", "wire"} {
+		for _, n := range []int{1, 3} {
+			t.Run(kind+"/"+itoa(n), func(t *testing.T) {
+				t.Parallel()
+				cfg := &mockDriverConfig{enableWire: kind == "wire"}
+				if kind == "wire" {
+					cfg.wireHandler = func(context.Context, []PipelineOp) error { return errChunk }
+				}
+				d := OpenDB(newMockDB(t, cfg), nil)
+				defer DBClose(&d)
+				err := DBInTx(context.Background(), &d, nil, func(tx Tx) error {
+					var run ChunkRun
+					ctx := context.Background()
+					err := run.Begin(ctx, tx.db, tx.cache, tx.tc, true, EnginePostgres, pgExecDesc, 0, n)
+					if err != nil {
+						return err
+					}
+					defer run.Close()
+					for i := range n {
+						if i == n-1 {
+							cfg.failExec = errChunk // the last chunk of a sequential run (the only one of one)
+						}
+						if err := execChunk(&run, RenderInput{}); err != nil {
+							if !errors.Is(err, errChunk) {
+								t.Errorf("chunk error = %v", err)
+							}
+							return nil // swallowed
+						}
+					}
+					if _, err := run.Finish(); err != nil && !errors.Is(err, errChunk) {
+						t.Errorf("finish error = %v", err)
+					}
+					return nil // swallowed
+				})
+				commits, rollbacks := cfg.commitCalls.Load(), cfg.rollbackCalls.Load()
+				var failed *TxFailedError
+				if n == 1 {
+					if err != nil || commits != 1 {
+						t.Fatalf("a failed single statement dooms nothing: err = %v, %d commits", err, commits)
+					}
+					return
+				}
+				if !errors.As(err, &failed) || !errors.Is(err, errChunk) || commits != 0 || rollbacks != 1 {
+					t.Fatalf("err = %v, %d commits, %d rollbacks: want the transaction doomed and rolled back",
+						err, commits, rollbacks)
+				}
+			})
+		}
+	}
+}
+
+// A transaction that cannot be begun for the second group fails the call before that group, or anything of it, is
+// sent (the begin is the only call made); the group queued so far is dropped.
+func TestChunkRunBeginFailureBeforeASecondGroup(t *testing.T) {
+	t.Parallel()
+	const n = MaxChunksPerRoundTrip + 1
+	for name, run := range map[string]func(*sql.DB, *StmtCache) error{
+		"exec": func(db *sql.DB, cache *StmtCache) error {
+			_, err := runChunks(context.Background(), db, cache, nil, n)
+			return err
+		},
+		"query": func(db *sql.DB, cache *StmtCache) error {
+			_, err := queryChunks(context.Background(), db, cache, nil, n, scanInt64)
+			return err
+		},
+	} {
+		cfg := &mockDriverConfig{enableWireTx: true, failBegin: errChunk}
+		db, cache := newChunkDB(t, cfg)
+		if err := run(db, cache); !errors.Is(err, errChunk) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+		if got := callsOf(cfg); got != (chunkCalls{begin: 1}) {
+			t.Fatalf("%s: calls = %+v, want only the failed begin", name, got)
+		}
+	}
 }

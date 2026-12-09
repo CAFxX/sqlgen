@@ -428,9 +428,9 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)
 	firstChunk := q.cache.PlanBatchChunk(descMove.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descMove, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descMove, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()

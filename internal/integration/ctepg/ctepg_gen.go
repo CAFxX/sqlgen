@@ -929,9 +929,9 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descDeleteIDs, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descDeleteIDs, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()

@@ -321,9 +321,9 @@ func (q *Queries) EnsureItems(ctx context.Context, tenantID int64, lines []Recei
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)
 	firstChunk := q.cache.PlanBatchChunk(descEnsureItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descEnsureItems, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descEnsureItems, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()

@@ -497,9 +497,9 @@ func (q *Queries) UpsertBrands(ctx context.Context, tenantID int64, brands []Bra
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertBrands.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descUpsertBrands, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descUpsertBrands, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -796,9 +796,9 @@ func (q *Queries) UpsertCategories(ctx context.Context, tenantID int64, categori
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertCategories.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descUpsertCategories, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descUpsertCategories, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -2580,9 +2580,9 @@ func (q *Queries) UpsertAttributeDefinitions(ctx context.Context, tenantID int64
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 8)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertAttributeDefinitions.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descUpsertAttributeDefinitions, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descUpsertAttributeDefinitions, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -2700,9 +2700,9 @@ func (q *Queries) UpsertAttributeOptions(ctx context.Context, tenantID int64, op
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertAttributeOptions.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descUpsertAttributeOptions, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descUpsertAttributeOptions, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -6057,9 +6057,9 @@ func (q *Queries) BundleContainers(ctx context.Context, tenantID int64, slugs []
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
 	firstChunk := q.cache.PlanBatchChunk(descBundleContainers.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descBundleContainers, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descBundleContainers, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -6082,7 +6082,7 @@ func (q *Queries) BundleContainers(ctx context.Context, tenantID int64, slugs []
 			SliceLens: sliceLensBuf[:],
 		}
 		scan := func(rs genrt.RowScanner, dst *int32) error { return scanBundleContainersRow(rs, dst, colMask) }
-		if err := genrt.QueryChunk(run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
+		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
@@ -6296,9 +6296,9 @@ func (q *Queries) BundleCycle(ctx context.Context, tenantID int64, slugs []strin
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
 	firstChunk := q.cache.PlanBatchChunk(descBundleCycle.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descBundleCycle, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descBundleCycle, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -6321,7 +6321,7 @@ func (q *Queries) BundleCycle(ctx context.Context, tenantID int64, slugs []strin
 			SliceLens: sliceLensBuf[:],
 		}
 		scan := func(rs genrt.RowScanner, dst *int32) error { return scanBundleCycleRow(rs, dst, colMask) }
-		if err := genrt.QueryChunk(run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
+		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
@@ -6929,9 +6929,9 @@ func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)
 	firstChunk := q.cache.PlanBatchChunk(descRelatedProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descRelatedProducts, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descRelatedProducts, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -6954,7 +6954,7 @@ func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID
 			SliceLens: sliceLensBuf[:],
 		}
 		scan := func(rs genrt.RowScanner, dst *Related) error { return scanRelatedProductsRow(rs, dst, colMask) }
-		if err := genrt.QueryChunk(run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
+		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize
@@ -7237,9 +7237,9 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)
 	firstChunk := q.cache.PlanBatchChunk(descProductNeighbourhood.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descProductNeighbourhood, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descProductNeighbourhood, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -7262,7 +7262,7 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 			SliceLens: sliceLensBuf[:],
 		}
 		scan := func(rs genrt.RowScanner, dst *Reachable) error { return scanProductNeighbourhoodRow(rs, dst, colMask) }
-		if err := genrt.QueryChunk(run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
+		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
 			return nil, err
 		}
 		offset += chunkSize

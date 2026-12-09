@@ -435,9 +435,9 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descTmInsRows, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descTmInsRows, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -499,6 +499,7 @@ func (q *Queries) TmInsRowsStream(ctx context.Context, seq iter.Seq2[TmRow, erro
 		return nil, sqlgen.ErrNilArgument
 	}
 	chunkCap := genrt.StreamBatchRows
+	chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
 	bufPtr := tmRowChunkPool.Get().(*[]TmRow)
 	chunk := (*bufPtr)[:0]
 	defer func() {
@@ -517,7 +518,7 @@ func (q *Queries) TmInsRowsStream(ctx context.Context, seq iter.Seq2[TmRow, erro
 			return err
 		}
 		genrt.AddResult(&batchRes, res)
-		chunk = chunk[:0]
+		chunk, chunkBytes = chunk[:0], 0
 		return nil
 	}
 	for item, err := range seq {
@@ -525,7 +526,8 @@ func (q *Queries) TmInsRowsStream(ctx context.Context, seq iter.Seq2[TmRow, erro
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		if len(chunk) >= chunkCap {
+		chunkBytes += 23*genrt.ArgBytes + len(item.K) + len(item.U) + len(item.N) + len(item.T) + len(item.Vc) + len(item.C) + len(item.B) + len(item.J) + len(item.Jb) + len(item.E) + len(item.Ia) + len(item.Ta) + len(item.Iv)
+		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err
 			}
@@ -615,9 +617,9 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRowsAll.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descTmInsRowsAll, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descTmInsRowsAll, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -679,6 +681,7 @@ func (q *Queries) TmInsRowsAllStream(ctx context.Context, seq iter.Seq2[TmRowAll
 		return nil, sqlgen.ErrNilArgument
 	}
 	chunkCap := genrt.StreamBatchRows
+	chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
 	bufPtr := tmRowAllChunkPool.Get().(*[]TmRowAll)
 	chunk := (*bufPtr)[:0]
 	defer func() {
@@ -697,7 +700,7 @@ func (q *Queries) TmInsRowsAllStream(ctx context.Context, seq iter.Seq2[TmRowAll
 			return err
 		}
 		genrt.AddResult(&batchRes, res)
-		chunk = chunk[:0]
+		chunk, chunkBytes = chunk[:0], 0
 		return nil
 	}
 	for item, err := range seq {
@@ -705,7 +708,8 @@ func (q *Queries) TmInsRowsAllStream(ctx context.Context, seq iter.Seq2[TmRowAll
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		if len(chunk) >= chunkCap {
+		chunkBytes += 23*genrt.ArgBytes + len(item.K) + len(item.U) + len(item.N) + len(item.T) + len(item.Vc) + len(item.C) + len(item.B) + len(item.J) + len(item.Jb) + len(item.E) + len(item.Ia) + len(item.Ta) + len(item.Iv)
+		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err
 			}
@@ -3590,9 +3594,9 @@ func (q *Queries) FrIns(ctx context.Context, rows []FrRow) (sql.Result, error) {
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFrIns.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	run, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
-		descFrIns, shapeTag, genrt.ChunkCount(totalRows, firstChunk))
-	if err != nil {
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descFrIns, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
 		return nil, err
 	}
 	defer run.Close()
@@ -3654,6 +3658,7 @@ func (q *Queries) FrInsStream(ctx context.Context, seq iter.Seq2[FrRow, error]) 
 		return nil, sqlgen.ErrNilArgument
 	}
 	chunkCap := genrt.StreamBatchRows
+	chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
 	bufPtr := frRowChunkPool.Get().(*[]FrRow)
 	chunk := (*bufPtr)[:0]
 	defer func() {
@@ -3672,7 +3677,7 @@ func (q *Queries) FrInsStream(ctx context.Context, seq iter.Seq2[FrRow, error]) 
 			return err
 		}
 		genrt.AddResult(&batchRes, res)
-		chunk = chunk[:0]
+		chunk, chunkBytes = chunk[:0], 0
 		return nil
 	}
 	for item, err := range seq {
@@ -3680,7 +3685,8 @@ func (q *Queries) FrInsStream(ctx context.Context, seq iter.Seq2[FrRow, error]) 
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		if len(chunk) >= chunkCap {
+		chunkBytes += 2 * genrt.ArgBytes
+		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err
 			}

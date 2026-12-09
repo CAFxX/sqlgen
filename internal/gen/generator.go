@@ -587,7 +587,7 @@ func toGoParamName(s string) string {
 var reservedParamNames = func() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range strings.Fields(`
-		_ selectCols sqlDialect sqlEngine approxArgs argBuf autoTx batchRes bufPtr chunk chunkCap chunkP chunkRows chunkSize colMask cp d0 d1
+		_ selectCols sqlDialect sqlEngine approxArgs argBuf autoTx batchRes bufPtr chunk chunkBytes chunkCap chunkP chunkRows chunkSize colMask cp d0 d1
 		dst eFn effMask err expandErr firstChunk flagMask flushChunk hasSeek i idx idxBuf in item j k maxRows ms
 		offset orderKey orderSpec out p r res row rs run scan scanBuf scanCount scanDest scanSlice shapeLens shapeTag
 		sliceLensBuf sortedIdx sqlRow sqlRows sub subsBuf tFn targetQ tc totalRows tupleLensBuf txQ v vk
@@ -4690,7 +4690,7 @@ func emitSelectChunkedCollect(
 	fmt.Fprintf(b, "\tvar out []%s\n", cs.RowTypeName)
 	emitChunkedRun(b, cs, paramsStructName, emitStackRenderInput, func() {
 		fmt.Fprintf(b, "\t\tscan := func(rs genrt.RowScanner, dst *%s) error { return scan%sRow(rs, dst, colMask%s) }\n", cs.RowTypeName, cs.Name, blocksArg)
-		b.WriteString("\t\tif err := genrt.QueryChunk(run, &out, vk, chunkSize, in, argBuf, scan); err != nil {\n")
+		b.WriteString("\t\tif err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {\n")
 	})
 	b.WriteString("\tif _, err := run.Finish(); err != nil {\n\t\treturn nil, err\n\t}\n")
 	b.WriteString("\treturn out, nil\n")
@@ -4722,9 +4722,9 @@ func emitChunkedRun(
 	b.WriteString("\tshapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)\n")
 	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
-	b.WriteString("\trun, err := genrt.BeginChunks(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,\n")
-	fmt.Fprintf(b, "\t\tdesc%s, shapeTag, genrt.ChunkCount(totalRows, firstChunk))\n", cs.Name)
-	b.WriteString("\tif err != nil {\n\t\treturn nil, err\n\t}\n")
+	b.WriteString("\tvar run genrt.ChunkRun\n")
+	b.WriteString("\tif err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,\n")
+	fmt.Fprintf(b, "\t\tdesc%s, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {\n\t\treturn nil, err\n\t}\n", cs.Name)
 	b.WriteString("\tdefer run.Close()\n")
 	b.WriteString("\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\tchunkSize := firstChunk\n")
@@ -4743,6 +4743,27 @@ func emitChunkedRun(
 	b.WriteString("\t\t}\n")
 	b.WriteString("\t\toffset += chunkSize\n")
 	b.WriteString("\t}\n")
+}
+
+// emitStreamRowBytes emits the line that adds the payload of the row just buffered (item) to chunkBytes, as
+// genrt.ArgsBytes counts the arguments of the rows: genrt.ArgBytes per value, and the length of a string or byte
+// slice. A Stream closes its batch when the rows hold genrt.MaxBatchBytes of it, whatever their number.
+func emitStreamRowBytes(b *bytes.Buffer, cs *compiledStmt, indent string) {
+	batchParam := cs.Params[cs.BatchParamIdx]
+	lens := func(goType, expr string) string {
+		if goType == "string" || goType == "[]byte" {
+			return " + len(" + expr + ")"
+		}
+		return ""
+	}
+	arity, extra := 1, lens(batchParam.ElemGoType, "item")
+	if cs.BatchIsTuple {
+		arity, extra = len(batchParam.Tuple.Fields), ""
+		for _, f := range batchParam.Tuple.Fields {
+			extra += lens(f.GoType, "item."+f.FieldName)
+		}
+	}
+	fmt.Fprintf(b, "%schunkBytes += %d*genrt.ArgBytes%s\n", indent, arity, extra)
 }
 
 // streamPoolName is the sync.Pool of the chunk buffers of cs's Stream methods: per tuple struct for a
@@ -4779,6 +4800,7 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 		b.WriteString("\ttotalRows := 0\n")
 	}
 	b.WriteString("\tchunkCap := genrt.StreamBatchRows\n")
+	b.WriteString("\tchunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it\n")
 	fmt.Fprintf(b, "\tbufPtr := %s.Get().(*[]%s)\n", poolName, batchParam.ElemGoType)
 	b.WriteString("\tchunk := (*bufPtr)[:0]\n")
 	b.WriteString("\tdefer func() {\n\t\tclear(chunk[:cap(chunk)])\n\t\t*bufPtr = chunk[:0]\n")
@@ -4794,14 +4816,15 @@ func emitExecStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	fmt.Fprintf(b, "\t\tres, err := q.%s(ctx%s)\n", cs.Name, callBatchArgs)
 	b.WriteString("\t\tif err != nil {\n\t\t\treturn err\n\t\t}\n")
 	b.WriteString("\t\tgenrt.AddResult(&batchRes, res)\n")
-	b.WriteString("\t\tchunk = chunk[:0]\n\t\treturn nil\n\t}\n")
+	b.WriteString("\t\tchunk, chunkBytes = chunk[:0], 0\n\t\treturn nil\n\t}\n")
 	b.WriteString("\tfor item, err := range seq {\n")
 	b.WriteString("\t\tif err != nil {\n\t\t\treturn nil, err\n\t\t}\n")
 	if !cs.batchIsValues() {
 		b.WriteString("\t\ttotalRows++\n")
 	}
 	b.WriteString("\t\tchunk = append(chunk, item)\n")
-	b.WriteString("\t\tif len(chunk) >= chunkCap {\n")
+	emitStreamRowBytes(b, cs, "\t\t")
+	b.WriteString("\t\tif len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {\n")
 	b.WriteString("\t\t\tif err := flushChunk(); err != nil {\n\t\t\t\treturn nil, err\n\t\t\t}\n")
 	b.WriteString("\t\t}\n\t}\n")
 	if !cs.batchIsValues() {
@@ -4980,6 +5003,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 		b.WriteString("\t\ttotalRows := 0\n")
 	}
 	fmt.Fprintf(b, "\t\tchunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, %d, %d))\n", cs.ScalarParamCnt, cs.BatchArity)
+	b.WriteString("\t\tchunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it\n")
 	fmt.Fprintf(b, "\t\tbufPtr := %s.Get().(*[]%s)\n", poolName, batchParam.ElemGoType)
 	b.WriteString("\t\tchunk := (*bufPtr)[:0]\n")
 	b.WriteString("\t\tdefer func() {\n\t\t\tclear(chunk[:cap(chunk)])\n\t\t\t*bufPtr = chunk[:0]\n")
@@ -4995,14 +5019,15 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	b.WriteString("\t\t\t\tif err != nil {\n\t\t\t\t\tyield(zero, err)\n\t\t\t\t\treturn false\n\t\t\t\t}\n")
 	b.WriteString("\t\t\t\tif !yield(r, nil) {\n\t\t\t\t\treturn false\n\t\t\t\t}\n")
 	b.WriteString("\t\t\t}\n")
-	b.WriteString("\t\t\tchunk = chunk[:0]\n\t\t\treturn true\n\t\t}\n")
+	b.WriteString("\t\t\tchunk, chunkBytes = chunk[:0], 0\n\t\t\treturn true\n\t\t}\n")
 	b.WriteString("\t\tfor item, err := range seq {\n")
 	b.WriteString("\t\t\tif err != nil {\n\t\t\t\tyield(zero, err)\n\t\t\t\treturn\n\t\t\t}\n")
 	if !cs.batchIsValues() {
 		b.WriteString("\t\t\ttotalRows++\n")
 	}
 	b.WriteString("\t\t\tchunk = append(chunk, item)\n")
-	b.WriteString("\t\t\tif len(chunk) >= chunkCap {\n")
+	emitStreamRowBytes(b, cs, "\t\t\t")
+	b.WriteString("\t\t\tif len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {\n")
 	b.WriteString("\t\t\t\tif !flushChunk() {\n\t\t\t\t\treturn\n\t\t\t\t}\n")
 	b.WriteString("\t\t\t}\n\t\t}\n")
 	if !cs.batchIsValues() {

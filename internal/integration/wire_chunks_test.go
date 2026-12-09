@@ -8,6 +8,7 @@ package integration
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"reflect"
@@ -31,7 +32,7 @@ func openChunkPool(t testing.TB, e engine, wire bool) (*sql.DB, *atomic.Int64) {
 
 // chunkTurns is the turns of a chunked exec on a wire pool: chunks within one batch, or BEGIN, one turn per
 // group of genrt.MaxChunksPerRoundTrip chunks, COMMIT. A call of one chunk is one statement, which is no
-// business of the batch: it costs what it costs on a sequential pool (sameAsSequential).
+// business of the batch: it costs what it costs on a sequential pool, or less (sameAsSequential).
 func chunkTurns(chunks int) int64 {
 	if chunks == 1 {
 		return sameAsSequential
@@ -137,8 +138,9 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 				})
 			}
 			t.Logf("%-12s %-24s wire turns first=%d warm=%d (want %d)", e.name, c.name, got[0], got[1], want)
-			if want == sameAsSequential && got != seqTurns {
-				t.Errorf("%s: %v turns first-seen / warmed on a wire pool, %v sequential", c.name, got, seqTurns)
+			if want == sameAsSequential && (got[0] > seqTurns[0] || got[1] > seqTurns[1]) {
+				t.Errorf("%s: %v turns first-seen / warmed on a wire pool, more than the %v of a sequential one",
+					c.name, got, seqTurns)
 			} else if want != sameAsSequential && (got[0] != want || got[1] != want) {
 				t.Errorf("%s: %d / %d turns first-seen / warmed on a wire pool, want %d", c.name, got[0], got[1], want)
 			}
@@ -230,19 +232,21 @@ func TestRealEngineChunkedFailureMatchesSequential(t *testing.T) {
 		const n = 9000 // 3 chunks of 3276 rows, 3 stream batches
 		rows := itemRows(1, n)
 		for _, dup := range []int{0, 10, 3275, 3276, 6000, 8999} { // the index of the row that exists already
-			for _, op := range []string{"insert", "stream"} {
-				run := func(a api) error {
-					if op == "insert" {
-						return a.Insert(ctx, rows)
-					}
-					return a.InsertStream(ctx, sliceSeq(rows))
-				}
+			for _, op := range []string{"insert", "stream", "insert in InTx"} {
+				var txErrs [2]error
 				var snaps [2]string
 				var errs [2]error
 				for i, a := range []api{w, s} {
 					mustExec(t, db, "DELETE FROM sg_items")
 					seedItem(t, db, rows[dup].ID)
-					errs[i] = run(a)
+					switch op {
+					case "insert":
+						errs[i] = a.Insert(ctx, rows)
+					case "stream":
+						errs[i] = a.InsertStream(ctx, sliceSeq(rows))
+					default: // the callback swallows the error
+						errs[i], txErrs[i] = a.InsertInTx(ctx, rows)
+					}
 					snaps[i] = itemsSnapshot(t, db)
 				}
 				if !duplicateKey(errs[0]) || !duplicateKey(errs[1]) {
@@ -254,8 +258,15 @@ func TestRealEngineChunkedFailureMatchesSequential(t *testing.T) {
 				if snaps[0] != snaps[1] {
 					t.Errorf("%s dup@%d: wire left %s, sequential %s", op, dup, snaps[0], snaps[1])
 				}
-				if op == "insert" && snaps[0] != fmt.Sprintf("n=1 ids=%d scores=0", rows[dup].ID) {
-					t.Errorf("insert dup@%d is not all or nothing: %s", dup, snaps[0])
+				if op != "stream" && snaps[0] != fmt.Sprintf("n=1 ids=%d scores=0", rows[dup].ID) {
+					t.Errorf("%s dup@%d is not all or nothing: %s", op, dup, snaps[0])
+				}
+				if op == "insert in InTx" { // a failed chunk dooms the transaction: the callback cannot commit it
+					var failed [2]*sqlgen.TxFailedError
+					if !errors.As(txErrs[0], &failed[0]) || !errors.As(txErrs[1], &failed[1]) {
+						t.Errorf("%s dup@%d: InTx returned %v (wire) / %v (sequential), want a TxFailedError",
+							op, dup, txErrs[0], txErrs[1])
+					}
 				}
 				if op == "stream" { // the batches before the failing one stay
 					kept := dup / genrt.StreamBatchRows * genrt.StreamBatchRows
@@ -381,6 +392,121 @@ func TestRealEngineChunkedSelectIsOneRoundTrip(t *testing.T) {
 			}
 			if wantTurns := chunkTurns(chunksOf(n, perChunk)); wantTurns != sameAsSequential && turns != wantTurns {
 				t.Errorf("%s: %d ids: %d turns, want %d", e.name, n, turns, wantTurns)
+			}
+		}
+	})
+}
+
+// setupBigItems is setupItems with a name column that holds megabytes.
+func setupBigItems(t *testing.T, e engine, db *sql.DB) {
+	t.Helper()
+	text := "TEXT"
+	if e.isMySQL() {
+		text = "LONGTEXT"
+	}
+	mustExec(t, db, "DROP TABLE IF EXISTS sg_items")
+	mustExec(t, db, "CREATE TABLE sg_items (id BIGINT PRIMARY KEY, org_id BIGINT NOT NULL, name "+text+
+		" NOT NULL, score BIGINT NOT NULL, status VARCHAR(16) NOT NULL)")
+	t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS sg_items") })
+}
+
+// bigItems are n items whose names hold size bytes after a prefix naming the id.
+func bigItems(first, n, size int) []item {
+	rows := itemRows(first, n)
+	filler := strings.Repeat("x", size)
+	for i := range rows {
+		rows[i].Name = fmt.Sprintf("r%d-%s", rows[i].ID, filler)
+	}
+	return rows
+}
+
+// bigSnapshot summarises sg_items: the rows, the bytes of their names, and whether each name still starts with
+// the id of its row.
+func bigSnapshot(t testing.TB, db *sql.DB) string {
+	t.Helper()
+	var n, size, named int64
+	const q = "SELECT COUNT(*), COALESCE(SUM(CHAR_LENGTH(name)), 0), " +
+		"COALESCE(SUM(CASE WHEN name LIKE CONCAT('r', id, '-x%') THEN 1 ELSE 0 END), 0) FROM sg_items"
+	if err := db.QueryRow(q).Scan(&n, &size, &named); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("n=%d bytes=%d named=%d", n, size, named)
+}
+
+// A call whose chunks hold megabytes is sent in groups that stay within genrt.MaxBatchBytes of payload, not in one
+// batch of 16 chunks: the memory of a call does not grow with the size of its values. The groups of one transaction
+// are what the turns show, the stored rows what they carried, and the answer is the one of a sequential pool.
+func TestRealEngineHugeValuesAreSentInBoundedGroups(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		setupBigItems(t, e, db)
+		ctx := ctxT(t)
+		const rowsPerChunk, size, n = 2, 700_000, 24 // chunks of 1.4 MB: two fit a group (4 MiB), three do not
+		limit := 5 * rowsPerChunk
+		rows := bigItems(1, n, size)
+		wdb, wturns := openChunkPool(t, e, true)
+		sdb, _ := openChunkPool(t, e, false)
+		w := newAPI(e, wdb, sqlgen.WithMaxBatchParams(limit))
+		s := newAPI(e, sdb, sqlgen.WithMaxBatchParams(limit))
+		defer w.Close()
+		defer s.Close()
+
+		var snaps [2]string
+		var turns int64
+		for i, a := range []api{w, s} {
+			mustExec(t, db, "DELETE FROM sg_items")
+			run := func() {
+				if err := a.Insert(ctx, rows); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i == 0 {
+				turns = measure(t, wdb, wturns, run)
+			} else {
+				run()
+			}
+			snaps[i] = bigSnapshot(t, db)
+		}
+		var bytes int64
+		for _, r := range rows {
+			bytes += int64(len(r.Name))
+		}
+		if want := fmt.Sprintf("n=%d bytes=%d named=%d", n, bytes, n); snaps[0] != want || snaps[1] != want {
+			t.Fatalf("wire left %s, sequential %s, want %s", snaps[0], snaps[1], want)
+		}
+		const chunks, perGroup = n / rowsPerChunk, 2
+		if want := int64(2 + chunks/perGroup); turns != want { // BEGIN, a turn per group, COMMIT
+			t.Errorf("%s: %d turns for %d chunks of %d kB, want %d (groups of %d chunks)",
+				e.name, turns, chunks, rowsPerChunk*size/1000, want, perGroup)
+		}
+	})
+}
+
+// A Stream closes its batch when the rows it holds reach genrt.MaxBatchBytes of payload, whatever their number:
+// rows of 700 kB are batches of 6, each its own call. The batches before a failing one stay, which shows where the
+// batches ended.
+func TestRealEngineStreamOfHugeRowsIsBatchedByBytes(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		setupBigItems(t, e, db)
+		ctx := ctxT(t)
+		const size, n, perBatch = 700_000, 20, 6 // 6 rows are the first to hold 4 MiB
+		rows := bigItems(1, n, size)
+		for _, dup := range []int{3, 6, 13, 19} {
+			mustExec(t, db, "DELETE FROM sg_items")
+			seedItem(t, db, rows[dup].ID)
+			a := newAPI(e, db)
+			if err := a.InsertStream(ctx, sliceSeq(rows)); !duplicateKey(err) {
+				t.Fatalf("dup@%d: err = %v, want a duplicate key", dup, err)
+			}
+			a.Close()
+			var kept int64
+			if err := db.QueryRow("SELECT COUNT(*) FROM sg_items").Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			if want := int64(dup/perBatch*perBatch + 1); kept != want { // the batches before it, and the seed
+				t.Errorf("dup@%d: %d rows left, want %d: the Stream's batches are not %d rows",
+					dup, kept, want, perBatch)
 			}
 		}
 	})

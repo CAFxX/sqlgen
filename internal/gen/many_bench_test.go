@@ -89,7 +89,7 @@ func repeatComma(n int) []byte {
 
 // Pins the allocation budget of the generated read path: reading 50 rows through AppendTo over <Name>Seq into
 // a reused buffer costs about one allocation per row more than hand-written database/sql (425 vs 374 at the
-// time of writing), and the slice form only adds the result slice (and a few allocations per call).
+// time of writing), and the slice form only adds the result slice.
 //
 //sqlgen:serial testing.AllocsPerRun counts the allocations of the whole process (and panics in a parallel test)
 func TestManyCallAllocationBudget(t *testing.T) {
@@ -135,9 +135,7 @@ func TestManyCallAllocationBudget(t *testing.T) {
 	if appendTo > hand+60 {
 		t.Errorf("AppendTo over Seq: %.0f allocs/op, hand-written %.0f: more than 60 above the baseline overhead", appendTo, hand)
 	}
-	// The growth of the result slice (7 for 50 rows), and what a call of a chunked statement allocates once, whatever
-	// the rows (genrt.ChunkRun, the scan closure, the chunk's render input: about 6).
-	if slice > appendTo+20 {
-		t.Errorf("slice form: %.0f allocs/op, AppendTo into a reused buffer %.0f: more than the growth of the result slice and a few per call", slice, appendTo)
+	if slice > appendTo+12 {
+		t.Errorf("slice form: %.0f allocs/op, AppendTo into a reused buffer %.0f: the slice form may only add the growth of the result slice", slice, appendTo)
 	}
 }

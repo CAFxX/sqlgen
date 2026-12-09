@@ -39,6 +39,7 @@ type searchArgs struct {
 type api interface {
 	Insert(ctx context.Context, rows []item) error
 	InsertStream(ctx context.Context, rows iter.Seq[item]) error
+	InsertInTx(ctx context.Context, rows []item) (insertErr, txErr error)
 	Get(ctx context.Context, id int64) (item, error)
 	ByIDs(ctx context.Context, ids []int64) ([]item, error)
 	EachByIDs(ctx context.Context, ids []int64, fn func(item) bool) error

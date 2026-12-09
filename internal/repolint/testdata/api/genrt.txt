@@ -27,6 +27,8 @@ const (
 )
 const (
 	MaxChunksPerRoundTrip	= 16
+	MaxBatchBytes		= 4 << 20
+	ArgBytes		= 8
 	StreamBatchRows		= 4096
 )
 const (
@@ -186,6 +188,7 @@ func (p *Pipeline) QueueExecNoop() *ExecFuture
 func (p *Pipeline) Slot(stmtID uint32) *atomic.Pointer[ManagedStmt]
 func (p Parts) End()
 func (q Query) IsValid() bool
+func (r *ChunkRun) Begin(ctx context.Context, db *sql.DB, cache *StmtCache, caller *TxStmtCache, usePrepared bool, engine Engine, desc *QueryDescriptor, shapeTag uint64, chunks int) error
 func (r *ChunkRun) Close()
 func (r *ChunkRun) Exec(vk VariantKey, size int, in RenderInput, args *[]any) error
 func (r *ChunkRun) Finish() (sql.Result, error)
@@ -207,9 +210,9 @@ func AcquireIndices(n int) *[]int
 func AddResult(r *BatchExecResult, res sql.Result)
 func AppendQueryArgs(q *Query, dst *[]any, engine Engine, stmt, field string) error
 func AppendSeekArgs(dst *[]any, dialect Dialect, stmt, seekField, orderField string, orderCols []string, orderSpec Order, s Seek) error
+func ArgsBytes(args []any) int
 func ArgumentError(stmt, field, problem string) error
 func Asc(colIdx uint8) uint8
-func BeginChunks(ctx context.Context, db *sql.DB, cache *StmtCache, caller *TxStmtCache, usePrepared bool, engine Engine, desc *QueryDescriptor, shapeTag uint64, chunks int) (*ChunkRun, error)
 func BeginParts(tc *TxStmtCache, outlives bool) Parts
 func BindArg[T any](p *Pipeline, stmt, field string, a Arg[T]) any
 func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) string
