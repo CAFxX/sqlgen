@@ -289,6 +289,9 @@ type PipelineOp struct {
 	// to run unprepared and, for a hot one, the number of statements a connection may keep prepared: the
 	// driver prepares SQL in the batch that runs it and keeps at most that many.
 	Prepare int
+	// Named is set by a driver that sent SQL as a statement prepared on the server, bound by name; the Trace of an
+	// observed pipeline reports it (TraceStatement.Prepared).
+	Named bool
 	// CheckSQL, set by renderPipelineBatch (PostgreSQL flavor) on an operation that uses forwarded values,
 	// is a statement the driver must send right before SQL, inside the same batch: it fails with a marked
 	// error (TranslateWireError makes an *ArgError of it) when the operation would run and a forwarded value

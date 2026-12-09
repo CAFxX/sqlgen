@@ -87,6 +87,7 @@ type txScope struct {
 
 	tree    atomic.Pointer[savepoints] // made when the first nested transaction is opened
 	exposed atomic.Bool                // the *sql.Tx is out of sqlgen's hands: savepoints are released as soon as they can be
+	trace   *unit                      // the observed InTx attempt the units in the transaction are part of (set before use)
 
 	mu  sync.Mutex
 	own []error // transient errors sqlgen's statements returned in this transaction, oldest first
@@ -490,20 +491,6 @@ func (s *txScope) observe(tx *sql.Tx, engine Engine, err error) {
 	case d == levelAborted:
 		s.fail(err, false)
 	}
-}
-
-// ObserveRow is observe for err, the outcome of scanning row, the single row of a statement run under ctx. A
-// statement whose query itself failed (row.Err: refused before it was sent, or answered with an error)
-// returned no rows; the outcome of any other is one of reading them. Used by generated code.
-func (tc *TxStmtCache) ObserveRow(ctx context.Context, engine Engine, row *sql.Row, err error) error {
-	switch {
-	case row.Err() != nil:
-		return tc.observe(engine, err)
-	case err == nil:
-		tc.observeScanned(ctx, engine)
-		return nil
-	}
-	return tc.observeRead(engine, err)
 }
 
 // observeScanned deals with a single row that was scanned without an error from a statement run under ctx. If

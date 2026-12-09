@@ -59,11 +59,12 @@ func (b *batchBuilder) exec(sql string, values [][]byte, formats []int16) {
 }
 
 // execOp is exec for a statement the runtime may have marked hot (prepare: genrt.PipelineOp.Prepare), which the
-// connection's named statements decide how to send.
-func (b *batchBuilder) execOp(sql string, values [][]byte, formats []int16, prepare int) {
+// connection's named statements decide how to send. It reports whether the statement is sent by name.
+func (b *batchBuilder) execOp(sql string, values [][]byte, formats []int16, prepare int) (named bool) {
 	b.exec(sql, values, formats)
 	s := &b.stmts[len(b.stmts)-1]
 	s.name, s.parse = b.named.plan(sql, prepare, b.segment)
+	return s.name != ""
 }
 
 // sync ends a segment.

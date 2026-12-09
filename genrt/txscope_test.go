@@ -28,7 +28,7 @@ var scopeLanes = []scopeLane{
 	{
 		name: "generated",
 		inTx: func(db *sql.DB, cache *StmtCache, opts []TxOption, body func(*TxStmtCache) error) error {
-			return RunTxWithRetry(context.Background(), db, nil, nil, opts, body)
+			return RunTxWithRetry(context.Background(), db, nil, nil, nil, opts, body)
 		},
 		pipelineTx: func(db *sql.DB, cache *StmtCache, opts []TxOption, build func(*Pipeline) error) error {
 			return pipelineTx(context.Background(), db, cache, nil, opts, build)
@@ -227,8 +227,8 @@ func testRowsErrorsAreObserved(t *testing.T, lane scopeLane) {
 				for rows.Next() {
 				}
 			}
-			var ms *ManagedStmt
-			ReleaseRows(s, EnginePostgres, &rows, &ms) // closing early or after the iteration ended
+			var call Call
+			ReleaseRows(s, EnginePostgres, &rows, &call, nil) // closing early or after the iteration ended
 			return nil
 		})
 		if !errors.Is(err, ErrTxAborted) || !errors.Is(err, deadlock) || cfg.commitCalls.Load() != 0 {
@@ -329,7 +329,7 @@ func TestViewsOfOneTransactionShareItsFailure(t *testing.T) {
 	defer func() { _ = tx.Rollback() }()
 	one, two := NewTxStmtCache(tx), NewTxStmtCache(tx)
 	boom := errors.New("boom")
-	if err := RunTxWithRetry(context.Background(), db, one, nil, nil, func(*TxStmtCache) error { return boom }); err != boom {
+	if err := RunTxWithRetry(context.Background(), db, nil, one, nil, nil, func(*TxStmtCache) error { return boom }); err != boom {
 		t.Fatalf("err = %v", err)
 	}
 	if err := scopeExec(cache, db, two, EnginePostgres); err != nil {
@@ -351,7 +351,7 @@ func TestViewsOfOneTransactionShareItsFailure(t *testing.T) {
 	}
 	refused("the other view", scopeExec(cache, db, two, EnginePostgres))
 	called := false
-	refused("a nested InTx", RunTxWithRetry(context.Background(), db, two, nil, nil, func(*TxStmtCache) error { called = true; return nil }))
+	refused("a nested InTx", RunTxWithRetry(context.Background(), db, nil, two, nil, nil, func(*TxStmtCache) error { called = true; return nil }))
 	refused("a nested PipelineTx", RunPipelineTx(context.Background(), db, cache, two, false, EnginePostgres, nil, nil, func(*Pipeline) error { called = true; return nil }))
 	_ = one.Close()
 	_ = two.Close()
@@ -380,7 +380,7 @@ func TestPrepareFailureOnThePoolIsRetriedAndAbortsNothing(t *testing.T) {
 		"query": func(db *sql.DB, cache *StmtCache, s *TxStmtCache) error {
 			rows, ms, err := cache.Query(ctx, db, s, true, key, 7, 0, 0, nil, DialectDollar, desc, &RenderInput{})
 			if err == nil {
-				ReleaseRows(s, EnginePostgres, &rows, &ms)
+				ReleaseRows(s, EnginePostgres, &rows, &ms, nil)
 			}
 			return err
 		},
@@ -388,7 +388,7 @@ func TestPrepareFailureOnThePoolIsRetriedAndAbortsNothing(t *testing.T) {
 			row, ms, err := cache.QueryRow(ctx, db, s, true, key, 7, 0, 0, nil, DialectDollar, desc, &RenderInput{})
 			if err == nil {
 				_ = row.Scan()
-				_ = ms.Release()
+				_ = ms.ms.Release()
 			}
 			return err
 		},
@@ -499,7 +499,7 @@ func TestScopeRegistryIsEmptiedWhenViewsClose(t *testing.T) {
 	cfg := &mockDriverConfig{}
 	db, _ := newWireTxDB(t, cfg)
 	var seen *sql.Tx
-	if err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(s *TxStmtCache) error {
+	if err := RunTxWithRetry(context.Background(), db, nil, nil, nil, nil, func(s *TxStmtCache) error {
 		seen = s.Tx()
 		return NewTxStmtCache(seen).Close()
 	}); err != nil {

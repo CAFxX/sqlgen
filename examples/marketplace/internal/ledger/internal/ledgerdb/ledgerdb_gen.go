@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = genrt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV5
 
 const sqlDialect = genrt.DialectDollar
 const sqlEngine = genrt.EnginePostgres
@@ -82,7 +82,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return sqlgen.ErrNilArgument
 	}
-	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.cache, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -372,13 +372,12 @@ func (q *Queries) PostCapture(ctx context.Context, capture sqlgen.Query, totals 
 		Subs:     subsBuf[:],
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostCapture.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPostCapture, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostCapture.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPostCapture, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int32
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPostCaptureRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanPostCaptureRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -503,13 +502,12 @@ func (q *Queries) PostRefund(ctx context.Context, refund sqlgen.Query) (int32, e
 		Subs:     subsBuf[:],
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPostRefund, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPostRefund, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int32
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPostRefundRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanPostRefundRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -653,13 +651,12 @@ func (q *Queries) PostReleases(ctx context.Context, released string, suborders s
 		Subs:     subsBuf[:],
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostReleases.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPostReleases, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostReleases.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPostReleases, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPostReleasesRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanPostReleasesRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -822,13 +819,12 @@ func (q *Queries) OpenPayouts(ctx context.Context, p OpenPayoutsParams) (Opened,
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descOpenPayouts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descOpenPayouts, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descOpenPayouts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descOpenPayouts, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Opened
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanOpenPayoutsRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanOpenPayoutsRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -1014,13 +1010,12 @@ func (q *Queries) ReadPayout(ctx context.Context, currency sqlgen.Query, tenantI
 		Subs:     subsBuf[:],
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReadPayout.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descReadPayout, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReadPayout.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descReadPayout, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item PayoutRow
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanReadPayoutRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanReadPayoutRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -1219,13 +1214,12 @@ func (q *Queries) PostPayout(ctx context.Context, tenantID int64, payout platfor
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostPayout.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descPostPayout, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPostPayout.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descPostPayout, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int32
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanPostPayoutRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanPostPayoutRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -1410,16 +1404,17 @@ func (q *Queries) UnfinishedPayoutsSeq(ctx context.Context, p UnfinishedPayoutsP
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUnfinishedPayouts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUnfinishedPayouts, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUnfinishedPayouts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUnfinishedPayouts, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item UnfinishedPayout
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanUnfinishedPayoutsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -1428,7 +1423,7 @@ func (q *Queries) UnfinishedPayoutsSeq(ctx context.Context, p UnfinishedPayoutsP
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1538,13 +1533,12 @@ func (q *Queries) Balance(ctx context.Context, tenantID int64, account string) (
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descBalance.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descBalance, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descBalance.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descBalance, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanBalanceRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanBalanceRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -1665,13 +1659,12 @@ func (q *Queries) SellerBalance(ctx context.Context, tenantID int64, account str
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descSellerBalance.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descSellerBalance, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descSellerBalance.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descSellerBalance, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanSellerBalanceRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanSellerBalanceRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}

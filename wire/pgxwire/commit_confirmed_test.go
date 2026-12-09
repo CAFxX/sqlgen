@@ -276,7 +276,7 @@ var commitLanes = []struct {
 	}, false},
 	{"sequential PipelineTx", false, runPipelineTx, true},
 	{"sequential InTx", false, func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
-		return genrt.RunTxWithRetry(ctx, db, nil, nil, []sqlgen.TxOption{commitRetry},
+		return genrt.RunTxWithRetry(ctx, db, nil, nil, nil, []sqlgen.TxOption{commitRetry},
 			func(tc *genrt.TxStmtCache) error {
 				*attempts++
 				p := genrt.NewPipeline(ctx, db, cache, tc, false, genrt.EnginePostgres)
@@ -325,7 +325,7 @@ func TestArgumentConversionFailureIsNeverRetried(t *testing.T) {
 			})
 		},
 		"a run of an InTx": func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
-			return genrt.RunTxWithRetry(ctx, db, nil, nil, []sqlgen.TxOption{commitRetry}, func(tc *genrt.TxStmtCache) error {
+			return genrt.RunTxWithRetry(ctx, db, nil, nil, nil, []sqlgen.TxOption{commitRetry}, func(tc *genrt.TxStmtCache) error {
 				*attempts++
 				p := genrt.NewPipeline(ctx, db, cache, tc, false, genrt.EnginePostgres)
 				queueBad(p)

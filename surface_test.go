@@ -29,6 +29,10 @@ var userSurface = []string{
 	"func DefaultRetryPolicy", "func WithMaxBatchParams", "func WithMaxPreparedStmts", "func WithMaxSQLVariants", "func WithTxRetry",
 	"func WithWire", "type WireMode", "type WireRequiredError", "const WirePreferred", "const WireRequired", "const WireOff",
 	"func WithPrepared", "func ReadOnly", "func Isolation",
+	"func WithObserver", "func WithObservedArgs", "func TraceTo", "type Trace", "type TraceStatement",
+	"const MaxTraceEntries",
+	"type TraceKind", "const TraceCall", "const TracePipeline", "const TracePipelineTx", "const TraceInTx",
+	"type TxOutcome", "const TxNone", "const TxCommitted", "const TxRolledBack", "const TxUnknown",
 	// handles: the statement cache and the transactions every generated package shares
 	"func Open", "type DB", "method DB.CacheStats", "method DB.Close", "method DB.InTx", "method DB.Join",
 	"method DB.Pipeline", "method DB.PipelineTx",
@@ -73,6 +77,10 @@ var aliasMethods = map[string][]string{
 	"Query":                   {"IsValid"},
 	"Arg":                     nil,
 	"FallbackReason":          {"String"},
+	"Trace":                   {"String"},
+	"TraceStatement":          nil,
+	"TraceKind":               {"String"},
+	"TxOutcome":               {"String"},
 	"WireMode":                nil,
 	"WireRequiredError":       {"Error", "Unwrap"},
 	"CacheStats":              nil,
@@ -257,7 +265,7 @@ func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
 				for _, sp := range g.Specs {
 					if vs, ok := sp.(*ast.ValueSpec); ok {
 						for _, n := range vs.Names {
-							found = found || n.Name == "GeneratedCodeV4"
+							found = found || n.Name == "GeneratedCodeV5"
 						}
 					}
 				}
@@ -265,7 +273,7 @@ func TestGeneratedCodeGuardLivesInRt(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Error(fmt.Sprint("package genrt does not declare GeneratedCodeV4"))
+		t.Error(fmt.Sprint("package genrt does not declare GeneratedCodeV5"))
 	}
 }
 

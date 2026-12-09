@@ -99,7 +99,7 @@ func stepQuery(cache *StmtCache, db *sql.DB, tc *TxStmtCache) error {
 	rows, ms, err := cache.Query(context.Background(), db, tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, DialectDollar, stepDesc, &RenderInput{})
 	if err == nil {
 		err = rows.Close()
-		_ = ms.Release()
+		_ = ms.ms.Release()
 	}
 	return err
 }
@@ -110,7 +110,7 @@ func stepQueryRow(cache *StmtCache, db *sql.DB, tc *TxStmtCache) error {
 		err = row.Err() // not scanned: the transaction may be over by now, which closes the row
 		var n int64
 		_ = row.Scan(&n)
-		_ = ms.Release()
+		_ = ms.ms.Release()
 	}
 	return err
 }
@@ -165,7 +165,7 @@ func lateWork(lane scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache) map
 		"Query":    stepQuery(cache, db, tc),
 		"QueryRow": stepQueryRow(cache, db, tc),
 		"run":      lane.run(db, cache, tc, EnginePostgres, twoOps),
-		"nested InTx": RunTxWithRetry(context.Background(), db, tc, nil, nil, func(*TxStmtCache) error {
+		"nested InTx": RunTxWithRetry(context.Background(), db, nil, tc, nil, nil, func(*TxStmtCache) error {
 			return errors.New("must not be called")
 		}),
 		"nested PipelineTx": RunPipelineTx(context.Background(), db, cache, tc, false, EnginePostgres, nil, nil, func(*Pipeline) error {
@@ -286,7 +286,7 @@ func TestTransactionEndAndWorkThatHasNotSentYet(t *testing.T) {
 	}
 	nestedInTx := func(swallow bool) func(scopeLane, *StmtCache, *sql.DB, *TxStmtCache, func()) error {
 		return func(_ scopeLane, cache *StmtCache, db *sql.DB, tc *TxStmtCache, hold func()) error {
-			return RunTxWithRetry(context.Background(), db, tc, nil, nil, func(tc *TxStmtCache) error {
+			return RunTxWithRetry(context.Background(), db, nil, tc, nil, nil, func(tc *TxStmtCache) error {
 				if err := stepExec(cache, db, tc); err != nil {
 					return err
 				}
@@ -411,7 +411,7 @@ func TestNestedPipelineTxFailingBehindTheCallback(t *testing.T) {
 				)
 				go func() {
 					defer close(ended)
-					err = RunTxWithRetry(context.Background(), db, nil, nil, nil, func(tc *TxStmtCache) error {
+					err = RunTxWithRetry(context.Background(), db, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 						go func() {
 							var werr error
 							defer func() {
@@ -767,8 +767,8 @@ func TestUnscannableRowDoomsTheTransaction(t *testing.T) {
 					err := lane.inTx(db, cache, nil, func(tc *TxStmtCache) error {
 						row := tc.tx.QueryRowContext(context.Background(), "q")
 						scanErr = row.Scan(c.dest()...)
-						if got := tc.ObserveRow(context.Background(), engine, row, scanErr); got != scanErr {
-							t.Errorf("ObserveRow returned %v for %v", got, scanErr)
+						if got := new(Call).EndRow(context.Background(), tc, engine, row, scanErr); got != scanErr {
+							t.Errorf("EndRow returned %v for %v", got, scanErr)
 						}
 						return nil // the callback carries on
 					})
@@ -804,15 +804,15 @@ func TestRowOutcomesThatDoomNothing(t *testing.T) {
 	}
 	users := NewTxStmtCache(tx)
 	t.Cleanup(func() { _ = users.Close() })
-	if users.ObserveRow(context.Background(), EngineMySQL, row, unread) != unread || users.refusal() != nil {
+	if new(Call).EndRow(context.Background(), users, EngineMySQL, row, unread) != unread || users.refusal() != nil {
 		t.Fatalf("a transaction of the caller's: %v", users.refusal())
 	}
-	if (*TxStmtCache)(nil).ObserveRow(context.Background(), EngineMySQL, row, unread) != unread {
+	if new(Call).EndRow(context.Background(), (*TxStmtCache)(nil), EngineMySQL, row, unread) != unread {
 		t.Fatal("no transaction")
 	}
 	for _, e := range []error{nil, sql.ErrNoRows, sql.ErrTxDone, numberError(1062)} {
 		tc := newFieldTxStmtCache(tx)
-		if tc.ObserveRow(context.Background(), EngineMySQL, row, e) != e || tc.refusal() != nil {
+		if new(Call).EndRow(context.Background(), tc, EngineMySQL, row, e) != e || tc.refusal() != nil {
 			t.Fatalf("%v: %v", e, tc.refusal())
 		}
 	}

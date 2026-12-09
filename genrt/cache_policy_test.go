@@ -379,7 +379,7 @@ func TestColdCacheTransactionsDoNotDeadlockThePool(t *testing.T) {
 	type work = func(*TxStmtCache) error
 	for name, inTx := range map[string]func(context.Context, *sql.DB, work) error{
 		"InTx": func(ctx context.Context, db *sql.DB, fn work) error {
-			return RunTxWithRetry(ctx, db, nil, nil, nil, fn)
+			return RunTxWithRetry(ctx, db, nil, nil, nil, nil, fn)
 		},
 		"caller-owned (WithTx)": func(ctx context.Context, db *sql.DB, fn work) error {
 			tx, err := db.BeginTx(ctx, nil)

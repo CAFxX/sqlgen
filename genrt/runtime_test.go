@@ -490,7 +490,7 @@ func orphanTxStmtCache(t *testing.T, ctx context.Context, db *sql.DB, cache *Stm
 		_ = tx.Rollback()
 		t.Fatalf("orphanTxStmtCache Query: %v", err)
 	}
-	closeRows(r, m)
+	closeRows(r, m.ms)
 	_ = tx.Rollback()
 	tc = nil
 }
@@ -524,7 +524,7 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Query vk1: %v", err)
 	}
-	closeRows(rows, ms1)
+	closeRows(rows, ms1.ms)
 	if got := cfg.openStmts.Load(); got != 1 {
 		t.Fatalf("expected 1 open stmt, got %d", got)
 	}
@@ -548,7 +548,7 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 	if rows2.Err() == nil || !strings.Contains(rows2.Err().Error(), "disk read fault mid-stream") {
 		t.Fatalf("expected mid-stream error, got %v", rows2.Err())
 	}
-	closeRows(rows2, ms2)
+	closeRows(rows2, ms2.ms)
 
 	cfg.mu.Lock()
 	cfg.failRowsNextAt = 0
@@ -597,7 +597,7 @@ func TestMockDriverFaultInjectionAndHandleAccounting(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Query vk2: %v", err)
 				}
-				closeRows(r, m)
+				closeRows(r, m.ms)
 			}
 			break
 		}
@@ -765,7 +765,7 @@ func TestTxRetryPolicyAndPanicRollback(t *testing.T) {
 	db := newMockDB(t, cfg)
 	policy := TxRetryPolicy{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: 2 * time.Millisecond}
 	attempts := 0
-	if err := RunTxWithRetry(ctx, db, nil, nil, []TxOption{WithTxRetry(policy)}, func(tc *TxStmtCache) error {
+	if err := RunTxWithRetry(ctx, db, nil, nil, nil, []TxOption{WithTxRetry(policy)}, func(tc *TxStmtCache) error {
 		attempts++
 		return nil
 	}); err != nil {
@@ -781,7 +781,7 @@ func TestTxRetryPolicyAndPanicRollback(t *testing.T) {
 	cfg.failCommitOnce = true
 	cfg.mu.Unlock()
 	attempts = 0
-	if err := RunTxWithRetry(ctx, db, nil, nil, []TxOption{WithTxRetry(policy)}, func(tc *TxStmtCache) error {
+	if err := RunTxWithRetry(ctx, db, nil, nil, nil, []TxOption{WithTxRetry(policy)}, func(tc *TxStmtCache) error {
 		attempts++
 		return nil
 	}); !errors.Is(err, io.EOF) {
@@ -799,7 +799,7 @@ func TestTxRetryPolicyAndPanicRollback(t *testing.T) {
 				t.Fatalf("expected panic 'boom-in-tx', got %v", r)
 			}
 		}()
-		_ = RunTxWithRetry(ctx, db, nil, nil, nil, func(tc *TxStmtCache) error {
+		_ = RunTxWithRetry(ctx, db, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 			panic("boom-in-tx")
 		})
 	}()
@@ -1373,7 +1373,7 @@ func FuzzStmtCacheAdversarialStateTransitions(f *testing.F) {
 			} else {
 				r, ms, err := cache.Query(ctx, db, nil, usePrep, vk, stmtID, 0, 0, nil, DialectQuestion, desc, &in, 1)
 				if err == nil {
-					closeRows(r, ms)
+					closeRows(r, ms.ms)
 				}
 			}
 		}
@@ -1647,7 +1647,7 @@ func TestWTinyLFUScanFloodResistance(t *testing.T) {
 			if err := row.Scan(&id, &score); err != nil {
 				t.Fatalf("scan hot query %d: %v", i, err)
 			}
-			_ = ms.Release()
+			_ = ms.ms.Release()
 		}
 		if st := cache.LookupState(hotKeys[i], hotDescs[i].StaticSQL); st != StatePrepared {
 			t.Fatalf("expected hot key %d in StatePrepared before flood, got %v", i, st)
@@ -1672,7 +1672,7 @@ func TestWTinyLFUScanFloodResistance(t *testing.T) {
 		if err := row.Scan(&id); err != nil {
 			t.Fatalf("flood scan %d: %v", i, err)
 		}
-		_ = ms.Release()
+		_ = ms.ms.Release()
 
 		if i%20 == 0 {
 			hIdx := (i / 20) % len(hotKeys)
@@ -1684,7 +1684,7 @@ func TestWTinyLFUScanFloodResistance(t *testing.T) {
 			if err := row.Scan(&id, &score); err != nil {
 				t.Fatalf("interleaved hot scan %d: %v", hIdx, err)
 			}
-			_ = ms.Release()
+			_ = ms.ms.Release()
 		}
 	}
 
@@ -1890,7 +1890,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	}
 
 	// 3. Test wire.Pipeliner inside an explicit transaction (*TxStmtCache) via WrapConnector
-	if err := RunTxWithRetry(ctx, db, nil, nil, []TxOption{WithTxRetry(DefaultRetryPolicy())}, func(tc *TxStmtCache) error {
+	if err := RunTxWithRetry(ctx, db, nil, nil, nil, []TxOption{WithTxRetry(DefaultRetryPolicy())}, func(tc *TxStmtCache) error {
 		_ = tc.Tx()
 		pTx := NewPipeline(ctx, db, cache, tc, true, EnginePostgres)
 		ab := AcquireArgsCap(1)
@@ -2071,7 +2071,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("smallGlobalCache.Query: %v", err)
 		}
-		closeRows(r, ms)
+		closeRows(r, ms.ms)
 	}
 
 	// 5. Test pipelineConnWrapper methods, isPromotedBatchSize, renderPipelineBatch >32 ops & cache hit, and QueryRow/Exec in Tx
@@ -2098,9 +2098,9 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	// Test non-wire wrapped connector fallback inside transaction
 	nonWireDB := sql.OpenDB(WrapConnector(&mockConnector{cfg: &mockDriverConfig{}}))
 	defer func() { _ = nonWireDB.Close() }()
-	_ = RunTxWithRetry(ctx, nonWireDB, nil, nil, nil, func(tc *TxStmtCache) error {
+	_ = RunTxWithRetry(ctx, nonWireDB, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 		// Calling RunTxWithRetry with non-nil existingTxCache delegates directly
-		return RunTxWithRetry(ctx, nonWireDB, tc, nil, nil, func(innerTC *TxStmtCache) error {
+		return RunTxWithRetry(ctx, nonWireDB, nil, tc, nil, nil, func(innerTC *TxStmtCache) error {
 			pFallback := NewPipeline(ctx, nonWireDB, sqliteCache, innerTC, false, EngineSQLite)
 			ab := AcquireArgsCap(2)
 			*ab = append(*ab, int64(1), int64(1))
@@ -2116,13 +2116,13 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = msWarm.Release()
+	_ = msWarm.ms.Release()
 	// Fast-slot hit
 	_, msFast, err := sqliteCache.QueryRow(ctx, sqliteDB, nil, true, hotVK, 10, 0, 0, &fastSlot, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = msFast.Release()
+	_ = msFast.ms.Release()
 	// usePrepared=false on Tier-2 hit
 	_, _, err = sqliteCache.QueryRow(ctx, sqliteDB, nil, false, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 	if err != nil {
@@ -2133,21 +2133,21 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_ = RunTxWithRetry(ctx, sqliteDB, nil, nil, nil, func(tc *TxStmtCache) error {
+	_ = RunTxWithRetry(ctx, sqliteDB, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 		r1, m1, err := sqliteCache.QueryRow(ctx, sqliteDB, tc, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 		if err != nil {
 			return err
 		}
 		var sc int64
 		_ = r1.Scan(&sc)
-		_ = m1.Release()
+		_ = m1.ms.Release()
 
 		r2, m2, err := sqliteCache.QueryRow(ctx, sqliteDB, tc, false, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 		if err != nil {
 			return err
 		}
 		_ = r2.Scan(&sc)
-		_ = m2.Release()
+		_ = m2.ms.Release()
 
 		if _, err := sqliteCache.Exec(ctx, sqliteDB, tc, true, MakeVariantKey(11, 0, 0, 0), 11, 0, 0, nil, DialectQuestion, qUpdDesc, &RenderInput{}, 10, 1); err != nil {
 			return err
@@ -2234,9 +2234,9 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	_, _ = errCache.Exec(ctx, errDB, nil, false, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 
 	// Closed TxStmtCache & released ManagedStmt errors in stmtFromManaged
-	_ = RunTxWithRetry(ctx, sqliteDB, nil, nil, nil, func(tc *TxStmtCache) error {
+	_ = RunTxWithRetry(ctx, sqliteDB, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 		_ = tc.Close()
-		_, _ = tc.stmtFromManaged(ctx, msWarm)
+		_, _ = tc.stmtFromManaged(ctx, msWarm.ms)
 		_, _, _ = sqliteCache.Query(ctx, sqliteDB, tc, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 		_, _, _ = sqliteCache.QueryRow(ctx, sqliteDB, tc, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
 		_, _ = sqliteCache.Exec(ctx, sqliteDB, tc, true, hotVK, 10, 0, 0, nil, DialectQuestion, qSelDesc, &RenderInput{}, 1)
@@ -2486,7 +2486,7 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 
 	// RunTxWithRetry with zero BaseDelay/MaxDelay and context cancellation during backoff
 	cancelCtx, cancel := context.WithCancel(ctx)
-	_ = RunTxWithRetry(cancelCtx, sqliteDB, nil, nil, []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 5})}, func(tc *TxStmtCache) error {
+	_ = RunTxWithRetry(cancelCtx, sqliteDB, nil, nil, nil, []TxOption{WithTxRetry(TxRetryPolicy{MaxRetries: 5})}, func(tc *TxStmtCache) error {
 		cancel()
 		return errors.New("SQLITE_BUSY")
 	})
@@ -2537,7 +2537,7 @@ func BenchmarkStaticQueryHit(b *testing.B) {
 	if err := row.Scan(&id, &score); err != nil {
 		b.Fatal(err)
 	}
-	_ = ms.Release()
+	_ = ms.ms.Release()
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -2553,7 +2553,7 @@ func BenchmarkStaticQueryHit(b *testing.B) {
 		if err := r.Scan(&outID, &outScore); err != nil {
 			b.Fatal(err)
 		}
-		_ = m.Release()
+		_ = m.ms.Release()
 	}
 }
 
@@ -2583,7 +2583,7 @@ func BenchmarkDynamicSliceHit(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	closeRows(rows, ms)
+	closeRows(rows, ms.ms)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -2604,7 +2604,7 @@ func BenchmarkDynamicSliceHit(b *testing.B) {
 				b.Fatal(err)
 			}
 		}
-		closeRows(r, m)
+		closeRows(r, m.ms)
 	}
 }
 
@@ -2650,16 +2650,16 @@ func BenchmarkSelectColsScan(b *testing.B) {
 			for rows.Next() {
 				item = benchItemRow{}
 				if err := rows.Scan(scanSlice...); err != nil {
-					closeRows(rows, ms)
+					closeRows(rows, ms.ms)
 					yield(benchItemRow{}, err)
 					return
 				}
 				if !yield(item, nil) {
-					closeRows(rows, ms)
+					closeRows(rows, ms.ms)
 					return
 				}
 			}
-			closeRows(rows, ms)
+			closeRows(rows, ms.ms)
 		}
 	}
 

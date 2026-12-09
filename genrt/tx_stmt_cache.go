@@ -62,18 +62,29 @@ func closeRows(rows *sql.Rows, ms *ManagedStmt) {
 	}
 }
 
-// ReleaseRows closes *rows and releases *ms, then clears both so that a later call is a no-op. Generated
-// iterators defer it (covering a panic in the caller's loop body) and also call it explicitly to release the
-// connection before an error is handed to the caller. In a transaction (tc, nil outside one) it observes what
-// ended the iteration, or what closing the rows early surfaced (see observeRead).
-func ReleaseRows(tc *TxStmtCache, engine Engine, rows **sql.Rows, ms **ManagedStmt) {
-	r, m := *rows, *ms
-	*rows, *ms = nil, nil
-	if r != nil && tc != nil {
-		_ = tc.observeRead(engine, r.Close())
-		_ = tc.observeRead(engine, r.Err())
+// ReleaseRows ends the call whose rows *rows are (call: its state, Query's): it closes them and releases the call's
+// prepared statement, then clears both, so that a later call is a no-op. err is what ended the iteration (a row
+// that could not be scanned), nil when the rows did. Generated iterators defer it (covering a panic in the caller's
+// loop body) and also call it explicitly to release the connection before an error is handed to the caller. In a
+// transaction (tc, nil outside one) it observes what ended the iteration, or what closing the rows early surfaced
+// (see observeRead).
+func ReleaseRows(tc *TxStmtCache, engine Engine, rows **sql.Rows, call *Call, err error) {
+	r, m, u := *rows, call.ms, call.u
+	*rows, call.ms, call.u = nil, nil, nil
+	if r != nil && (tc != nil || u != nil) {
+		closeErr, readErr := r.Close(), r.Err()
+		if tc != nil {
+			_ = tc.observeRead(engine, closeErr)
+			_ = tc.observeRead(engine, readErr)
+		}
+		if err == nil {
+			err = readErr
+		}
 	}
 	closeRows(r, m)
+	if u != nil {
+		u.endCall(call.rows, err)
+	}
 }
 
 type txState struct {

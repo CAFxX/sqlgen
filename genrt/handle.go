@@ -134,7 +134,7 @@ func DBInTx(ctx context.Context, d *DB, opts []TxOption, attempt func(Tx) error)
 	if err != nil {
 		return err
 	}
-	return runManaged(ctx, d.db, txOpts, cfg.RetryPolicy, newFieldTxStmtCache, func(tc *TxStmtCache) error {
+	return runManaged(ctx, d.db, d.cache, txOpts, cfg.RetryPolicy, newFieldTxStmtCache, func(tc *TxStmtCache) error {
 		return attempt(Tx{db: d.db, cache: d.cache, tc: tc})
 	})
 }

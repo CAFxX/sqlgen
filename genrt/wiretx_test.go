@@ -458,7 +458,7 @@ func TestTransactionNeverWaitsForAPrepare(t *testing.T) {
 			return pipelineTx(ctx, db, cache, nil, nil, func(p *Pipeline) error { queueTestExec(p); return nil })
 		}},
 		{"InTx", func(ctx context.Context, db *sql.DB, cache *StmtCache) error {
-			return RunTxWithRetry(ctx, db, nil, nil, nil, func(tc *TxStmtCache) error {
+			return RunTxWithRetry(ctx, db, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 				key := MakeVariantKey(7, 0, 0, 0)
 				_, err := cache.Exec(ctx, db, tc, true, key, 7, 0, 0, nil, DialectDollar, wireTxTestDesc,
 					&RenderInput{})

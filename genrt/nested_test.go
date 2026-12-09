@@ -298,7 +298,7 @@ func (e *logEnv) readRows(tx *Tx) (end func()) {
 	rows, ms, err := tx.cache.Query(context.Background(), tx.db, tx.tc, false, MakeVariantKey(7, 0, 0, 0), 7, 0, 0, nil, DialectDollar, stepDesc, &RenderInput{})
 	must(e.t, err)
 	return func() {
-		must(e.t, rows.Close(), ms.Release())
+		must(e.t, rows.Close(), ms.ms.Release())
 		parts.End()
 	}
 }

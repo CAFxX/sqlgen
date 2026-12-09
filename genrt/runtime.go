@@ -9,10 +9,10 @@ import (
 	"sync"
 )
 
-// GeneratedCodeV4 is referenced by every generated package (const _ = genrt.GeneratedCodeV4), so code
+// GeneratedCodeV5 is referenced by every generated package (const _ = genrt.GeneratedCodeV5), so code
 // generated for a different runtime contract fails to compile instead of misbehaving. It is renamed when
 // the contract between generated code and this package changes.
-const GeneratedCodeV4 = true
+const GeneratedCodeV5 = true
 
 const (
 	defaultMaxPreparedStmts = 256

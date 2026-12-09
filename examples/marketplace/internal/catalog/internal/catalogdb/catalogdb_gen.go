@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = genrt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV5
 
 const sqlDialect = genrt.DialectDollar
 const sqlEngine = genrt.EnginePostgres
@@ -82,7 +82,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return sqlgen.ErrNilArgument
 	}
-	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.cache, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -683,16 +683,17 @@ func (q *Queries) ListBrandsSeq(ctx context.Context, tenantID int64, selectCols 
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListBrands.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descListBrands, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListBrands.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descListBrands, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item Brand
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanListBrandsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -701,7 +702,7 @@ func (q *Queries) ListBrandsSeq(ctx context.Context, tenantID int64, selectCols 
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -994,13 +995,12 @@ func (q *Queries) GetCategoryBySlug(ctx context.Context, tenantID int64, slug st
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetCategoryBySlug.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetCategoryBySlug, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetCategoryBySlug.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetCategoryBySlug, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Category
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetCategoryBySlugRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanGetCategoryBySlugRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -1412,16 +1412,17 @@ func (q *Queries) MoveMakesCycleSeq(ctx context.Context, id int64, newParentLine
 			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descMoveMakesCycle.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descMoveMakesCycle, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descMoveMakesCycle.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descMoveMakesCycle, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item int32
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanMoveMakesCycleRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -1430,7 +1431,7 @@ func (q *Queries) MoveMakesCycleSeq(ctx context.Context, id int64, newParentLine
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1734,16 +1735,17 @@ func (q *Queries) StrandedValuesSeq(ctx context.Context, scope sqlgen.Query, ten
 			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descStrandedValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descStrandedValues, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descStrandedValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descStrandedValues, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item StrandedValuesRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanStrandedValuesRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -1752,7 +1754,7 @@ func (q *Queries) StrandedValuesSeq(ctx context.Context, scope sqlgen.Query, ten
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1939,16 +1941,17 @@ func (q *Queries) ChildCategoriesSeq(ctx context.Context, tenantID int64, parent
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descChildCategories.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descChildCategories, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descChildCategories.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descChildCategories, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item Category
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanChildCategoriesRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -1957,7 +1960,7 @@ func (q *Queries) ChildCategoriesSeq(ctx context.Context, tenantID int64, parent
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2074,13 +2077,12 @@ func (q *Queries) CategoryID(ctx context.Context, tenantID int64, publicID platf
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryID.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descCategoryID, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryID.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descCategoryID, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanCategoryIDRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanCategoryIDRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -2258,16 +2260,17 @@ func (q *Queries) CategoryTreeSeq(ctx context.Context, tenantID int64, rootID in
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryTree.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[7]), sqlDialect, descCategoryTree, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryTree.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[7]), sqlDialect, descCategoryTree, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item CategoryNode
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanCategoryTreeRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -2276,7 +2279,7 @@ func (q *Queries) CategoryTreeSeq(ctx context.Context, tenantID int64, rootID in
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2462,16 +2465,17 @@ func (q *Queries) CategoryAncestorsSeq(ctx context.Context, tenantID int64, cate
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryAncestors.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[8]), sqlDialect, descCategoryAncestors, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryAncestors.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[8]), sqlDialect, descCategoryAncestors, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item CategoryCrumb
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanCategoryAncestorsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -2480,7 +2484,7 @@ func (q *Queries) CategoryAncestorsSeq(ctx context.Context, tenantID int64, cate
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2921,16 +2925,17 @@ func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, l
 			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descApplicableAttributes.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descApplicableAttributes, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descApplicableAttributes.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descApplicableAttributes, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item AttributeDefinition
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanApplicableAttributesRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -2939,7 +2944,7 @@ func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, l
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -3123,9 +3128,9 @@ func (q *Queries) SetProductAttributesSeq(ctx context.Context, values []Attribut
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 7)
 		firstChunk := q.cache.PlanBatchChunk(descSetProductAttributes.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3145,7 +3150,7 @@ func (q *Queries) SetProductAttributesSeq(ctx context.Context, values []Attribut
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSetProductAttributes.StmtID, shapeTag, chunkSize, nil, sqlDialect, descSetProductAttributes, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSetProductAttributes.StmtID, shapeTag, chunkSize, nil, sqlDialect, descSetProductAttributes, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -3153,8 +3158,9 @@ func (q *Queries) SetProductAttributesSeq(ctx context.Context, values []Attribut
 			}
 			var item int64
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanSetProductAttributesRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -3163,7 +3169,7 @@ func (q *Queries) SetProductAttributesSeq(ctx context.Context, values []Attribut
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3380,16 +3386,17 @@ func (q *Queries) ProductAttributesSeq(ctx context.Context, tenantID int64, prod
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descProductAttributes.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[9]), sqlDialect, descProductAttributes, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descProductAttributes.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[9]), sqlDialect, descProductAttributes, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item ProductAttribute
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanProductAttributesRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -3398,7 +3405,7 @@ func (q *Queries) ProductAttributesSeq(ctx context.Context, tenantID int64, prod
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -3517,13 +3524,12 @@ func (q *Queries) ActiveProductID(ctx context.Context, tenantID int64, publicID 
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descActiveProductID.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descActiveProductID, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descActiveProductID.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descActiveProductID, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanActiveProductIDRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanActiveProductIDRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -3647,13 +3653,12 @@ func (q *Queries) ProductCategoryID(ctx context.Context, tenantID int64, product
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descProductCategoryID.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descProductCategoryID, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descProductCategoryID.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descProductCategoryID, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanProductCategoryIDRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanProductCategoryIDRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -3785,13 +3790,12 @@ func (q *Queries) LockProducts(ctx context.Context, tenantID int64, slugs []stri
 		SliceLens: sliceLensBuf[:],
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descLockProducts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descLockProducts, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descLockProducts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descLockProducts, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item string
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanLockProductsRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanLockProductsRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -3990,9 +3994,9 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
 		firstChunk := q.cache.PlanBatchChunk(descImportProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -4012,7 +4016,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportProducts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportProducts, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportProducts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportProducts, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -4020,8 +4024,9 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 			}
 			var item ProductRef
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanImportProductsRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -4030,7 +4035,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -4235,13 +4240,12 @@ func (q *Queries) GetProduct(ctx context.Context, tenantID int64, id int64, sele
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetProduct.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[12]), sqlDialect, descGetProduct, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetProduct.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[12]), sqlDialect, descGetProduct, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item ProductDetail
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetProductRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanGetProductRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -4475,9 +4479,9 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
 		firstChunk := q.cache.PlanBatchChunk(descActivateProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -4497,7 +4501,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descActivateProducts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descActivateProducts, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descActivateProducts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descActivateProducts, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -4505,8 +4509,9 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 			}
 			var item int64
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanActivateProductsRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -4515,7 +4520,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -4643,16 +4648,17 @@ func (q *Queries) ActivationBlockersSeq(ctx context.Context, tenantID int64, id 
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descActivationBlockers.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descActivationBlockers, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descActivationBlockers.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descActivationBlockers, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item ActivationBlocker
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanActivationBlockersRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -4661,7 +4667,7 @@ func (q *Queries) ActivationBlockersSeq(ctx context.Context, tenantID int64, id 
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -4915,9 +4921,9 @@ func (q *Queries) ImportVariantsSeq(ctx context.Context, variants []VariantInput
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 6)
 		firstChunk := q.cache.PlanBatchChunk(descImportVariants.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -4937,7 +4943,7 @@ func (q *Queries) ImportVariantsSeq(ctx context.Context, variants []VariantInput
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportVariants.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportVariants, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportVariants.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportVariants, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -4945,8 +4951,9 @@ func (q *Queries) ImportVariantsSeq(ctx context.Context, variants []VariantInput
 			}
 			var item int64
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanImportVariantsRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -4955,7 +4962,7 @@ func (q *Queries) ImportVariantsSeq(ctx context.Context, variants []VariantInput
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -5157,16 +5164,17 @@ func (q *Queries) ListVariantsSeq(ctx context.Context, tenantID int64, productID
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListVariants.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[16]), sqlDialect, descListVariants, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListVariants.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[16]), sqlDialect, descListVariants, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item Variant
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanListVariantsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -5175,7 +5183,7 @@ func (q *Queries) ListVariantsSeq(ctx context.Context, tenantID int64, productID
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -5352,9 +5360,9 @@ func (q *Queries) ImportImagesSeq(ctx context.Context, images []ImageInput, tena
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
 		firstChunk := q.cache.PlanBatchChunk(descImportImages.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5374,7 +5382,7 @@ func (q *Queries) ImportImagesSeq(ctx context.Context, images []ImageInput, tena
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportImages.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportImages, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportImages.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportImages, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -5382,8 +5390,9 @@ func (q *Queries) ImportImagesSeq(ctx context.Context, images []ImageInput, tena
 			}
 			var item int64
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanImportImagesRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -5392,7 +5401,7 @@ func (q *Queries) ImportImagesSeq(ctx context.Context, images []ImageInput, tena
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -5584,16 +5593,17 @@ func (q *Queries) ListImagesSeq(ctx context.Context, tenantID int64, productID i
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListImages.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[17]), sqlDialect, descListImages, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListImages.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[17]), sqlDialect, descListImages, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item Image
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanListImagesRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -5602,7 +5612,7 @@ func (q *Queries) ListImagesSeq(ctx context.Context, tenantID int64, productID i
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -5806,9 +5816,9 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)
 		firstChunk := q.cache.PlanBatchChunk(descImportRelations.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5828,7 +5838,7 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportRelations.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportRelations, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descImportRelations.StmtID, shapeTag, chunkSize, nil, sqlDialect, descImportRelations, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -5836,8 +5846,9 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 			}
 			var item int64
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanImportRelationsRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -5846,7 +5857,7 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6117,9 +6128,9 @@ func (q *Queries) BundleContainersSeq(ctx context.Context, tenantID int64, slugs
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
 		firstChunk := q.cache.PlanBatchChunk(descBundleContainers.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -6139,7 +6150,7 @@ func (q *Queries) BundleContainersSeq(ctx context.Context, tenantID int64, slugs
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleContainers.StmtID, shapeTag, chunkSize, nil, sqlDialect, descBundleContainers, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleContainers.StmtID, shapeTag, chunkSize, nil, sqlDialect, descBundleContainers, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -6147,8 +6158,9 @@ func (q *Queries) BundleContainersSeq(ctx context.Context, tenantID int64, slugs
 			}
 			var item int32
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanBundleContainersRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -6157,7 +6169,7 @@ func (q *Queries) BundleContainersSeq(ctx context.Context, tenantID int64, slugs
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6358,9 +6370,9 @@ func (q *Queries) BundleCycleSeq(ctx context.Context, tenantID int64, slugs []st
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
 		firstChunk := q.cache.PlanBatchChunk(descBundleCycle.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -6380,7 +6392,7 @@ func (q *Queries) BundleCycleSeq(ctx context.Context, tenantID int64, slugs []st
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleCycle.StmtID, shapeTag, chunkSize, nil, sqlDialect, descBundleCycle, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleCycle.StmtID, shapeTag, chunkSize, nil, sqlDialect, descBundleCycle, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -6388,8 +6400,9 @@ func (q *Queries) BundleCycleSeq(ctx context.Context, tenantID int64, slugs []st
 			}
 			var item int32
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanBundleCycleRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -6398,7 +6411,7 @@ func (q *Queries) BundleCycleSeq(ctx context.Context, tenantID int64, slugs []st
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6571,13 +6584,12 @@ func (q *Queries) BundleChecks(ctx context.Context, tenantID int64, slugs []stri
 		SliceLens: sliceLensBuf[:],
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleChecks.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descBundleChecks, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleChecks.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descBundleChecks, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int32
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanBundleChecksRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanBundleChecksRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -6708,16 +6720,17 @@ func (q *Queries) RefusedBundleWriteSeq(ctx context.Context, verdict int32, refu
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descRefusedBundleWrite.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descRefusedBundleWrite, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descRefusedBundleWrite.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descRefusedBundleWrite, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item int32
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanRefusedBundleWriteRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -6726,7 +6739,7 @@ func (q *Queries) RefusedBundleWriteSeq(ctx context.Context, verdict int32, refu
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -6998,9 +7011,9 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)
 		firstChunk := q.cache.PlanBatchChunk(descRelatedProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -7020,7 +7033,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descRelatedProducts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descRelatedProducts, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descRelatedProducts.StmtID, shapeTag, chunkSize, nil, sqlDialect, descRelatedProducts, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -7028,8 +7041,9 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 			}
 			var item Related
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanRelatedProductsRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -7038,7 +7052,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -7309,9 +7323,9 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)
 		firstChunk := q.cache.PlanBatchChunk(descProductNeighbourhood.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -7331,7 +7345,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descProductNeighbourhood.StmtID, shapeTag, chunkSize, nil, sqlDialect, descProductNeighbourhood, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descProductNeighbourhood.StmtID, shapeTag, chunkSize, nil, sqlDialect, descProductNeighbourhood, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -7339,8 +7353,9 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 			}
 			var item Reachable
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanProductNeighbourhoodRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -7349,7 +7364,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -7588,16 +7603,17 @@ func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundl
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleComponents.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[20]), sqlDialect, descBundleComponents, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBundleComponents.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[20]), sqlDialect, descBundleComponents, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item BundleComponent
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanBundleComponentsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -7606,7 +7622,7 @@ func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundl
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -7915,16 +7931,17 @@ func (q *Queries) AttributeFacetSeq(ctx context.Context, scope sqlgen.Query, ten
 			Subs:      subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descAttributeFacet.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descAttributeFacet, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descAttributeFacet.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descAttributeFacet, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item AttributeFacetRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanAttributeFacetRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -7933,7 +7950,7 @@ func (q *Queries) AttributeFacetSeq(ctx context.Context, scope sqlgen.Query, ten
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -8197,16 +8214,17 @@ func (q *Queries) BrandFacetSeq(ctx context.Context, scope sqlgen.Query, tenantI
 			Subs:      subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBrandFacet.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descBrandFacet, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBrandFacet.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descBrandFacet, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item BrandCount
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanBrandFacetRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -8215,7 +8233,7 @@ func (q *Queries) BrandFacetSeq(ctx context.Context, scope sqlgen.Query, tenantI
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -8422,16 +8440,17 @@ func (q *Queries) CategoryFacetSeq(ctx context.Context, tenantID int64, parent *
 			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryFacet.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCategoryFacet, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descCategoryFacet.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCategoryFacet, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item CategoryCount
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanCategoryFacetRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -8440,7 +8459,7 @@ func (q *Queries) CategoryFacetSeq(ctx context.Context, tenantID int64, parent *
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -8617,16 +8636,17 @@ func (q *Queries) SwatchesSeq(ctx context.Context, scope sqlgen.Query, tenantID 
 			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSwatches.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSwatches, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSwatches.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descSwatches, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item Swatch
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanSwatchesRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -8635,7 +8655,7 @@ func (q *Queries) SwatchesSeq(ctx context.Context, scope sqlgen.Query, tenantID 
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -8811,16 +8831,17 @@ func (q *Queries) ExportProductsSeq(ctx context.Context, tenantID int64, selectC
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descExportProducts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[21]), sqlDialect, descExportProducts, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descExportProducts.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[21]), sqlDialect, descExportProducts, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item ProductExport
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanExportProductsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -8829,7 +8850,7 @@ func (q *Queries) ExportProductsSeq(ctx context.Context, tenantID int64, selectC
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}

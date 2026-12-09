@@ -94,13 +94,15 @@ func joinedTxOptions(txOpts *sql.TxOptions) error {
 	return nil
 }
 
-// RunTxWithRetry executes attemptFn inside a transaction managed by db, applying opts (such as WithTxRetry).
+// RunTxWithRetry executes attemptFn inside a transaction managed by db, applying opts (such as WithTxRetry), for
+// the statements of cache (whose observer, if any, is told about each attempt).
 // With a non-nil existingTxCache the attempt is a nested transaction of that one (a savepoint; nested.go): no
 // retry, no commit, and a failure undoes the attempt's work only. A transaction, nested or not, that can only
 // be rolled back is never kept, whatever attemptFn returns.
 func RunTxWithRetry(
 	ctx context.Context,
 	db *sql.DB,
+	cache *StmtCache,
 	existingTxCache *TxStmtCache,
 	txOpts *sql.TxOptions,
 	opts []TxOption,
@@ -116,27 +118,43 @@ func RunTxWithRetry(
 		}
 		return existingTxCache.nest(ctx, nestScope, attemptFn)
 	}
-	return runManaged(ctx, db, txOpts, cfg.RetryPolicy, newRegisteredTxStmtCache, attemptFn)
+	return runManaged(ctx, db, cache, txOpts, cfg.RetryPolicy, newRegisteredTxStmtCache, attemptFn)
 }
 
 // runManaged runs attemptFn in a transaction of db that it begins, commits and rolls back, with the scope
-// newScope makes for it, again under policy when the database asks for it. Once attemptFn returned, or left
+// newScope makes for it, again under policy when the database asks for it. Each attempt is a unit of cache's
+// observer, if it has one: the units run in the transaction are part of its Trace, which ends once the
+// transaction did. Once attemptFn returned, or left
 // by panicking, the scope admits nothing more, and what it had admitted (a statement or a pipeline run of a
 // goroutine attemptFn did not wait for) is waited for before the scope is read and the transaction ends.
 func runManaged(
 	ctx context.Context,
 	db *sql.DB,
+	cache *StmtCache,
 	txOpts *sql.TxOptions,
 	policy TxRetryPolicy,
 	newScope func(*sql.Tx) *TxStmtCache,
 	attemptFn func(txCache *TxStmtCache) error,
 ) error {
+	attempt := 0
 	return retryTx(ctx, policy, func() (failure attemptFailure) {
-		tx, err := db.BeginTx(ctx, txOpts)
+		attempt++
+		var u *unit // the attempt's Trace, when observed
+		uctx := ctx // the context of the attempt's own statements: BEGIN, COMMIT, ROLLBACK
+		if observing.Load() {
+			if obs := cache.observerOf(); obs != nil {
+				u = newUnit(TraceInTx, obs, nil)
+				u.t.Attempt = attempt
+				uctx = u.in(ctx)
+			}
+		}
+		tx, err := db.BeginTx(uctx, txOpts)
 		if err != nil {
+			u.end(err)
 			return attemptFailure{err: err, own: []error{err}}
 		}
 		tc := newScope(tx)
+		tc.scope.root().trace = u
 		returned := false
 		defer func() {
 			if !returned { // attemptFn panicked (or Goexit)
@@ -144,8 +162,14 @@ func runManaged(
 			}
 			tc.end()
 			if !returned {
+				if u != nil {
+					trackTx(uctx, db, tx)
+				}
 				_ = tx.Rollback()
+				u.endTx(TxRolledBack, errUnitPanicked) // the panic goes on
+				return
 			}
+			u.endTx(txOutcomeOf(failure.err, failure.duringCommit), failure.err) // once the transaction ended
 		}()
 		err = attemptFn(tc)
 		unfinished := tc.scope.close(ctx)
@@ -159,6 +183,9 @@ func runManaged(
 			err = ctx.Err() // no COMMIT is sent: not a failure of one
 		}
 		returned = true
+		if u != nil {
+			trackTx(uctx, db, tx) // the turn of the COMMIT or ROLLBACK is the transaction's
+		}
 		if err != nil {
 			_ = tx.Rollback()
 			return attemptFailure{err: err, own: tc.scope.ownErrors()}
@@ -197,16 +224,20 @@ func RunPipelineTx(
 		}
 		return existingTxCache.nest(ctx, nestRun, func(tc *TxStmtCache) error {
 			p := NewPipeline(ctx, db, cache, tc, usePrepared, engine)
+			p.trace.tx = true
 			if err := p.buildWith(build); err != nil {
 				return err
 			}
 			return p.flush() // admitted with the nested transaction: one run, which completes
 		})
 	}
+	attempt := 0
 	return retryTx(ctx, cfg.RetryPolicy, func() attemptFailure {
+		attempt++
 		p := NewPipeline(ctx, db, cache, nil, usePrepared, engine)
 		p.ownsTx = true
 		p.txOpts = txOpts
+		p.trace.tx, p.trace.attempt = true, attempt
 		if err := p.buildWith(build); err != nil {
 			return attemptFailure{err: err}
 		}

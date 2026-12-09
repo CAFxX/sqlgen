@@ -128,7 +128,7 @@ func (d *wrappedDriver) Open(name string) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pipelineConnWrapper{Conn: c}, nil
+	return &pipelineConnWrapper{Conn: c, turns: turnCounterOf(c)}, nil
 }
 
 type wrappedConnector struct {
@@ -141,7 +141,7 @@ func (c *wrappedConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pipelineConnWrapper{Conn: conn}, nil
+	return &pipelineConnWrapper{Conn: conn, turns: turnCounterOf(conn)}, nil
 }
 
 func (c *wrappedConnector) Driver() driver.Driver {
@@ -207,6 +207,15 @@ func PrepareHint(ctx context.Context) (prepare int, ok bool) {
 
 type pipelineConnWrapper struct {
 	driver.Conn
+	turns *TurnCounter // the connection's, when its driver counts turns (wire.TurnCounting)
+}
+
+// track points the connection's turn counter at the unit of work ctx carries (WithObserver), at every call that
+// has a context; the calls without one (Commit, Rollback, reading rows) count for the unit of the last that had.
+func (w *pipelineConnWrapper) track(ctx context.Context) {
+	if w.turns != nil && observing.Load() {
+		w.turns.track(ctx)
+	}
 }
 
 // wirePipelinerOf returns the connection's wire.Pipeliner, or nil. A connection produced by
@@ -232,6 +241,7 @@ func wireTxPipelinerOf(driverConn any) wireTxPipeliner {
 }
 
 func (w *pipelineConnWrapper) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []PipelineOp) error {
+	w.track(ctx)
 	if tp, ok := w.Conn.(wireTxPipeliner); ok {
 		return tp.ExecTxPipeline(ctx, txOpts, ops)
 	}
@@ -241,6 +251,7 @@ func (w *pipelineConnWrapper) ExecTxPipeline(ctx context.Context, txOpts *sql.Tx
 // DescribeParams forwards wire.ParamDescriber to the wrapped connection, so that a connection obtained
 // through database/sql (sql.Conn.Raw) still describes; the runtime itself unwraps it (paramDescriberOf).
 func (w *pipelineConnWrapper) DescribeParams(ctx context.Context, sqls []string) ([][]string, error) {
+	w.track(ctx)
 	if d, ok := w.Conn.(paramDescriber); ok {
 		return d.DescribeParams(ctx, sqls)
 	}
@@ -256,6 +267,7 @@ func (w *pipelineConnWrapper) RoundsFloat4OnlyInBinary() bool {
 func (w *pipelineConnWrapper) RunsTryBlocks() bool { return runsTryBlocks(w.Conn) }
 
 func (w *pipelineConnWrapper) ExecPipeline(ctx context.Context, ops []PipelineOp) error {
+	w.track(ctx)
 	if wp, ok := w.Conn.(wirePipeliner); ok {
 		return wp.ExecPipeline(ctx, ops)
 	}
@@ -263,6 +275,10 @@ func (w *pipelineConnWrapper) ExecPipeline(ctx context.Context, ops []PipelineOp
 }
 
 func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	w.track(ctx)
+	if query == observeSentinel && observing.Load() {
+		return driver.RowsAffected(0), nil // trackTx: the tracking above is all it asks for
+	}
 	if query == "--sqlgen:pipeline" {
 		if payload, ok := ctx.Value(pipelineCtxKey{}).(*pipelineCtxPayload); ok && payload != nil {
 			if wp, ok := w.Conn.(wirePipeliner); ok {
@@ -316,6 +332,7 @@ func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, arg
 }
 
 func (w *pipelineConnWrapper) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	w.track(ctx)
 	if queryer, ok := w.Conn.(driver.QueryerContext); ok {
 		return queryer.QueryContext(ctx, query, args)
 	}
@@ -323,6 +340,7 @@ func (w *pipelineConnWrapper) QueryContext(ctx context.Context, query string, ar
 }
 
 func (w *pipelineConnWrapper) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	w.track(ctx)
 	if prep, ok := w.Conn.(driver.ConnPrepareContext); ok {
 		return prep.PrepareContext(ctx, query)
 	}
@@ -330,6 +348,7 @@ func (w *pipelineConnWrapper) PrepareContext(ctx context.Context, query string) 
 }
 
 func (w *pipelineConnWrapper) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	w.track(ctx)
 	if bt, ok := w.Conn.(driver.ConnBeginTx); ok {
 		return bt.BeginTx(ctx, opts)
 	}
@@ -337,6 +356,7 @@ func (w *pipelineConnWrapper) BeginTx(ctx context.Context, opts driver.TxOptions
 }
 
 func (w *pipelineConnWrapper) Ping(ctx context.Context) error {
+	w.track(ctx)
 	if p, ok := w.Conn.(driver.Pinger); ok {
 		return p.Ping(ctx)
 	}
@@ -344,6 +364,7 @@ func (w *pipelineConnWrapper) Ping(ctx context.Context) error {
 }
 
 func (w *pipelineConnWrapper) ResetSession(ctx context.Context) error {
+	w.track(ctx)
 	if rs, ok := w.Conn.(driver.SessionResetter); ok {
 		return rs.ResetSession(ctx)
 	}

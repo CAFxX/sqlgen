@@ -6,6 +6,7 @@ package genrt
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 )
 
@@ -66,6 +67,8 @@ type ChunkRun struct {
 	queued      int                          // the payload of the group, in the units of ArgsBytes
 	res         BatchExecResult
 	finished    bool
+	u           *unit // the call's Trace, when observed
+	err         error // the first error the run returned, for the Trace
 }
 
 // Begin starts the run of a call of chunks chunks of the statement desc (shapeTag: ComputeBatchShapeTag of the
@@ -78,6 +81,9 @@ func (r *ChunkRun) Begin(
 		ctx: ctx, db: db, cache: cache, usePrepared: usePrepared, engine: engine, desc: desc, shapeTag: shapeTag,
 		txCache: caller, multi: chunks > 1,
 	}
+	if observing.Load() {
+		r.ctx, r.u = cache.beginCall(ctx, caller, desc)
+	}
 	r.parts = BeginParts(caller, r.multi)
 	if !r.multi {
 		return nil
@@ -88,6 +94,7 @@ func (r *ChunkRun) Begin(
 	}
 	if err := r.beginTx(); err != nil {
 		r.parts.End()
+		r.u.endCall(-1, err)
 		return err
 	}
 	return nil
@@ -103,6 +110,9 @@ func (r *ChunkRun) beginTx() error {
 		return err
 	}
 	r.autoTx, r.txCache = tx, NewTxStmtCache(tx)
+	if r.u != nil {
+		r.u.t.Tx = TxRolledBack // until Finish commits it
+	}
 	return nil
 }
 
@@ -112,7 +122,25 @@ func (r *ChunkRun) failed(err error) error {
 	if err != nil && r.multi {
 		r.txCache.pipelineFailed(err)
 	}
+	return r.note(err)
+}
+
+// note records err, if it is the run's first, for its Trace, and returns it.
+func (r *ChunkRun) note(err error) error {
+	if r.err == nil {
+		r.err = err
+	}
 	return err
+}
+
+// chunkRan sets the rows of the chunk statement the Trace recorded last.
+func (r *ChunkRun) chunkRan(rows int64) {
+	if r.u == nil {
+		return
+	}
+	if st := r.u.last(); st != nil {
+		st.Rows = rows
+	}
 }
 
 // Exec runs, or queues, one chunk of an exec statement: size rows, rendered from in, with args (which Exec releases).
@@ -121,7 +149,7 @@ func (r *ChunkRun) Exec(vk VariantKey, size int, in RenderInput, args *[]any) er
 	if r.batched {
 		if err := r.room(*args); err != nil {
 			ReleaseArgs(args)
-			return err
+			return r.note(err)
 		}
 	}
 	if r.batched {
@@ -134,6 +162,13 @@ func (r *ChunkRun) Exec(vk VariantKey, size int, in RenderInput, args *[]any) er
 	ReleaseArgs(args)
 	if err != nil {
 		return r.failed(err)
+	}
+	if r.u != nil {
+		n, rerr := res.RowsAffected()
+		if rerr != nil {
+			n = -1
+		}
+		r.chunkRan(n)
 	}
 	r.res.add(res)
 	return nil
@@ -154,7 +189,7 @@ func QueryChunk[T any](
 	if r.batched {
 		if err := r.room(*args); err != nil {
 			ReleaseArgs(args)
-			return err
+			return r.note(err)
 		}
 	}
 	if r.batched {
@@ -168,24 +203,28 @@ func QueryChunk[T any](
 		})
 		return nil
 	}
-	rows, ms, err := r.cache.Query(
+	rows, call, err := r.cache.Query(
 		r.ctx, r.db, r.txCache, r.usePrepared, vk, desc.StmtID, r.shapeTag, size, nil, r.engine.dialect(), desc, &in, (*args)...)
 	ReleaseArgs(args)
 	if err != nil {
 		return r.failed(err)
 	}
-	for rows.Next() {
+	n := int64(0)
+	for ; rows.Next(); n++ {
 		// Scanned in place: a row read into a variable of its own would move it to the heap (scan is not known here).
 		var zero T
 		*out = append(*out, zero)
 		if err := scan(rows, &(*out)[len(*out)-1], in.ColMask, in.FlagMask); err != nil {
 			*out = (*out)[:len(*out)-1]
-			ReleaseRows(r.txCache, r.engine, &rows, &ms)
+			ReleaseRows(r.txCache, r.engine, &rows, &call, err)
 			return r.failed(err)
 		}
 	}
 	err = rows.Err()
-	ReleaseRows(r.txCache, r.engine, &rows, &ms)
+	ReleaseRows(r.txCache, r.engine, &rows, &call, err)
+	if err == nil {
+		r.chunkRan(n)
+	}
 	return r.failed(err)
 }
 
@@ -222,7 +261,7 @@ func (r *ChunkRun) flush() error {
 	r.pl, r.takes, r.queued = nil, nil, 0
 	pl.txCache = r.txCache // the run's own transaction may have begun since the group was started
 	if err := pl.Flush(); err != nil {
-		return err
+		return r.note(err)
 	}
 	if pl.fbSet {
 		r.batched = false // the connection declined the batch: the rest of the call does not render it again
@@ -230,7 +269,7 @@ func (r *ChunkRun) flush() error {
 	for _, take := range takes {
 		res, err := take()
 		if err != nil {
-			return err
+			return r.note(err)
 		}
 		r.res.add(res)
 	}
@@ -247,7 +286,13 @@ func (r *ChunkRun) Commit() error {
 	}
 	if r.autoTx != nil {
 		if err := CommitTx(r.ctx, r.autoTx); err != nil {
-			return err
+			if r.u != nil && errors.Is(err, ErrCommitOutcomeUnknown) {
+				r.u.t.Tx = TxUnknown
+			}
+			return r.note(err)
+		}
+		if r.u != nil {
+			r.u.t.Tx = TxCommitted
 		}
 	}
 	r.finished = true
@@ -285,4 +330,12 @@ func (r *ChunkRun) Close() {
 		_ = r.txCache.Close()
 	}
 	r.parts.End()
+	if u := r.u; u != nil {
+		r.u = nil
+		err := r.err
+		if err == nil && !r.finished {
+			err = errUnitPanicked // left before Finish without an error of its own
+		}
+		u.end(err)
+	}
 }

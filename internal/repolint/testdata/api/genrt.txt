@@ -60,12 +60,24 @@ const (
 	StatePrepared
 )
 const (
+	TraceCall	TraceKind	= iota
+	TracePipeline
+	TracePipelineTx
+	TraceInTx
+)
+const (
 	TryStepPlain	TryStepKind	= iota
 	TryStepOpen
 	TryStepClose
 	TryStepVerdict
 	TryStepSkip
 	TryStepSync
+)
+const (
+	TxNone	TxOutcome	= iota
+	TxCommitted
+	TxRolledBack
+	TxUnknown
 )
 const (
 	VerbOther	StmtVerb	= iota
@@ -89,20 +101,23 @@ const (
 	WireResultGuarded
 	WireResultDiscard
 )
-const GeneratedCodeV4 = true
+const GeneratedCodeV5 = true
 const MaxOrderCols = 12
+const MaxTraceEntries = 1024
 const PredMarker = '\x00'
+func (c *Call) EndRow(ctx context.Context, tc *TxStmtCache, engine Engine, row *sql.Row, err error) error
+func (c *Call) Row()
 func (c *IfChain[P]) Else(fn func(P)) *IfChain[P]
 func (c *IfChain[P]) ElseIf(cond PipelineCond, fn func(P)) *IfChain[P]
 func (c *IfChain[P]) Skipped() bool
 func (c *IfChain[P]) Taken(i int) bool
 func (c *StmtCache) Close() error
-func (c *StmtCache) Exec(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (sql.Result, error)
+func (c *StmtCache) Exec(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (res sql.Result, err error)
 func (c *StmtCache) LookupState(key VariantKey, sqlStr string) EntryState
 func (c *StmtCache) MaxRowsPerBatch(dialect Dialect, scalarCount, tupleFields int) int
 func (c *StmtCache) PlanBatchChunk(stmtID uint32, colMask, flagMask uint64, remainingRows, maxRowsPerStmt int, isFirstChunk bool) int
-func (c *StmtCache) Query(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (*sql.Rows, *ManagedStmt, error)
-func (c *StmtCache) QueryRow(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (*sql.Row, *ManagedStmt, error)
+func (c *StmtCache) Query(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (_ *sql.Rows, call Call, err error)
+func (c *StmtCache) QueryRow(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (_ *sql.Row, call Call, err error)
 func (c *StmtCache) Stats() CacheStats
 func (c PipelineCond) And(other PipelineCond) PipelineCond
 func (c PipelineCond) Not() PipelineCond
@@ -165,6 +180,7 @@ func (f *SliceFuture[T]) RowsGe(n int64) PipelineCond
 func (f *SliceFuture[T]) RowsGt(n int64) PipelineCond
 func (f *SliceFuture[T]) RowsLe(n int64) PipelineCond
 func (f *SliceFuture[T]) RowsLt(n int64) PipelineCond
+func (k TraceKind) String() string
 func (m *ManagedStmt) Release() error
 func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error)
 func (m *MySQLBatch) CommitPos() int
@@ -181,6 +197,7 @@ func (m *MySQLBatch) SummaryLen() int
 func (m *MySQLBatch) TrimColumns(i int) int
 func (m *MySQLBatch) TryResume(number uint16, message string, sets, at int) (sql string, next int, ok bool)
 func (m *MySQLBatch) UsesPrepare() bool
+func (o TxOutcome) String() string
 func (op *PipelineOp) WireResult() WireResultKind
 func (p *Pipeline) Abort(err error)
 func (p *Pipeline) BindForwarded()
@@ -200,13 +217,14 @@ func (r BatchExecResult) RowsAffected() (int64, error)
 func (r FallbackReason) String() string
 func (s *TryStep) Caught(err error) bool
 func (s Seek) IsActive() bool
+func (t *Trace) String() string
 func (t *Try[P]) Committed() PipelineCond
 func (t *Try[P]) Else(fn func(P)) *Try[P]
 func (t *Try[P]) Err() error
 func (t *Try[P]) Label(label string) *Try[P]
 func (t *Try[P]) RolledBack() PipelineCond
+func (t *TurnCounter) Conn(c net.Conn) net.Conn
 func (tc *TxStmtCache) Close() error
-func (tc *TxStmtCache) ObserveRow(ctx context.Context, engine Engine, row *sql.Row, err error) error
 func (tc *TxStmtCache) Tx() *sql.Tx
 func AcquireArgsCap(minCap int) *[]any
 func AcquireIndices(n int) *[]int
@@ -248,6 +266,7 @@ func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxS
 func NewQuery(desc *QueryDescriptor, in RenderInput, params any, expand func(dst *[]any, dialect Dialect, params any) error) Query
 func NewSeek(orderSpec Order, vals []any) Seek
 func NewStmtCache(opts ...CacheOption) *StmtCache
+func NewTurnCounter(ctx context.Context) *TurnCounter
 func NewTxStmtCache(tx *sql.Tx) *TxStmtCache
 func NotApplicable(reason FallbackReason, format string, args ...any) error
 func NotApplicableCause(reason FallbackReason, err error, format string, args ...any) error
@@ -266,11 +285,11 @@ func RefuseViewFlush(p *Pipeline) error
 func RegisterDescriptor(engine Engine, d *QueryDescriptor) *QueryDescriptor
 func ReleaseArgs(buf *[]any)
 func ReleaseIndices(buf *[]int)
-func ReleaseRows(tc *TxStmtCache, engine Engine, rows **sql.Rows, ms **ManagedStmt)
+func ReleaseRows(tc *TxStmtCache, engine Engine, rows **sql.Rows, call *Call, err error)
 func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, error)
 func RenderWithCondColumns(desc *QueryDescriptor, in *RenderInput, dialect Dialect, own []any) (string, []any)
 func RunPipelineTx(ctx context.Context, db *sql.DB, cache *StmtCache, existingTxCache *TxStmtCache, usePrepared bool, engine Engine, txOpts *sql.TxOptions, opts []TxOption, build func(p *Pipeline) error) error
-func RunTxWithRetry(ctx context.Context, db *sql.DB, existingTxCache *TxStmtCache, txOpts *sql.TxOptions, opts []TxOption, attemptFn func(txCache *TxStmtCache) error) error
+func RunTxWithRetry(ctx context.Context, db *sql.DB, cache *StmtCache, existingTxCache *TxStmtCache, txOpts *sql.TxOptions, opts []TxOption, attemptFn func(txCache *TxStmtCache) error) error
 func TargetOf(h Handle) Target
 func TranslateWireError(op *PipelineOp, err error) error
 func TxClose(t *Tx) error
@@ -286,6 +305,8 @@ func ValueBytes[T any](v T) int
 func WithMaxBatchParams(n int) CacheOption
 func WithMaxPreparedStmts(n int) CacheOption
 func WithMaxSQLVariants(n int) CacheOption
+func WithObservedArgs() CacheOption
+func WithObserver(fn func(*Trace)) CacheOption
 func WithPrepared(enabled bool) CacheOption
 func WithTxRetry(policy TxRetryPolicy) TxOption
 func WithWire(mode WireMode) CacheOption
@@ -337,6 +358,7 @@ type CacheStats struct {
 	SQLKeyed		uint64
 	Invalidations		uint64
 }
+type Call struct{}
 type ChunkRun struct{}
 type ColPred struct {
 	SQL	string
@@ -398,6 +420,7 @@ type PipelineOp struct {
 	SQL		string
 	Args		[]any
 	Prepare		int
+	Named		bool
 	CheckSQL	string
 	Try		*WireTry
 	HasResultCols	bool
@@ -487,6 +510,31 @@ type Target struct {
 	Cache	*StmtCache
 	TxCache	*TxStmtCache
 }
+type Trace struct {
+	Kind		TraceKind
+	Name		string
+	Wire		bool
+	Fallback	FallbackReason
+	Tx		TxOutcome
+	Attempt		int
+	Turns		int
+	Statements	[]TraceStatement
+	Units		[]*Trace
+	Omitted		int
+	Start		time.Time
+	Duration	time.Duration
+	Err		error
+}
+type TraceKind uint8
+type TraceStatement struct {
+	Name		string
+	SQL		string
+	Args		[]any
+	Prepared	bool
+	Skipped		bool
+	Rows		int64
+	Err		error
+}
 type TryStep struct {
 	SQL		string
 	Kind		TryStepKind
@@ -500,12 +548,14 @@ type TupleDescriptor struct {
 	Segments	[]string
 	NumFields	int
 }
+type TurnCounter struct{}
 type Tx struct{}
 type TxFailedError struct {
 	Cause	error
 	Aborted	bool
 }
 type TxOption func(txCfg) txCfg
+type TxOutcome uint8
 type TxRetryPolicy struct {
 	MaxRetries	int
 	BaseDelay	time.Duration

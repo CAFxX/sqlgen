@@ -588,7 +588,7 @@ var reservedParamNames = func() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range strings.Fields(`
 		_ selectCols sqlDialect sqlEngine approxArgs argBuf autoTx batchRes bufPtr chunk chunkBytes chunkCap chunkP chunkRows chunkSize colMask cp d0 d1
-		dst eFn effMask err expandErr firstChunk flagMask flushChunk hasSeek i idx idxBuf in item j k maxRows ms
+		dst eFn effMask err expandErr firstChunk flagMask flushChunk hasSeek i idx idxBuf in item j k maxRows call
 		offset orderKey orderSpec out p r res row rs run scan scanBuf scanCount scanDest scanSlice shapeLens shapeTag
 		sliceLensBuf sortedIdx sqlRow sqlRows sub subsBuf tFn targetQ tc totalRows tupleLensBuf txQ v vk
 		yield zero
@@ -2886,7 +2886,7 @@ func generate(cfg Config) ([]byte, error) {
 		dialectConst = "genrt.DialectQuestion"
 	}
 	b.WriteString("// The runtime contract this file was generated for: it does not compile against another.\n")
-	b.WriteString("const _ = genrt.GeneratedCodeV4\n\n")
+	b.WriteString("const _ = genrt.GeneratedCodeV5\n\n")
 	fmt.Fprintf(&b, "const sqlDialect = %s\n", dialectConst)
 	fmt.Fprintf(&b, "const sqlEngine = %s\n\n", engineConst[cfg.Dialect])
 
@@ -2962,7 +2962,7 @@ func generate(cfg Config) ([]byte, error) {
 	b.WriteString("// and does not retry: the outermost InTx owns the retries, the commit and the rollback. txOpts must then be nil.\n")
 	b.WriteString("func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Queries) error, opts ...sqlgen.TxOption) error {\n")
 	b.WriteString("\tif fn == nil {\n\t\treturn sqlgen.ErrNilArgument\n\t}\n")
-	b.WriteString("\treturn genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {\n")
+	b.WriteString("\treturn genrt.RunTxWithRetry(ctx, q.db, q.cache, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {\n")
 	b.WriteString("\t\ttxQ := *q\n")
 	b.WriteString("\t\ttxQ.txCache = tc\n")
 	b.WriteString("\t\treturn fn(&txQ)\n")
@@ -4094,13 +4094,12 @@ func emitStatementCode(
 		}
 		emitStackRenderInput("\t", "p")
 		b.WriteString("\tdefer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission\n")
-		fmt.Fprintf(b, "\tsqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
+		fmt.Fprintf(b, "\tsqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
 		fmt.Fprintf(b, "\tvar item %s\n", cs.RowTypeName)
-		fmt.Fprintf(b, "\terr = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
-		b.WriteString("\t_ = ms.Release()\n")
+		fmt.Fprintf(b, "\terr = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scan%sRow(sqlRow, &item, colMask%s))\n", cs.Name, blocksArg)
 		b.WriteString("\tif err != nil {\n")
 		b.WriteString("\t\treturn zero, err\n")
 		b.WriteString("\t}\n")
@@ -4171,18 +4170,19 @@ func emitStatementCode(
 		}
 		emitStackRenderInput("\t\t", "p")
 		emitRowsGuard(b)
-		fmt.Fprintf(b, "\t\tsqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
+		fmt.Fprintf(b, "\t\tsqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, %s, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, fastSlotExpr, cs.Name)
 		b.WriteString("\t\tif err != nil {\n")
 		b.WriteString("\t\t\tyield(zero, err)\n")
 		b.WriteString("\t\t\treturn\n")
 		b.WriteString("\t\t}\n")
 		// The deferred release covers a panic in the caller's loop body (or in a Scanner); the explicit one frees
 		// the connection before an error is handed to the caller (ReleaseRows is idempotent).
-		b.WriteString("\t\tdefer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+		b.WriteString("\t\tdefer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)\n")
 		fmt.Fprintf(b, "\t\tvar item %s\n", cs.RowTypeName)
 		b.WriteString("\t\tfor sqlRows.Next() {\n")
+		b.WriteString("\t\t\tcall.Row()\n")
 		fmt.Fprintf(b, "\t\t\tif err := scan%sRow(sqlRows, &item, colMask%s); err != nil {\n", cs.Name, blocksArg)
-		b.WriteString("\t\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+		b.WriteString("\t\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)\n")
 		b.WriteString("\t\t\t\tyield(zero, err)\n")
 		b.WriteString("\t\t\t\treturn\n")
 		b.WriteString("\t\t\t}\n")
@@ -4191,7 +4191,7 @@ func emitStatementCode(
 		b.WriteString("\t\t\t}\n")
 		b.WriteString("\t\t}\n")
 		b.WriteString("\t\terr = sqlRows.Err()\n")
-		b.WriteString("\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+		b.WriteString("\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)\n")
 		b.WriteString("\t\tif err != nil {\n")
 		b.WriteString("\t\t\tyield(zero, err)\n")
 		b.WriteString("\t\t}\n")
@@ -4934,9 +4934,9 @@ func emitManyChunkedSeq(
 	fmt.Fprintf(b, "\t\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\t\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
 	b.WriteString("\t\tvar sqlRows *sql.Rows\n")
-	b.WriteString("\t\tvar ms *genrt.ManagedStmt\n")
+	b.WriteString("\t\tvar call genrt.Call\n")
 	emitRowsGuard(b) // and of the chunks still to run
-	b.WriteString("\t\tdefer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+	b.WriteString("\t\tdefer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)\n")
 	b.WriteString("\t\tfor offset := 0; offset < totalRows; {\n")
 	b.WriteString("\t\t\tchunkSize := firstChunk\n")
 	b.WriteString("\t\t\tif offset > 0 {\n")
@@ -4950,7 +4950,7 @@ func emitManyChunkedSeq(
 	emitBatchChunkExpansion(b, cs, "\t\t\t", collAccess, "")
 	emitStackRenderInput("\t\t\t", "chunkP")
 	b.WriteString("\t\t\tvar err error\n")
-	fmt.Fprintf(b, "\t\t\tsqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
+	fmt.Fprintf(b, "\t\t\tsqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, desc%s.StmtID, shapeTag, chunkSize, nil, sqlDialect, desc%s, &in, (*argBuf)...)\n", cs.Name, cs.Name)
 	b.WriteString("\t\t\tgenrt.ReleaseArgs(argBuf)\n")
 	b.WriteString("\t\t\tif err != nil {\n")
 	b.WriteString("\t\t\t\tyield(zero, err)\n")
@@ -4958,8 +4958,9 @@ func emitManyChunkedSeq(
 	b.WriteString("\t\t\t}\n")
 	fmt.Fprintf(b, "\t\t\tvar item %s\n", cs.RowTypeName)
 	b.WriteString("\t\t\tfor sqlRows.Next() {\n")
+	b.WriteString("\t\t\t\tcall.Row()\n")
 	fmt.Fprintf(b, "\t\t\t\tif err := scan%sRow(sqlRows, &item, colMask%s); err != nil {\n", cs.Name, chunkBlocks)
-	b.WriteString("\t\t\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+	b.WriteString("\t\t\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)\n")
 	b.WriteString("\t\t\t\t\tyield(zero, err)\n")
 	b.WriteString("\t\t\t\t\treturn\n")
 	b.WriteString("\t\t\t\t}\n")
@@ -4968,7 +4969,7 @@ func emitManyChunkedSeq(
 	b.WriteString("\t\t\t\t}\n")
 	b.WriteString("\t\t\t}\n")
 	b.WriteString("\t\t\terr = sqlRows.Err()\n")
-	b.WriteString("\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)\n")
+	b.WriteString("\t\t\tgenrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)\n")
 	b.WriteString("\t\t\tif err != nil {\n")
 	b.WriteString("\t\t\t\tyield(zero, err)\n")
 	b.WriteString("\t\t\t\treturn\n")

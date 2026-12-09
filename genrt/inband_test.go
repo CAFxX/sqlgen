@@ -422,13 +422,13 @@ func (f *inbandFixture) run(t *testing.T, key VariantKey, desc *QueryDescriptor,
 			t.Fatal(err)
 		}
 		_ = rows.Close()
-		_ = ms.Release()
+		_ = ms.ms.Release()
 		row, ms, err := f.c.QueryRow(ctx, f.db, tc, usePrepared, key, id, 0, 0, nil, DialectDollar, desc, in)
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = row.Err()
-		_ = ms.Release()
+		_ = ms.ms.Release()
 	}
 	sequential(nil)
 	tx, err := f.db.BeginTx(ctx, nil)

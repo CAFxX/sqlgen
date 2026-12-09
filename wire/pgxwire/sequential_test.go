@@ -30,14 +30,13 @@ import (
 // the transaction of tc.
 func (k *kv) seqGet(ctx context.Context, db *sql.DB, tc *genrt.TxStmtCache, id int64) (row, error) {
 	in := genrt.RenderInput{}
-	r, ms, err := k.cache.QueryRow(ctx, db, tc, true, genrt.MakeVariantKey(2, 0, 0, 0), 2,
+	r, call, err := k.cache.QueryRow(ctx, db, tc, true, genrt.MakeVariantKey(2, 0, 0, 0), 2,
 		genrt.ComputeBatchShapeTag(0, 0), 0, nil, genrt.DialectDollar, k.get, &in, id)
 	if err != nil {
 		return row{}, err
 	}
-	defer func() { _ = ms.Release() }()
 	var out row
-	return out, r.Scan(&out.ID, &out.V)
+	return out, call.EndRow(ctx, tc, genrt.EnginePostgres, r, r.Scan(&out.ID, &out.V))
 }
 
 // seqUpd adds delta to row id on the sequential path.
@@ -64,13 +63,12 @@ func seqRows(ctx context.Context, db *sql.DB, tc *genrt.TxStmtCache, cache *genr
 	desc *genrt.QueryDescriptor, args ...any,
 ) ([][]any, error) {
 	in := genrt.RenderInput{}
-	rows, ms, err := cache.Query(ctx, db, tc, true, genrt.MakeVariantKey(desc.StmtID, 0, 0, 0), desc.StmtID,
+	rows, call, err := cache.Query(ctx, db, tc, true, genrt.MakeVariantKey(desc.StmtID, 0, 0, 0), desc.StmtID,
 		genrt.ComputeBatchShapeTag(0, 0), 0, nil, genrt.DialectDollar, desc, &in, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = ms.Release() }()
-	defer rows.Close()
+	defer genrt.ReleaseRows(nil, 0, &rows, &call, nil)
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err
@@ -120,7 +118,7 @@ func TestSequentialCallsAreOneTurn(t *testing.T) {
 			t.Fatalf("the server holds %v", held)
 		}
 		measure("InTx", 3, func() error {
-			return genrt.RunTxWithRetry(ctx, db, nil, nil, nil, func(tc *genrt.TxStmtCache) error {
+			return genrt.RunTxWithRetry(ctx, db, nil, nil, nil, nil, func(tc *genrt.TxStmtCache) error {
 				_, err := k.seqGet(ctx, db, tc, 2)
 				return err
 			})
@@ -318,13 +316,12 @@ func TestSequentialRowsStream(t *testing.T) {
 			"::int - g) FROM generate_series(1, "+strconv.Itoa(streamRows)+") AS g", 1)
 		count := func(limit int, early int) (int, error) {
 			in := genrt.RenderInput{}
-			rows, ms, err := cache.Query(ctx, db, nil, true, genrt.MakeVariantKey(series.StmtID, 0, 0, 0),
+			rows, call, err := cache.Query(ctx, db, nil, true, genrt.MakeVariantKey(series.StmtID, 0, 0, 0),
 				series.StmtID, genrt.ComputeBatchShapeTag(0, 0), 0, nil, genrt.DialectDollar, series, &in, limit)
 			if err != nil {
 				return 0, err
 			}
-			defer func() { _ = ms.Release() }()
-			defer rows.Close()
+			defer genrt.ReleaseRows(nil, 0, &rows, &call, nil)
 			got := 0
 			for rows.Next() && got != early {
 				var g, q int64
@@ -365,7 +362,7 @@ func TestSequentialRowsStream(t *testing.T) {
 		}
 		cctx, cancel := context.WithCancel(ctx)
 		in := genrt.RenderInput{}
-		rows, ms, err := cache.Query(cctx, db, nil, true, genrt.MakeVariantKey(series.StmtID, 0, 0, 0), series.StmtID,
+		rows, call, err := cache.Query(cctx, db, nil, true, genrt.MakeVariantKey(series.StmtID, 0, 0, 0), series.StmtID,
 			genrt.ComputeBatchShapeTag(0, 0), 0, nil, genrt.DialectDollar, series, &in, past)
 		if err != nil {
 			t.Fatal(err)
@@ -374,8 +371,7 @@ func TestSequentialRowsStream(t *testing.T) {
 		cancel()
 		for rows.Next() { // stops at the cancellation, or at the end of what was buffered
 		}
-		_ = rows.Close()
-		_ = ms.Release()
+		genrt.ReleaseRows(nil, 0, &rows, &call, nil)
 		poolIdle(t, db)
 		if got, err := count(past, -1); err != nil || got != streamRows {
 			t.Fatalf("after a cancelled stream: %d rows, %v", got, err)
@@ -626,12 +622,12 @@ func TestSequentialEmptyRowsLeftOpen(t *testing.T) {
 		tc := genrt.NewTxStmtCache(tx)
 		query := func(n int) *sql.Rows {
 			in := genrt.RenderInput{}
-			rows, ms, err := cache.Query(ctx, db, tc, true, genrt.MakeVariantKey(series.StmtID, 0, 0, 0),
+			rows, call, err := cache.Query(ctx, db, tc, true, genrt.MakeVariantKey(series.StmtID, 0, 0, 0),
 				series.StmtID, genrt.ComputeBatchShapeTag(0, 0), 0, nil, genrt.DialectDollar, series, &in, n)
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { _ = rows.Close(); _ = ms.Release() })
+			t.Cleanup(func() { genrt.ReleaseRows(nil, 0, &rows, &call, nil) })
 			return rows
 		}
 		empty, some := query(0), query(3)
@@ -767,13 +763,14 @@ func TestSequentialResultsMatchThePlainDriver(t *testing.T) {
 					tc = genrt.NewTxStmtCache(tx)
 				}
 				in := genrt.RenderInput{}
-				rows, ms, err := cache.Query(ctx, db, tc, true, genrt.MakeVariantKey(desc.StmtID, 0, 0, 0), desc.StmtID,
+				rows, call, err := cache.Query(ctx, db, tc, true, genrt.MakeVariantKey(desc.StmtID, 0, 0, 0),
+					desc.StmtID,
 					genrt.ComputeBatchShapeTag(0, 0), 0, nil, genrt.DialectDollar, desc, &in, 1)
 				if err != nil {
 					t.Fatal(err)
 				}
 				got, gotErr := read(rows, target)
-				_ = ms.Release()
+				genrt.ReleaseRows(nil, 0, &rows, &call, nil)
 				if tx != nil {
 					_ = tx.Rollback()
 				}

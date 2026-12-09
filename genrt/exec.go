@@ -75,6 +75,7 @@ func (p *Pipeline) querySeq(ctx context.Context, op *PipelineOp) (*sql.Rows, *Ma
 		return p.cache.query(ctx, p.db, p.txCache, p.usePrepared, op.counted, op.key, op.stmtID, shapeTag, 0, op.fastSlot, p.dialect, op.Desc, &op.Input, op.Args...)
 	}
 	sqlStr, args := renderColPredSQL(p.dialect, op)
+	sent(ctx, op.Desc, sqlStr, nil, 0, args)
 	var rows *sql.Rows
 	var err error
 	if p.txCache != nil {
@@ -250,7 +251,10 @@ func (p *Pipeline) runOp(ctx context.Context, x opRun, i int) opFailure {
 	}
 	if !wireMode && op.execSeq != nil {
 		op.Input.BranchGates = nil
-		if err := op.execSeq(ctx, p, op); err != nil {
+		p.trace.opStarts(i, len(p.ops))
+		err := op.execSeq(ctx, p, op)
+		p.trace.op = -1
+		if err != nil {
 			*p.opPtrs[i] = *op
 			return opFailure{err: p.dbFailed(err)}
 		}

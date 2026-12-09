@@ -138,6 +138,15 @@ type Flavored interface {
 	WireFlavor() genrt.WireFlavor
 }
 
+// TurnCounting is optionally implemented by a connection that counts its network turns for sqlgen's observer
+// (sqlgen.WithObserver, Trace.Turns): it makes a genrt.TurnCounter with the context of its connect and counts its
+// network connection through it (TurnCounter.Conn). A connection behind sqlgen.WrapConnector has the counter
+// pointed at the unit of work that uses it, at every call that has a context. Without it, Traces of its units
+// say that their turns are unknown.
+type TurnCounting interface {
+	TurnCounter() *genrt.TurnCounter
+}
+
 // RowsFromDriverRows wraps a low-level driver.Rows in a standard *sql.Rows, so a Pipeliner can hand a
 // result set to a future's scanner. The *sql.Rows must be closed by the caller.
 func RowsFromDriverRows(ctx context.Context, dRows driver.Rows) (*sql.Rows, error) {

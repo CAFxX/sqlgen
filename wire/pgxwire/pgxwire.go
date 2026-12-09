@@ -43,6 +43,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,8 +72,13 @@ func OpenDB(dsn string) (*sql.DB, error) {
 // stdlib.GetConnector (for example stdlib.OptionAfterConnect). The connections implement
 // wire.Pipeliner and wire.TxPipeliner and are already wrapped with sqlgen.WrapConnector
 // so that user-managed transactions (q.WithTx(tx).Pipeline(ctx)) also flush in one round-trip.
+//
+// The connections count their network turns (genrt.TurnCounter) for sqlgen's observer (sqlgen.WithObserver):
+// cfg's DialFunc (or a net.Dialer, when it has none) is wrapped to count them.
 func Connector(cfg *pgx.ConnConfig, opts ...stdlib.OptionOpenDB) driver.Connector {
-	return sqlgen.WrapConnector(&connector{base: stdlib.GetConnector(*cfg, opts...), names: &typeNames{}})
+	counted := cfg.Copy()
+	counted.DialFunc = countingDial(cfg.DialFunc)
+	return sqlgen.WrapConnector(&connector{base: stdlib.GetConnector(*counted, opts...), names: &typeNames{}})
 }
 
 type connector struct {
@@ -80,12 +86,35 @@ type connector struct {
 	names *typeNames // shared by the connections: user-defined type OIDs are per database
 }
 
+// turnCounterKey carries, in the context of a connect, the TurnCounter of the connection being made to its dial.
+type turnCounterKey struct{}
+
+// countingDial is dial (a net.Dialer's DialContext when nil) with the network connection counting its turns into
+// the TurnCounter of the connect, if any.
+func countingDial(dial pgconn.DialFunc) pgconn.DialFunc {
+	if dial == nil {
+		var d net.Dialer
+		dial = d.DialContext
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		nc, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		if t, ok := ctx.Value(turnCounterKey{}).(*genrt.TurnCounter); ok {
+			return t.Conn(nc), nil
+		}
+		return nc, nil
+	}
+}
+
 // Driver declares that the connections prepare hot statements in-band (named.go): the statement cache marks
 // them for the driver instead of preparing them on the pool.
 func (c *connector) Driver() driver.Driver { return genrt.MarkInbandPreparer(c.base.Driver()) }
 
 func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
-	dc, err := c.base.Connect(ctx)
+	turns := genrt.NewTurnCounter(ctx)
+	dc, err := c.base.Connect(context.WithValue(ctx, turnCounterKey{}, turns))
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +123,7 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		_ = dc.Close()
 		return nil, fmt.Errorf("pgxwire: unexpected connection type %T", dc)
 	}
-	cn := &conn{Conn: sc, names: c.names}
+	cn := &conn{Conn: sc, names: c.names, turns: turns}
 	if sc.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeCacheStatement {
 		// The only mode in which pgx itself names statements. The others are, per pgx, those of a
 		// statement-unaware proxy (a transaction-mode pooler), where a named statement may not be found on the
@@ -111,6 +140,7 @@ type conn struct {
 	conv  map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
 	names *typeNames           // the connector's, see DescribeParams
 	named *namedStmts          // the statements prepared on this connection; nil when nothing is (Connect)
+	turns *genrt.TurnCounter   // counts the connection's network turns (wire.TurnCounting)
 	// refs, results and build are the room a batch's bookkeeping takes, kept (empty) for the next one.
 	refs    []stmtRef
 	results []*pgconn.Result
@@ -136,7 +166,11 @@ var (
 	_ wire.TxPipeliner       = (*conn)(nil)
 	_ wire.ParamDescriber    = (*conn)(nil)
 	_ wire.TryPipeliner      = (*conn)(nil)
+	_ wire.TurnCounting      = (*conn)(nil)
 )
+
+// TurnCounter returns the counter of the connection's network turns (wire.TurnCounting).
+func (c *conn) TurnCounter() *genrt.TurnCounter { return c.turns }
 
 // ExecPipeline sends ops in one round-trip. Inside a transaction the caller began (a user-managed
 // *sql.Tx) the ops simply run there and the caller owns commit and rollback; a failed assertion or Abort
@@ -349,7 +383,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 			eqb.ParamValues[r.idx] = r.val
 			ref.rawArgs = append(ref.rawArgs, r.idx+1)
 		}
-		b.execOp(op.SQL, eqb.ParamValues, eqb.ParamFormats, op.Prepare)
+		op.Named = b.execOp(op.SQL, eqb.ParamValues, eqb.ParamFormats, op.Prepare)
 		refs = append(refs, ref)
 		if op.Decorators.ProduceCond != nil {
 			// The condition was recorded server-side by set_config('sqlgen.c<ID>', ..., true). Read it back

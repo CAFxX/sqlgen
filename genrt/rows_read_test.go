@@ -88,8 +88,8 @@ var readers = map[string]func(cache *StmtCache, db *sql.DB, tc *TxStmtCache, eng
 		if err != nil {
 			return err
 		}
-		err = tc.ObserveRow(context.Background(), engine, row, row.Scan(new(int64)))
-		_ = ms.Release()
+		err = new(Call).EndRow(context.Background(), tc, engine, row, row.Scan(new(int64)))
+		_ = ms.ms.Release()
 		return err
 	},
 	"seq": func(cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine, each func(context.CancelFunc)) error {
@@ -99,7 +99,7 @@ var readers = map[string]func(cache *StmtCache, db *sql.DB, tc *TxStmtCache, eng
 		if err != nil {
 			return err
 		}
-		defer ReleaseRows(tc, engine, &rows, &ms)
+		defer ReleaseRows(tc, engine, &rows, &ms, nil)
 		for rows.Next() {
 			if err := rows.Scan(new(int64)); err != nil {
 				return err
@@ -109,7 +109,7 @@ var readers = map[string]func(cache *StmtCache, db *sql.DB, tc *TxStmtCache, eng
 			}
 		}
 		err = rows.Err()
-		ReleaseRows(tc, engine, &rows, &ms)
+		ReleaseRows(tc, engine, &rows, &ms, nil)
 		return err
 	},
 }
@@ -130,8 +130,8 @@ func TestContextEndedWhileTheRowWasScanned(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			defer func() { _ = ms.Release() }()
-			return tc.ObserveRow(ctx, engine, row, row.Scan(into))
+			defer func() { _ = ms.ms.Release() }()
+			return new(Call).EndRow(ctx, tc, engine, row, row.Scan(into))
 		},
 		"run": func(ctx context.Context, cache *StmtCache, db *sql.DB, tc *TxStmtCache, engine Engine, into cancelOnScan) error {
 			p := NewPipeline(ctx, db, cache, tc, false, engine)
@@ -149,7 +149,7 @@ func TestContextEndedWhileTheRowWasScanned(t *testing.T) {
 				cache := NewStmtCache(WithPrepared(false))
 				t.Cleanup(func() { _ = cache.Close() })
 				var scanned error
-				err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(tc *TxStmtCache) error {
+				err := RunTxWithRetry(context.Background(), db, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
 					scanned = read(ctx, cache, db, tc, engine, cancelOnScan{cancel})
@@ -228,7 +228,7 @@ func TestHowRowsEndDecidesTheCommit(t *testing.T) {
 						each = c.each(d)
 					}
 					var stmtErr error
-					err := RunTxWithRetry(context.Background(), db, nil, nil, nil, func(tc *TxStmtCache) error {
+					err := RunTxWithRetry(context.Background(), db, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 						stmtErr = read(cache, db, tc, engine, each)
 						return nil // the callback carries on
 					})

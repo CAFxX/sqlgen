@@ -317,7 +317,7 @@ func TestEndedTxRefusesEverything(t *testing.T) {
 					return p.Flush()
 				},
 				"chunked": func() error {
-					return RunTxWithRetry(context.Background(), target.DB, target.TxCache, nil, nil, func(*TxStmtCache) error { return nil })
+					return RunTxWithRetry(context.Background(), target.DB, nil, target.TxCache, nil, nil, func(*TxStmtCache) error { return nil })
 				},
 			} {
 				if err := call(); !errors.Is(err, sql.ErrTxDone) || errors.Is(err, ErrTxRollbackOnly) {
@@ -484,7 +484,7 @@ func TestTransactionOptions(t *testing.T) {
 			build := func(p *Pipeline) error { ran++; queuePgExec(p); return nil }
 			body := func(*TxStmtCache) error { ran++; return nil }
 			errs := map[string]error{
-				"generated InTx":       RunTxWithRetry(ctx, d.db, nil, tc.given, tc.opts, body),
+				"generated InTx":       RunTxWithRetry(ctx, d.db, nil, nil, tc.given, tc.opts, body),
 				"generated PipelineTx": RunPipelineTx(ctx, wired.db, wired.cache, nil, true, EnginePostgres, tc.given, tc.opts, build),
 			}
 			if tc.given == nil {
@@ -512,8 +512,8 @@ func TestTransactionOptions(t *testing.T) {
 				}
 			}
 			// a transaction that exists has its modes already; a retry policy is accepted and not used
-			err := RunTxWithRetry(ctx, d.db, nil, nil, nil, func(s *TxStmtCache) error {
-				err := RunTxWithRetry(ctx, d.db, s, tc.given, tc.opts, body)
+			err := RunTxWithRetry(ctx, d.db, nil, nil, nil, nil, func(s *TxStmtCache) error {
+				err := RunTxWithRetry(ctx, d.db, nil, s, tc.given, tc.opts, body)
 				if wants := tc.want != (sql.TxOptions{}) || tc.given != nil; wants != errors.Is(err, ErrInvalidArgument) {
 					t.Errorf("joined InTx: %v", err)
 				}
