@@ -14,6 +14,8 @@ package sqlgen
 
 import (
 	"database/sql/driver"
+	"io"
+	"sync"
 
 	"github.com/CAFxX/sqlgen/genrt"
 )
@@ -193,6 +195,63 @@ type WireRequiredError = genrt.WireRequiredError
 // and WireOff measures what the round trip saves. It applies to every pipeline of the DB, or of the Queries and
 // its views (WithTx, WithPrepared).
 func WithWire(mode WireMode) CacheOption { return genrt.WithWire(mode) }
+
+// WithObserver makes a DB (Open) or a Queries (New) hand fn a Trace of every unit of work once it ended: a
+// method call, a pipeline run, an attempt of a PipelineTx or InTx transaction (whose Trace holds the units that
+// ran in it). It is what the statements sent were, how (one batch or one at a time, prepared or not), in how
+// many network turns, with which outcome. fn runs synchronously on the goroutine of the unit, after it gave back
+// its connection, and concurrently for concurrent units; its panics are recovered and dropped. Without it, the
+// runtime looks for nothing (DOCS.md, "Observing what ran").
+func WithObserver(fn func(*Trace)) CacheOption { return genrt.WithObserver(fn) }
+
+// WithObservedArgs makes the Traces of an observed DB or Queries carry the arguments of every statement. They
+// may be sensitive: they are left out unless asked for.
+func WithObservedArgs() CacheOption { return genrt.WithObservedArgs() }
+
+// TraceTo returns an observer (WithObserver) that writes each Trace to w as Trace.String renders it: one line for
+// the unit, one per statement. Writes are serialized; a failed write is dropped.
+func TraceTo(w io.Writer) func(*Trace) {
+	var mu sync.Mutex
+	return func(t *Trace) {
+		s := t.String()
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = io.WriteString(w, s)
+	}
+}
+
+// Trace is what an observer (WithObserver) is told about one unit of work: what kind of unit (Kind, the method
+// of a call in Name), how its statements went (Wire, Fallback, Turns), the transaction it began (Tx, Attempt),
+// its statements and, for an InTx transaction, the units that ran in it, when, how long, and its error. Each
+// field is documented in package genrt, where the type is declared.
+type Trace = genrt.Trace
+
+// MaxTraceEntries bounds the statements, and the units, one Trace holds; Trace.Omitted counts the rest.
+const MaxTraceEntries = genrt.MaxTraceEntries
+
+// TraceStatement is one statement of a Trace: the method, the text as sent, the arguments when asked for,
+// whether it ran prepared, was skipped, its rows and its error.
+type TraceStatement = genrt.TraceStatement
+
+// TraceKind is the kind of unit a Trace reports.
+type TraceKind = genrt.TraceKind
+
+const (
+	TraceCall       = genrt.TraceCall       // a generated method's call outside a pipeline
+	TracePipeline   = genrt.TracePipeline   // a pipeline flushed by the caller (Flush, DB.Pipeline, Tx.Run)
+	TracePipelineTx = genrt.TracePipelineTx // an attempt of a PipelineTx
+	TraceInTx       = genrt.TraceInTx       // an attempt of an InTx transaction, with the units run in it
+)
+
+// TxOutcome is how the transaction a unit began ended.
+type TxOutcome = genrt.TxOutcome
+
+const (
+	TxNone       = genrt.TxNone       // the unit began no transaction
+	TxCommitted  = genrt.TxCommitted  // committed
+	TxRolledBack = genrt.TxRolledBack // rolled back
+	TxUnknown    = genrt.TxUnknown    // the outcome of its COMMIT is unknown (ErrCommitOutcomeUnknown)
+)
 
 // FallbackReason says why a pipeline ran statement by statement; index CacheStats.FallbackReasons with it.
 type FallbackReason = genrt.FallbackReason

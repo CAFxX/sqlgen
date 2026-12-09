@@ -14,7 +14,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = genrt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV5
 
 const sqlDialect = genrt.DialectDollar
 const sqlEngine = genrt.EnginePostgres
@@ -82,7 +82,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return sqlgen.ErrNilArgument
 	}
-	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.cache, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -440,16 +440,17 @@ func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subject
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSubjectHistory.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descSubjectHistory, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descSubjectHistory.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descSubjectHistory, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item Entry
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanSubjectHistoryRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -458,7 +459,7 @@ func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subject
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}

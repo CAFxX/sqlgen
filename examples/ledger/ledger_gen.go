@@ -11,7 +11,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = genrt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV5
 
 const sqlDialect = genrt.DialectQuestion
 const sqlEngine = genrt.EngineSQLite
@@ -79,7 +79,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return sqlgen.ErrNilArgument
 	}
-	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.cache, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -368,13 +368,12 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, id int64, selectC
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccount.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetAccount, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetAccount.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[1]), sqlDialect, descGetAccount, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Account
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetAccountRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanGetAccountRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}

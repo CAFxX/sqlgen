@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/internal/integration/pgq"
 	"github.com/CAFxX/sqlgen/internal/testdb"
 	"github.com/CAFxX/sqlgen/wire/pgxwire"
@@ -131,6 +133,27 @@ func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
 	return turns.Load() - before
 }
 
+// traces records what an observer (sqlgen.WithObserver) is handed.
+type traces struct {
+	mu   sync.Mutex
+	list []*sqlgen.Trace
+}
+
+func (r *traces) add(t *sqlgen.Trace) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.list = append(r.list, t)
+}
+
+// take returns the traces recorded since the last take.
+func (r *traces) take() []*sqlgen.Trace {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l := r.list
+	r.list = nil
+	return l
+}
+
 // A pipeline workload: n guarded updates, optionally with a read, an If/Else and an assertion, so that
 // every kind of operation the wire path knows is represented.
 type workload struct {
@@ -194,19 +217,34 @@ func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
 			// A fresh database handle per path: the first run of each workload is "first-seen" (no statement
 			// text has been seen by this connection), the second is "warmed".
 			wdb, turns := countingDB(t, dsn, wire)
-			q := pgq.New(wdb)
+			var seen traces
+			q := pgq.New(wdb, sqlgen.WithObserver(seen.add))
+			// run measures w and checks its trace: one committed PipelineTx, on the path taken, whose turns (counted
+			// by pgxwire's connection, unknown on the plain driver) are the ones the independent counter saw.
+			run := func(w workload) int64 {
+				n := measure(t, wdb, turns, func() {
+					if err := w.fn(ctx, q); err != nil {
+						t.Fatalf("%s: %v", w.name, err)
+					}
+				})
+				got := seen.take()
+				if len(got) != 1 {
+					t.Fatalf("%s: %d traces, want 1", w.name, len(got))
+				}
+				tr, want := got[0], int64(-1)
+				if wire {
+					want = n
+				}
+				if tr.Kind != sqlgen.TracePipelineTx || tr.Tx != sqlgen.TxCommitted || tr.Wire != wire ||
+					tr.Err != nil || int64(tr.Turns) != want || len(tr.Statements) == 0 {
+					t.Fatalf("%s: want a committed PipelineTx, wire %v, %d turns; got:\n%s", w.name, wire, want, tr)
+				}
+				return n
+			}
 			for _, w := range loads {
 				var r result
-				r.firstSeen = measure(t, wdb, turns, func() {
-					if err := w.fn(ctx, q); err != nil {
-						t.Fatalf("%s: %v", w.name, err)
-					}
-				})
-				r.warmed = measure(t, wdb, turns, func() {
-					if err := w.fn(ctx, q); err != nil {
-						t.Fatalf("%s: %v", w.name, err)
-					}
-				})
+				r.firstSeen = run(w)
+				r.warmed = run(w)
 				pair := results[w.name]
 				pair[wi] = r
 				results[w.name] = pair

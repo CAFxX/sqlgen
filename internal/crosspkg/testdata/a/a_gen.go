@@ -13,7 +13,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = genrt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV5
 
 const sqlDialect = genrt.DialectQuestion
 const sqlEngine = genrt.EngineSQLite
@@ -81,7 +81,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return sqlgen.ErrNilArgument
 	}
-	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.cache, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -357,16 +357,17 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids sqlgen.Query, selectCols
 			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListItems.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListItems, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descListItems.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descListItems, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item Item
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanListItemsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -375,7 +376,7 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids sqlgen.Query, selectCols
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -761,13 +762,12 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...GetItemCo
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetItem.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descGetItem, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetItem.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descGetItem, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item Item
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetItemRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanGetItemRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}
@@ -899,13 +899,12 @@ func (q *Queries) GetGrp(ctx context.Context, id int64) (int64, error) {
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, ms, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetGrp.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descGetGrp, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descGetGrp.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descGetGrp, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
 	var item int64
-	err = q.txCache.ObserveRow(ctx, sqlEngine, sqlRow, scanGetGrpRow(sqlRow, &item, colMask))
-	_ = ms.Release()
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanGetGrpRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
 	}

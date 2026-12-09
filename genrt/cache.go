@@ -23,6 +23,8 @@ type cacheConfig struct {
 	MaxBatchParams   int
 	Wire             WireMode
 	Unprepared       bool
+	Observer         func(*Trace)
+	ObservedArgs     bool
 }
 
 // WireMode says what a Queries does with a pipeline that cannot run in a single network round trip.
@@ -161,6 +163,7 @@ type StmtCache struct {
 	promoteThresh  uint8
 	maxBatchParams int
 	closed         atomic.Bool
+	obs            *observer // WithObserver, nil when nothing observes the cache
 	// mode is how Tier 2 holds a hot statement (prepareMode), fixed by the first *sql.DB the cache serves.
 	mode atomic.Uint32
 	// hint is globalMaxPrep, boxed once: the value of PrepareHint in the context of a hot statement's call.
@@ -206,6 +209,10 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 		hint:           cfg.MaxPreparedStmts,
 	}
 	c.closing, c.cancelClosing = context.WithCancel(context.Background())
+	if cfg.Observer != nil {
+		c.obs = &observer{fn: cfg.Observer, args: cfg.ObservedArgs}
+		observing.Store(true)
+	}
 
 	perShardPartial := 0
 	if cfg.MaxSQLVariants > 0 {
@@ -542,14 +549,33 @@ func (c *StmtCache) Query(
 	desc *QueryDescriptor,
 	in *RenderInput,
 	args ...any,
-) (*sql.Rows, *ManagedStmt, error) {
+) (_ *sql.Rows, call Call, err error) {
+	returned := true
+	if observing.Load() {
+		if ctx, call.u = c.beginCall(ctx, txCache, desc); call.u != nil {
+			returned = false
+			defer func() { // registered first, so run last: after the statement left its transaction
+				switch {
+				case !returned:
+					call.u.endCall(-1, errUnitPanicked) // the panic goes on
+				case err != nil:
+					call.u.endCall(-1, err) // else the call ends with its rows (ReleaseRows)
+					call.u = nil
+				}
+			}()
+		}
+	}
 	if txCache != nil {
 		if err := txCache.admit(); err != nil {
-			return nil, nil, err
+			returned = true
+			return nil, call, err
 		}
 		defer txCache.leave()
 	}
-	return c.query(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	rows, ms, err := c.query(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	returned = true
+	call.ms = ms
+	return rows, call, err
 }
 
 // query is Query for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
@@ -581,6 +607,7 @@ func (c *StmtCache) query(
 		return nil, nil, err
 	}
 	ctx = c.withHint(ctx, prepare)
+	sent(ctx, desc, sqlStr, ms, prepare, args)
 	if ms != nil {
 		if txCache != nil {
 			txStmt, err := txCache.stmtFromManaged(ctx, ms)
@@ -642,14 +669,33 @@ func (c *StmtCache) QueryRow(
 	desc *QueryDescriptor,
 	in *RenderInput,
 	args ...any,
-) (*sql.Row, *ManagedStmt, error) {
+) (_ *sql.Row, call Call, err error) {
+	returned := true
+	if observing.Load() {
+		if ctx, call.u = c.beginCall(ctx, txCache, desc); call.u != nil {
+			returned = false
+			defer func() { // registered first, so run last: after the statement left its transaction
+				switch {
+				case !returned:
+					call.u.endCall(-1, errUnitPanicked) // the panic goes on
+				case err != nil:
+					call.u.endCall(-1, err) // else the call ends with its row (EndRow)
+					call.u = nil
+				}
+			}()
+		}
+	}
 	if txCache != nil {
 		if err := txCache.admit(); err != nil {
-			return nil, nil, err
+			returned = true
+			return nil, call, err
 		}
 		defer txCache.leave()
 	}
-	return c.queryRow(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	row, ms, err := c.queryRow(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	returned = true
+	call.ms = ms
+	return row, call, err
 }
 
 // queryRow is QueryRow for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
@@ -681,6 +727,7 @@ func (c *StmtCache) queryRow(
 		return nil, nil, err
 	}
 	ctx = c.withHint(ctx, prepare)
+	sent(ctx, desc, sqlStr, ms, prepare, args)
 	if ms != nil {
 		if txCache != nil {
 			txStmt, err := txCache.stmtFromManaged(ctx, ms)
@@ -738,14 +785,31 @@ func (c *StmtCache) Exec(
 	desc *QueryDescriptor,
 	in *RenderInput,
 	args ...any,
-) (sql.Result, error) {
+) (res sql.Result, err error) {
+	returned := true
+	if observing.Load() {
+		var u *unit
+		if ctx, u = c.beginCall(ctx, txCache, desc); u != nil {
+			returned = false
+			defer func() { // registered first, so run last: after the statement left its transaction
+				if !returned {
+					u.endCall(-1, errUnitPanicked) // the panic goes on
+					return
+				}
+				u.endExec(res, err)
+			}()
+		}
+	}
 	if txCache != nil {
 		if err := txCache.admit(); err != nil {
+			returned = true
 			return nil, err
 		}
 		defer txCache.leave()
 	}
-	return c.exec(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	res, err = c.exec(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	returned = true
+	return res, err
 }
 
 // exec is Exec for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
@@ -777,6 +841,7 @@ func (c *StmtCache) exec(
 		return nil, err
 	}
 	ctx = c.withHint(ctx, prepare)
+	sent(ctx, desc, sqlStr, ms, prepare, args)
 	if ms != nil {
 		defer func() { _ = ms.Release() }()
 		if txCache != nil {

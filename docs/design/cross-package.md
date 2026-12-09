@@ -27,7 +27,7 @@ a's rows, on the direct and the pipeline paths, prepared or not, also under conc
    `p`, and exposes `Runtime()`, `If`, `Abort` and `Flush` (a view's `Flush` returns `ErrInvalidArgument`).
    A view uses the owner's cache under the same exact keys. It never uses its own package's fast slot,
    which belongs to another cache.
-5. **Generator contract.** Generated code says `const _ = genrt.GeneratedCodeV4` (package `genrt`, see below).
+5. **Generator contract.** Generated code says `const _ = genrt.GeneratedCodeV5` (package `genrt`, see below).
 
 ## Runtime surface split (design-audit #13)
 `sqlgen` (the module root) is what an application imports; `genrt` is the plumbing generated code and the wire drivers share
@@ -40,7 +40,7 @@ a's rows, on the direct and the pipeline paths, prepared or not, also under conc
 - An alias carries every exported method of its target, so an SPI method on an aliased type would leak: those
   became functions of `genrt` (`BindArg`, `AddResult`, `QueryShapeTag`, `AppendQueryArgs`, `QuerySQL`, `EvalCond`), and
   `PipelineCond` has unexported fields.
-- Guard: generated code says `genrt.GeneratedCodeV4`; code generated for an earlier contract does not
+- Guard: generated code says `genrt.GeneratedCodeV5`; code generated for an earlier contract does not
   compile.
 - Tests: `TestSurfaceIsClassified` (an exported symbol, method or field added to `sqlgen` must be classified),
   `TestAliasTargetsExposeOnlyUserMethods`, `TestGeneratedCodeGuardLivesInRt` and `TestDocsNameRtOnlyForDriverAuthors`.

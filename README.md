@@ -86,6 +86,54 @@ on SQLite, and a larger multi-tenant marketplace on PostgreSQL 18.
 **Documentation:** [DOCS.md](DOCS.md) is the user manual and DSL cookbook; [docs/SPEC.md](docs/SPEC.md) is the
 engineering specification.
 
+## See what runs
+
+`sqlgen.WithObserver` hands you a `Trace` of every unit of work (a call, a pipeline, a transaction): each
+statement as it was sent, whether it ran prepared, its rows, the transaction's outcome, and the network turns it
+took (counted by `pgxwire`); argument values only with `sqlgen.WithObservedArgs`. `sqlgen.TraceTo(w)` prints them.
+A transfer between two items that reads both back, with `AddScoreOne` an `exec` statement
+(`UPDATE items SET score = score + :delta:int64 WHERE id = :id:int64`) and `ItemsByIDs` a `many` one
+(`... WHERE id IN (:ids:[]int64 ASC) ORDER BY id`):
+
+```go
+q := store.New(sql.OpenDB(pgxwire.Connector(cfg)), sqlgen.WithObserver(sqlgen.TraceTo(os.Stderr)))
+var items *sqlgen.SliceFuture[store.Item]
+err := q.PipelineTx(ctx, nil, func(p *store.Pipeline) error {
+	p.AddScoreOne(-10, 1)
+	p.AddScoreOne(10, 2)
+	items = p.ItemsByIDs([]int64{1, 2})
+	return nil
+})
+```
+
+On PostgreSQL 18, once its statements are hot (a test, `TestReadmeTraces`, runs it and fails if this drifts):
+
+<!-- trace:wire -->
+```text
+PipelineTx: one batch, 3 statements, 1 network turn, committed, 2.033ms
+  BEGIN
+  store.AddScoreOne: UPDATE items SET score = score + $1 WHERE id = $2  [1 row, prepared]
+  store.AddScoreOne: UPDATE items SET score = score + $1 WHERE id = $2  [1 row, prepared]
+  store.ItemsByIDs: SELECT id, org_id, name, score, status FROM items WHERE id IN ($1, $2) ORDER BY id  [2 rows, prepared]
+  COMMIT
+```
+
+The same transaction with `sqlgen.WithWire(sqlgen.WireOff)`, one statement at a time as `database/sql` runs it:
+
+<!-- trace:sequential -->
+```text
+PipelineTx: one statement at a time (wire-off), 3 statements, 5 network turns, committed, 6.966ms
+  BEGIN
+  store.AddScoreOne: UPDATE items SET score = score + $1 WHERE id = $2  [1 row, prepared]
+  store.AddScoreOne: UPDATE items SET score = score + $1 WHERE id = $2  [1 row, prepared]
+  store.ItemsByIDs: SELECT id, org_id, name, score, status FROM items WHERE id IN ($1, $2) ORDER BY id  [2 rows, prepared]
+  COMMIT
+```
+
+Both are atomic and both run prepared statements, without a `Prepare` call in sight. The single round trip takes
+one network turn where the other takes one per statement plus `BEGIN` and `COMMIT`: the durations above are on a
+local server, and each turn adds a network round trip to them anywhere else.
+
 ## Status
 
 Unreleased (pre-1.0). The generated API and the YAML format may still change.

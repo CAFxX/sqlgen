@@ -193,7 +193,7 @@ var staleCalls = []struct {
 		if err != nil {
 			return err
 		}
-		defer closeRows(rows, ms)
+		defer closeRows(rows, ms.ms)
 		for rows.Next() {
 		}
 		return rows.Err()
@@ -203,7 +203,7 @@ var staleCalls = []struct {
 		if err != nil {
 			return err
 		}
-		defer func() { _ = ms.Release() }()
+		defer func() { _ = ms.ms.Release() }()
 		var id int64
 		return tc.observe(EnginePostgres, row.Scan(&id))
 	}},
@@ -287,7 +287,7 @@ func TestStaleStatementInTransactions(t *testing.T) {
 			f.db.SetMaxOpenConns(0)
 			managed := func(opts ...TxOption) (int, error) {
 				attempts := 0
-				err := RunTxWithRetry(ctx, f.db, nil, nil, opts, func(tc *TxStmtCache) error {
+				err := RunTxWithRetry(ctx, f.db, nil, nil, nil, opts, func(tc *TxStmtCache) error {
 					attempts++
 					return c.call(f, tc, prepared)
 				})
@@ -442,7 +442,8 @@ func TestStaleStatementWithoutProofIsNotRunAgain(t *testing.T) {
 					t.Fatalf("%s %s prepared=%v: %d invalidations, want %d", tc.name, c.name, prepared, got, tc.evicted)
 				}
 				once("managed transaction", func() error {
-					return RunTxWithRetry(context.Background(), f.db, nil, nil, retry, func(txc *TxStmtCache) error {
+					ctx := context.Background()
+					return RunTxWithRetry(ctx, f.db, nil, nil, nil, retry, func(txc *TxStmtCache) error {
 						return c.call(f, txc, prepared)
 					})
 				})
@@ -504,14 +505,14 @@ func TestStaleParamTypesAreDescribedAgain(t *testing.T) {
 			return pipelineTx(ctx, db, cache, nil, retry, func(p *Pipeline) error { queue(p); return nil })
 		}},
 		{"InTx with retry", false, true, func(db *sql.DB, cache *StmtCache) error {
-			return RunTxWithRetry(ctx, db, nil, nil, retry, func(tc *TxStmtCache) error {
+			return RunTxWithRetry(ctx, db, nil, nil, nil, retry, func(tc *TxStmtCache) error {
 				p := NewPipeline(ctx, db, cache, tc, true, EnginePostgres)
 				queue(p)
 				return p.Flush()
 			})
 		}},
 		{"InTx", false, false, func(db *sql.DB, cache *StmtCache) error {
-			return RunTxWithRetry(ctx, db, nil, nil, nil, func(tc *TxStmtCache) error {
+			return RunTxWithRetry(ctx, db, nil, nil, nil, nil, func(tc *TxStmtCache) error {
 				p := NewPipeline(ctx, db, cache, tc, true, EnginePostgres)
 				queue(p)
 				return p.Flush()

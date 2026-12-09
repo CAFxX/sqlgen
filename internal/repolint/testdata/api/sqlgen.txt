@@ -15,10 +15,23 @@ const (
 	NumFallbackReasons	= genrt.NumFallbackReasons
 )
 const (
+	TraceCall	= genrt.TraceCall
+	TracePipeline	= genrt.TracePipeline
+	TracePipelineTx	= genrt.TracePipelineTx
+	TraceInTx	= genrt.TraceInTx
+)
+const (
+	TxNone		= genrt.TxNone
+	TxCommitted	= genrt.TxCommitted
+	TxRolledBack	= genrt.TxRolledBack
+	TxUnknown	= genrt.TxUnknown
+)
+const (
 	WirePreferred	= genrt.WirePreferred
 	WireRequired	= genrt.WireRequired
 	WireOff		= genrt.WireOff
 )
+const MaxTraceEntries = genrt.MaxTraceEntries
 func (c *IfChain[P]) Else(fn func(P)) *IfChain[P]
 func (c *IfChain[P]) ElseIf(cond PipelineCond, fn func(P)) *IfChain[P]
 func (c *IfChain[P]) Skipped() bool
@@ -89,10 +102,13 @@ func MapSeq2[In, Out any](seq iter.Seq2[In, error], fn func(In) (Out, error)) it
 func Null[T any]() Arg[*T]
 func Open(db *sql.DB, opts ...CacheOption) *DB
 func ReadOnly() TxOption
+func TraceTo(w io.Writer) func(*Trace)
 func Val[T any](v T) Arg[T]
 func WithMaxBatchParams(n int) CacheOption
 func WithMaxPreparedStmts(n int) CacheOption
 func WithMaxSQLVariants(n int) CacheOption
+func WithObservedArgs() CacheOption
+func WithObserver(fn func(*Trace)) CacheOption
 func WithPrepared(enabled bool) CacheOption
 func WithTxRetry(policy TxRetryPolicy) TxOption
 func WithWire(mode WireMode) CacheOption
@@ -115,10 +131,14 @@ type Query = genrt.Query
 type RolledBackError = genrt.RolledBackError
 type RowFuture[T any] genrt.RowFuture[T]
 type SliceFuture[T any] genrt.SliceFuture[T]
+type Trace = genrt.Trace
+type TraceKind = genrt.TraceKind
+type TraceStatement = genrt.TraceStatement
 type Try[P any] genrt.Try[P]
 type Tx struct{}
 type TxFailedError = genrt.TxFailedError
 type TxOption = genrt.TxOption
+type TxOutcome = genrt.TxOutcome
 type TxRetryPolicy = genrt.TxRetryPolicy
 type WireMode = genrt.WireMode
 type WireRequiredError = genrt.WireRequiredError

@@ -81,6 +81,8 @@ type pipelineState struct {
 	fbDetail string // the runtime's words for the reason
 	fbErr    error  // or the driver's decline, whose text is built only when somebody asks
 	dbErr    error  // the error one of this pipeline's database calls returned (dbFailed)
+
+	trace pipelineTrace // what the observer is told about the run (observe.go); zero when not observed
 }
 
 // NewPipeline creates a new Pipeline for engine. A zero engine (the pipelines of a sqlgen.DB, which serves

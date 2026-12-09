@@ -28,20 +28,23 @@ func TestBatchExecResultReportsRowsAffectedErrors(t *testing.T) {
 func TestReleaseRowsIsIdempotent(t *testing.T) {
 	t.Parallel()
 	ms := newManagedStmt(nil, 2)
+	call := Call{ms: ms}
 	var rows *sql.Rows
-	ReleaseRows(nil, EngineSQLite, &rows, &ms)
-	ReleaseRows(nil, EngineSQLite, &rows, &ms) // already cleared: must not release again
-	if ms != nil {
+	ReleaseRows(nil, EngineSQLite, &rows, &call, nil)
+	ReleaseRows(nil, EngineSQLite, &rows, &call, nil) // already cleared: must not release again
+	if call.ms != nil {
 		t.Fatal("ReleaseRows must clear the statement pointer")
 	}
-	// ms was cleared, so the single release above took the count from 2 to 1 and no second one happened.
+	if got := ms.refs.Load(); got != 1 {
+		t.Fatalf("refs = %d, want 1: the second ReleaseRows released again", got)
+	}
 	probe := newManagedStmt(nil, 1)
-	keep := probe
-	ReleaseRows(nil, EngineSQLite, &rows, &probe)
-	if got := keep.refs.Load(); got != 0 {
+	probeCall := Call{ms: probe}
+	ReleaseRows(nil, EngineSQLite, &rows, &probeCall, nil)
+	if got := probe.refs.Load(); got != 0 {
 		t.Fatalf("refs = %d, want 0 after one release", got)
 	}
 	var nilRows *sql.Rows
-	var nilMS *ManagedStmt
-	ReleaseRows(nil, EngineSQLite, &nilRows, &nilMS)
+	var nilCall Call
+	ReleaseRows(nil, EngineSQLite, &nilRows, &nilCall, nil)
 }

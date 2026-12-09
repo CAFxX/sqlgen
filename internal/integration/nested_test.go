@@ -440,7 +440,7 @@ func (f nestedFixture) handOut(ctx context.Context, t *testing.T, admin *sql.DB,
 			in := genrt.TargetOf(tx)
 			parts := genrt.BeginParts(in.TxCache, true)
 			defer parts.End()
-			rows, ms, err := in.Cache.Query(ctx, in.DB, in.TxCache, true, genrt.MakeVariantKey(f.rows.StmtID, 0, 0, 0), f.rows.StmtID, 0, 0, nil, f.e.dialect, f.rows, &genrt.RenderInput{}, base+2)
+			rows, call, err := in.Cache.Query(ctx, in.DB, in.TxCache, true, genrt.MakeVariantKey(f.rows.StmtID, 0, 0, 0), f.rows.StmtID, 0, 0, nil, f.e.dialect, f.rows, &genrt.RenderInput{}, base+2)
 			if err != nil {
 				return err
 			}
@@ -449,7 +449,9 @@ func (f nestedFixture) handOut(ctx context.Context, t *testing.T, admin *sql.DB,
 				tx.SQL()
 				read++
 			}
-			if err := errors.Join(rows.Err(), rows.Close(), ms.Release()); err != nil || read < 2 {
+			err = errors.Join(rows.Err(), rows.Close())
+			genrt.ReleaseRows(nil, 0, &rows, &call, err)
+			if err != nil || read < 2 {
 				return fmt.Errorf("read %d rows: %w", read, err)
 			}
 			parts.End()

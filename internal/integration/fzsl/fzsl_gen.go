@@ -13,7 +13,7 @@ import (
 )
 
 // The runtime contract this file was generated for: it does not compile against another.
-const _ = genrt.GeneratedCodeV4
+const _ = genrt.GeneratedCodeV5
 
 const sqlDialect = genrt.DialectQuestion
 const sqlEngine = genrt.EngineSQLite
@@ -79,7 +79,7 @@ func (q *Queries) InTx(ctx context.Context, txOpts *sql.TxOptions, fn func(*Quer
 	if fn == nil {
 		return sqlgen.ErrNilArgument
 	}
-	return genrt.RunTxWithRetry(ctx, q.db, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
+	return genrt.RunTxWithRetry(ctx, q.db, q.cache, q.txCache, txOpts, opts, func(tc *genrt.TxStmtCache) error {
 		txQ := *q
 		txQ.txCache = tc
 		return fn(&txQ)
@@ -1608,16 +1608,17 @@ func (q *Queries) FzSearchSeq(ctx context.Context, lo int64, opts ...FzSearchOpt
 			TupleLens: tupleLensBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzSearch.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzSearch, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzSearch.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzSearch, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item FzRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanFzSearchRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -1626,7 +1627,7 @@ func (q *Queries) FzSearchSeq(ctx context.Context, lo int64, opts ...FzSearchOpt
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -1859,16 +1860,17 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, minID int64, opts ...FzNarrow
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzNarrow.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzNarrow, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzNarrow.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzNarrow, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item FzNarrowRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanFzNarrowRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -1877,7 +1879,7 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, minID int64, opts ...FzNarrow
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2302,16 +2304,17 @@ func (q *Queries) FzPageSeq(ctx context.Context, lo int64, after FzPageSeek, sor
 			Subs:      subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzPage.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzPage, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzPage.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzPage, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item FzRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanFzPageRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -2320,7 +2323,7 @@ func (q *Queries) FzPageSeq(ctx context.Context, lo int64, after FzPageSeek, sor
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -2751,16 +2754,17 @@ func (q *Queries) FzAggSeq(ctx context.Context, pick sqlgen.Query, opts ...FzAgg
 			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzAgg.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzAgg, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzAgg.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzAgg, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item FzAggRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanFzAggRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -2769,7 +2773,7 @@ func (q *Queries) FzAggSeq(ctx context.Context, pick sqlgen.Query, opts ...FzAgg
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -3071,9 +3075,9 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		firstChunk := q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3101,7 +3105,7 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzByKeys.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzByKeys, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzByKeys.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzByKeys, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -3109,8 +3113,9 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 			}
 			var item FzRow
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanFzByKeysRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -3119,7 +3124,7 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -3459,9 +3464,9 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		firstChunk := q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -3481,7 +3486,7 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzByIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzByIDs, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzByIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzByIDs, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -3489,8 +3494,9 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 			}
 			var item FzRow
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanFzByIDsRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -3499,7 +3505,7 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -4358,16 +4364,17 @@ func (q *Queries) FzSubsSeq(ctx context.Context, a sqlgen.Query, lo int64, opts 
 			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzSubs.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzSubs, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzSubs.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzSubs, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item FzRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanFzSubsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -4376,7 +4383,7 @@ func (q *Queries) FzSubsSeq(ctx context.Context, a sqlgen.Query, lo int64, opts 
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -4620,16 +4627,17 @@ func (q *Queries) FzJoinSeq(ctx context.Context, minID int64, opts ...FzJoinOpti
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzJoin.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzJoin, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzJoin.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzJoin, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item FzJoinRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanFzJoinRow(sqlRows, &item, colMask, flagMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -4638,7 +4646,7 @@ func (q *Queries) FzJoinSeq(ctx context.Context, minID int64, opts ...FzJoinOpti
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -5159,16 +5167,17 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, lo float64, opts ...FzTy
 			SliceLens: sliceLensBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzTypedSearch.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzTypedSearch, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzTypedSearch.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzTypedSearch, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item FzTypedRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanFzTypedSearchRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -5177,7 +5186,7 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, lo float64, opts ...FzTy
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -5439,16 +5448,17 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sor
 			HasSeek:   p.After.s.IsActive(),
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, ms, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzTypedPage.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzTypedPage, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzTypedPage.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descFzTypedPage, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
 		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		var item FzTypedRow
 		for sqlRows.Next() {
+			call.Row()
 			if err := scanFzTypedPageRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 				yield(zero, err)
 				return
 			}
@@ -5457,7 +5467,7 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sor
 			}
 		}
 		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 		if err != nil {
 			yield(zero, err)
 		}
@@ -5681,9 +5691,9 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 		firstChunk := q.cache.PlanBatchChunk(descFzInsertRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -5722,7 +5732,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 				TupleLens: tupleLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzInsertRet.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzInsertRet, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzInsertRet.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzInsertRet, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -5730,8 +5740,9 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 			}
 			var item FzOut
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanFzInsertRetRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -5740,7 +5751,7 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6053,9 +6064,9 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
 		firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -6085,7 +6096,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzDeleteRet.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzDeleteRet, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzDeleteRet.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzDeleteRet, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -6093,8 +6104,9 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 			}
 			var item FzOut
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanFzDeleteRetRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -6103,7 +6115,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return
@@ -6433,9 +6445,9 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
 		firstChunk := q.cache.PlanBatchChunk(descFzBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
-		var ms *genrt.ManagedStmt
+		var call genrt.Call
 		defer genrt.BeginParts(q.txCache, true).End()
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
 		for offset := 0; offset < totalRows; {
 			chunkSize := firstChunk
 			if offset > 0 {
@@ -6467,7 +6479,7 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 				SliceLens: sliceLensBuf[:],
 			}
 			var err error
-			sqlRows, ms, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzBumpRet.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzBumpRet, &in, (*argBuf)...)
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descFzBumpRet.StmtID, shapeTag, chunkSize, nil, sqlDialect, descFzBumpRet, &in, (*argBuf)...)
 			genrt.ReleaseArgs(argBuf)
 			if err != nil {
 				yield(zero, err)
@@ -6475,8 +6487,9 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 			}
 			var item FzOut
 			for sqlRows.Next() {
+				call.Row()
 				if err := scanFzBumpRetRow(sqlRows, &item, colMask); err != nil {
-					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 					yield(zero, err)
 					return
 				}
@@ -6485,7 +6498,7 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 				}
 			}
 			err = sqlRows.Err()
-			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &ms)
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
 			if err != nil {
 				yield(zero, err)
 				return

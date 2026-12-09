@@ -144,7 +144,24 @@ func (p *Pipeline) run() (err error) {
 		}
 	}
 	defer p.releaseArgBufs()
+	if !observing.Load() || !p.beginTrace() {
+		return p.runOps()
+	}
+	returned := false
+	defer func() { // before releaseArgBufs: the Trace copies the arguments it records
+		if !returned {
+			p.endTrace(errUnitPanicked) // the panic goes on
+			return
+		}
+		p.endTrace(err)
+	}()
+	err = p.runOps()
+	returned = true
+	return err
+}
 
+// runOps is run once the pipeline is marked as run: it sends what was queued, by the path that applies.
+func (p *Pipeline) runOps() error {
 	if p.buildErr != nil {
 		return p.buildErr
 	}
@@ -210,6 +227,9 @@ func (p *Pipeline) flushInTx() error {
 				}
 				restore()
 				p.cache.noteWire()
+				if !payload.unsent {
+					p.trace.wire = true
+				}
 				if err != nil {
 					if payload.unsent {
 						return err // rendering failed (a failed description declines the batch instead)
@@ -332,6 +352,7 @@ func (p *Pipeline) runSequential() error {
 	}
 	p.cache.noteSequential(p.fbReason)
 	p.warnFallback()
+	p.trace.seq = true
 	return p.executePipelineOps(p.ctx, false)
 }
 
@@ -367,6 +388,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, p.tries, ops)
 			}
 			if wireErr == nil {
+				p.trace.sent = true
 				wireErr = exec(ops)
 			}
 			doubted := p.cache.doubtParamTypes(ops, wireErr)
@@ -381,6 +403,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 		if !errors.Is(wireErr, ErrWireNotApplicable) {
 			restore()
 		} else {
+			p.trace.sent = false // nothing of it was
 			dropCondArgs(ops)
 			p.keepCounted(ops)
 		}
@@ -426,6 +449,9 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 		return false, nil
 	}
 	p.cache.noteWire()
+	if p.trace.sent {
+		p.trace.wire, p.trace.beganTx = true, true // BEGIN went with the batch
+	}
 	if wireErr != nil {
 		var ce *CommitError
 		if errors.As(wireErr, &ce) {
@@ -461,6 +487,7 @@ func (p *Pipeline) flushStandalone() error {
 	if err != nil {
 		return err
 	}
+	p.trace.beganTx = true
 	return p.runInPrivateTx(tx, func() error { return CommitTx(p.ctx, tx) })
 }
 
@@ -478,6 +505,7 @@ func (p *Pipeline) flushOwnTx() error {
 	if err != nil {
 		return p.dbFailed(err)
 	}
+	p.trace.beganTx = true
 	return p.runInPrivateTx(tx, func() error {
 		if err := p.ctx.Err(); err != nil { // no COMMIT is sent: not a failure of one
 			_ = tx.Rollback()

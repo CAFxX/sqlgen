@@ -214,7 +214,7 @@ func TestRealEngineTiDBOptimisticConflictIsRetryable(t *testing.T) {
 		// End to end: the attempt is re-run after the conflict and then commits.
 		attempts := 0
 		policy := sqlgen.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}
-		err = genrt.RunTxWithRetry(ctx, odb, nil, nil, []sqlgen.TxOption{sqlgen.WithTxRetry(policy)}, func(tc *genrt.TxStmtCache) error {
+		err = genrt.RunTxWithRetry(ctx, odb, nil, nil, nil, []sqlgen.TxOption{sqlgen.WithTxRetry(policy)}, func(tc *genrt.TxStmtCache) error {
 			attempts++
 			if err := upd(tc.Tx(), "100"); err != nil {
 				return err

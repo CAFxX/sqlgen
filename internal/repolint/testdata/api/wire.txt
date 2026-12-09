@@ -14,6 +14,7 @@ type PreamblePipeliner interface {
 	ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops []genrt.PipelineOp) error
 }
 type TryPipeliner interface{ RunsTryBlocks() bool }
+type TurnCounting interface{ TurnCounter() *genrt.TurnCounter }
 type TxPipeliner interface {
 	ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []genrt.PipelineOp) error
 }
