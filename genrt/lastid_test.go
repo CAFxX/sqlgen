@@ -2,8 +2,11 @@ package genrt
 
 import (
 	"errors"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"unsafe"
 )
 
 // LastInsertId of an ExecFuture: the MySQL-family batch reads the generated key of every INSERT back in
@@ -107,6 +110,59 @@ func TestDollarDialectLastInsertIDIsUnavailableOnEveryPath(t *testing.T) {
 	if _, err := (noLastInsertID{}).LastInsertId(); !errors.Is(err, ErrLastInsertIDNotAvailable) {
 		t.Fatalf("sequential: %v", err)
 	}
+}
+
+// cloneDesc returns a copy of d that a test may change. A plain *d copy reads readsLastID, which a render
+// running in a parallel test stores into the same shared descriptor: a data race, and go vet's copylocks
+// refuses it. The copy takes every other field, which are never written once the descriptor is built, and
+// leaves the cache empty.
+func cloneDesc(d *QueryDescriptor) *QueryDescriptor {
+	c := new(QueryDescriptor)
+	src, dst := reflect.ValueOf(d).Elem(), reflect.ValueOf(c).Elem()
+	for i := range src.NumField() {
+		if src.Type().Field(i).Name == "readsLastID" {
+			continue
+		}
+		// the fields are unexported: go through their addresses
+		s, t := src.Field(i), dst.Field(i)
+		from := reflect.NewAt(s.Type(), unsafe.Pointer(s.UnsafeAddr())).Elem()
+		reflect.NewAt(t.Type(), unsafe.Pointer(t.UnsafeAddr())).Elem().Set(from)
+	}
+	return c
+}
+
+// Rendering fills a descriptor's lazily computed cache from any goroutine, and tests clone shared descriptors
+// while other tests render them: the two must not race. This fails under -race when cloneDesc copies the
+// cache, or when the cache is not accessed atomically.
+func TestSharedDescriptorRendersAndClonesConcurrently(t *testing.T) {
+	t.Parallel()
+	fl := &MySQLFlavor{Returning: true, Forwarding: true}
+	d := &QueryDescriptor{Name: "Shared", StmtID: 108, StmtVerb: VerbInsert, engine: EngineSQLite,
+		Segments: []string{"INSERT INTO orders (parent) VALUES (last_insert_id())"}}
+	var start, done sync.WaitGroup
+	start.Add(1)
+	for range 4 {
+		done.Add(2)
+		go func() {
+			defer done.Done()
+			start.Wait()
+			p := fwdPipeline(EngineSQLite)
+			fwdPlain(p, d)
+			_, err := RenderMySQLBatch(fwdOps(p), MySQLRenderOptions{Flavor: fl})
+			if !errors.Is(err, ErrWireNotApplicable) {
+				t.Errorf("render: %v", err)
+			}
+		}()
+		go func() {
+			defer done.Done()
+			start.Wait()
+			if c := cloneDesc(d); c.Name != d.Name || !c.readsLastInsertID() {
+				t.Errorf("clone: %+v", c)
+			}
+		}()
+	}
+	start.Done()
+	done.Wait()
 }
 
 // Eight INSERTs in one batch (each one also reads its generated key back).
