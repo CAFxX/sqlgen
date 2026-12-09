@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-// String renders t as the SQL script the unit sent, annotated with comments, so that it reads, and pastes into psql
-// or mysql, as SQL:
+// String renders t as the SQL script the unit sent, annotated with comments, so that it reads as SQL:
 //
 //   - a block comment heads the unit: what it is, the path (one batch, or sequential and why), the statement count,
 //     the network turns when known, the transaction's outcome, the duration, the error;
@@ -16,10 +15,12 @@ import (
 //   - each statement, indented below the unit, after a block comment naming its method and what is known of it (its
 //     branch, rows, prepared, rolled back, error), whole as it was sent and ended with ";" (one whose last line may
 //     end in a comment, "--" or "#" in it, gets its ";" on a line of its own; one already ended with it has none
-//     added), with its
-//     arguments (WithObservedArgs) in a comment below;
-//   - a statement that did not run (skipped) is commented out, "-- " before every line, so that the text is still
-//     whole and nothing of it runs;
+//     added), with its arguments (WithObservedArgs) in a comment below;
+//   - a statement that was sent but whose branch did not apply (Skipped: a batch sends every statement, and the
+//     server runs a gated-off one as a no-op) is written like any other, with "skipped (gate false)" in its comment;
+//     the text is the statement's own, so on MySQL, whose batch gates it with session variables around the text, the
+//     gate is not in it. A statement that was never sent (the sequential path skips, or fails, before it sends) has
+//     its comment only, with "not sent";
 //   - the units of an InTx transaction, indented below it.
 //
 // Nothing of a statement is shortened and its words are untouched: only the white space around it, its line ends
@@ -100,18 +101,25 @@ func (t *Trace) header() string {
 	return b.String()
 }
 
-// render writes the statement: its comment, its text (commented out when it did not run), its arguments. A call's
-// statement goes without the name the call's header gives.
+// render writes the statement: its comment, its text (when it was sent), its arguments. A call's statement goes
+// without the name the call's header gives.
 func (s *TraceStatement) render(b *strings.Builder, indent string, unnamed bool) {
+	// A statement without text was never sent: the sequential path skips, or fails, before it renders the statement.
+	sent := strings.TrimSpace(s.SQL) != ""
 	var notes []string
 	if s.Branch != "" {
 		notes = append(notes, s.Branch)
 	}
 	switch {
+	case s.Skipped && sent:
+		notes = append(notes, "skipped (gate false)")
 	case s.Skipped:
-		notes = append(notes, "skipped")
+		notes = append(notes, "skipped, not sent")
 	case s.Rows >= 0:
 		notes = append(notes, countOf(s.Rows, "row"))
+	}
+	if !sent && !s.Skipped {
+		notes = append(notes, "not sent")
 	}
 	if s.Prepared {
 		notes = append(notes, "prepared")
@@ -133,18 +141,16 @@ func (s *TraceStatement) render(b *strings.Builder, indent string, unnamed bool)
 	if text != "" {
 		writeLine(b, indent, "/* "+commentSafe(text)+" */")
 	}
-	// A skipped statement of the sequential path was never rendered: it has no text.
-	if strings.TrimSpace(s.SQL) != "" {
-		writeSQL(b, indent, s.SQL, s.Skipped)
+	if sent {
+		writeSQL(b, indent, s.SQL)
 	}
 	if len(s.Args) > 0 {
 		writeLine(b, indent, "/* args: "+commentSafe(argsText(s.Args))+" */")
 	}
 }
 
-// writeSQL writes the text of a statement, one line per line of it, ended with ";". commented puts "-- " before
-// every line: the statement did not run.
-func writeSQL(b *strings.Builder, indent, sql string, commented bool) {
+// writeSQL writes the text of a statement, one line per line of it, ended with ";".
+func writeSQL(b *strings.Builder, indent, sql string) {
 	lines := strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimSpace(sql)), "\n")
 	// The ";" follows the text on its line, unless it would be hidden by a comment to the end of the line.
 	switch last := &lines[len(lines)-1]; {
@@ -154,12 +160,9 @@ func writeSQL(b *strings.Builder, indent, sql string, commented bool) {
 	default:
 		*last += ";"
 	}
-	if commented {
-		indent += "-- "
-	}
 	for _, l := range lines {
 		if l == "" { // no white space at the end of a line
-			writeLine(b, strings.TrimRight(indent, " "), "")
+			writeLine(b, "", "")
 			continue
 		}
 		writeLine(b, indent, l)

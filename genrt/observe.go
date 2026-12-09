@@ -73,7 +73,8 @@ type TraceStatement struct {
 	Name string
 	// SQL is the statement's text as it was sent, with placeholders: the runtime's rendering of the operation
 	// (gated by an If, carrying a condition or a forwarded value) included. The MySQL wire driver inlines the
-	// arguments into the multi-statement text of its batch; the text here is the statement's own.
+	// arguments into the multi-statement text of its batch; the text here is the statement's own. Empty for a
+	// statement that was never sent.
 	SQL string
 	// Args are the statement's arguments when the observer asked for them (WithObservedArgs), nil otherwise: a
 	// copy, the bytes of a []byte included.
@@ -83,7 +84,9 @@ type TraceStatement struct {
 	// statement cache asked it to prepare. A driver's own statement cache is not seen.
 	Prepared bool
 	// Skipped is set for an operation of a pipeline that did not run: its If arm was not taken, its Try block
-	// was not reached, or the pipeline failed before it.
+	// was not reached, or the pipeline failed before it. In a wire batch the statement was sent all the same (SQL is
+	// set) and the server ran it as a no-op, its gate closed; on the sequential path it was never sent (SQL is
+	// empty).
 	Skipped bool
 	// Branch is where the statement sits in the pipeline's control flow, outermost first: "Try" (its body),
 	// "Try Else", "If", "ElseIf" (with its position, from the second, as "ElseIf 2") and "Else", the nested ones

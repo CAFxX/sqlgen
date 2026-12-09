@@ -27,8 +27,8 @@ func TestTraceStringRendersEveryPart(t *testing.T) {
 				{Name: "s.E", Rows: -1},
 				{Rows: -1, Skipped: true},
 			}},
-			{Kind: TracePipelineTx, Fallback: FallbackWireOff, Turns: 0, Tx: TxUnknown,
-				Err: errors.New("lost"), Attempt: 1, Statements: []TraceStatement{{Name: "s.D", Rows: 2}}},
+			{Kind: TracePipelineTx, Fallback: FallbackWireOff, Turns: 0, Tx: TxUnknown, Err: errors.New("lost"),
+				Attempt: 1, Statements: []TraceStatement{{Name: "s.D", SQL: "UPDATE d SET x = 2", Rows: 2}}},
 			{Kind: TracePipeline, Fallback: FallbackNotWireConn, Tx: TxRolledBack, Turns: -1},
 		},
 	}
@@ -41,19 +41,20 @@ BEGIN;
     /* args: $1=7, $2="x\"y", $3=3 bytes, $4=NULL, $5=1 byte */
   /* Pipeline: one batch, 5 statements, committed, 0s */
   BEGIN;
-    /* s.A: skipped */
-    -- UPDATE a
-    --
-    -- SET x = 1;
-    /* s.B: error: bad thing */
+    /* s.A: skipped (gate false) */
+    UPDATE a
+
+    SET x = 1;
+    /* s.B: not sent, error: bad thing */
     /* s.C: Try > ElseIf 2, 0 rows, prepared, rolled back */
     DELETE FROM c;
-    /* s.E */
-    /* skipped */
+    /* s.E: not sent */
+    /* skipped, not sent */
   COMMIT;
   /* PipelineTx: sequential (wire-off), 1 statement, 0 network turns, outcome unknown, 0s, error: lost */
   BEGIN;
     /* s.D: 2 rows */
+    UPDATE d SET x = 2;
   COMMIT; /* outcome unknown */
   /* Pipeline: sequential (not-wire-connection), 0 statements, rolled back, 0s */
   BEGIN;
@@ -104,8 +105,8 @@ BEGIN;
   WHERE id = $2 AND score >= $3;
   /* store.GetItem: Try, 1 row, prepared */
   SELECT id, score FROM items WHERE id = $1;
-  /* store.SetStatus: Try > If, skipped, prepared */
-  -- UPDATE items SET status = $1 WHERE id = $2;
+  /* store.SetStatus: Try > If, skipped (gate false), prepared */
+  UPDATE items SET status = $1 WHERE id = $2;
   /* store.SetStatus: Try > ElseIf, 1 row, prepared */
   UPDATE items SET status = $1 WHERE id = $2;
 COMMIT;
@@ -137,10 +138,10 @@ BEGIN;
   /* store.TakeStock: Try, rolled back, error: assertion failed on "store.TakeStock": expected 1 rows, got 0 */
   UPDATE items SET score = score - $1
   WHERE id = $2 AND score >= $3;
-  /* store.GetItem: Try, skipped */
-  -- SELECT id, score FROM items WHERE id = $1;
-  /* store.SetStatus: Try > Else, skipped, prepared */
-  -- UPDATE items SET status = $1 WHERE id = $2;
+  /* store.GetItem: Try, skipped (gate false) */
+  SELECT id, score FROM items WHERE id = $1;
+  /* store.SetStatus: Try > Else, skipped (gate false), prepared */
+  UPDATE items SET status = $1 WHERE id = $2;
   /* store.SetStatus: Try Else, 1 row, prepared */
   UPDATE items SET status = $1 WHERE id = $2;
 COMMIT;
@@ -172,10 +173,10 @@ COMMIT;
   SELECT '*/' -- tail
   ;
   /* args: $1="x* /y / *" */
-  /* skipped */
-  -- SELECT 1 /* a */
-  -- -- end
-  -- ;
+  /* skipped (gate false) */
+  SELECT 1 /* a */
+  -- end
+  ;
 `}} {
 		if got := tc.tr.String(); got != tc.want {
 			t.Errorf("%s:\n%s\nwant:\n%s", tc.name, got, tc.want)
@@ -230,57 +231,47 @@ func TestCommentSafeProperties(t *testing.T) {
 	}
 }
 
-// writeSQL over random text, commented out or not: the text is there as it was (its white space at the ends and its
-// line ends apart), line by line past the prefix, ended with one ";" that no comment of its last line can hide, and
-// a commented statement has the prefix on every line.
+// writeSQL over random text: the text is there as it was (its white space at the ends and its line ends apart), line
+// by line, ended with one ";" that no comment of its last line can hide.
 func TestWriteSQLProperties(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(9, 10))
 	alphabet := []string{"*/", "/*", "*", "/", " ", "\n", "\r\n", "\r", "a", "-- ", "--", "#", "'", ";", "\t", "é"}
 	for round := range 5000 {
 		src := "S" + randText(rng, alphabet, rng.IntN(30)) + "E" + randText(rng, alphabet[4:7], rng.IntN(3))
-		for _, commented := range []bool{false, true} {
-			var b strings.Builder
-			writeSQL(&b, "  ", src, commented)
-			prefix := "  "
-			if commented {
-				prefix += "-- "
+		var b strings.Builder
+		writeSQL(&b, "  ", src)
+		out := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+		for i, l := range out {
+			rest, ok := strings.CutPrefix(l, "  ")
+			if !ok && l != "" { // an empty line has no trailing white space
+				t.Fatalf("round %d: line %q of %q lacks the indentation", round, l, src)
 			}
-			out := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
-			for i, l := range out {
-				rest, ok := strings.CutPrefix(l, prefix)
-				if !ok && l != strings.TrimRight(prefix, " ") { // an empty line has no trailing white space
-					t.Fatalf("round %d: line %q of %q lacks the prefix %q", round, l, src, prefix)
-				}
-				if !ok {
-					rest = ""
-				}
-				out[i] = rest
+			out[i] = rest
+		}
+		body := strings.Join(out, "\n")
+		norm := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimSpace(src))
+		lastLine := norm[strings.LastIndexByte(norm, '\n')+1:]
+		switch {
+		case strings.Contains(lastLine, "--") || strings.Contains(lastLine, "#"):
+			if body != norm+"\n;" {
+				t.Fatalf("round %d: %q does not end %q on a line of its own", round, body, norm)
 			}
-			body := strings.Join(out, "\n")
-			norm := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimSpace(src))
-			lastLine := norm[strings.LastIndexByte(norm, '\n')+1:]
-			switch {
-			case strings.Contains(lastLine, "--") || strings.Contains(lastLine, "#"):
-				if body != norm+"\n;" {
-					t.Fatalf("round %d: %q does not end %q on a line of its own", round, body, norm)
-				}
-			case strings.HasSuffix(lastLine, ";"):
-				if body != norm {
-					t.Fatalf("round %d: %q changed a terminated statement %q", round, body, norm)
-				}
-			default:
-				if body != norm+";" {
-					t.Fatalf("round %d: %q is not %q ended", round, body, norm)
-				}
+		case strings.HasSuffix(lastLine, ";"):
+			if body != norm {
+				t.Fatalf("round %d: %q changed a terminated statement %q", round, body, norm)
+			}
+		default:
+			if body != norm+";" {
+				t.Fatalf("round %d: %q is not %q ended", round, body, norm)
 			}
 		}
 	}
 }
 
-// Whatever the names, errors, arguments and SQL hold, the lines of a rendering that are not SQL that ran are each one
-// complete block comment, "-- " (a statement that did not run), or BEGIN, COMMIT or ROLLBACK: nothing in them can
-// open or close a comment, or put anything to run in the script. Statements here have no text, or did not run.
+// Whatever the names, errors and arguments hold, the lines of a rendering around the text of the statements are each
+// one complete block comment, or BEGIN, COMMIT or ROLLBACK: nothing in them can open or close a comment, or put
+// anything to run in the script. Statements here have no text (never sent).
 func TestTraceStringCommentsCannotBreakOut(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(11, 12))
@@ -289,10 +280,6 @@ func TestTraceStringCommentsCannotBreakOut(t *testing.T) {
 	statement := func() TraceStatement {
 		st := TraceStatement{Name: text(), Branch: text(), Rows: int64(rng.IntN(3) - 1), Skipped: rng.IntN(2) == 0,
 			Prepared: rng.IntN(2) == 0, RolledBack: rng.IntN(2) == 0, Args: []any{text(), []byte(text()), nil}}
-		if rng.IntN(2) == 0 {
-			st.SQL = text()
-			st.Skipped = true // the text of a statement that ran is the script's own
-		}
 		if rng.IntN(2) == 0 {
 			st.Err = errors.New(text())
 		}
@@ -318,12 +305,11 @@ func TestTraceStringCommentsCannotBreakOut(t *testing.T) {
 		for _, l := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
 			l = strings.TrimSpace(l)
 			switch {
-			case strings.HasPrefix(l, "-- "), l == "--", l == "BEGIN;", l == "COMMIT;", l == "ROLLBACK;":
-			case l == "COMMIT; /* outcome unknown */":
+			case l == "BEGIN;", l == "COMMIT;", l == "ROLLBACK;", l == "COMMIT; /* outcome unknown */":
 			case strings.HasPrefix(l, "/* ") && strings.HasSuffix(l, " */") &&
 				!strings.Contains(l[2:len(l)-2], "*/") && !strings.Contains(l[2:len(l)-2], "/*"):
 			default:
-				t.Fatalf("round %d: %q is no comment, commented out SQL or BEGIN/COMMIT/ROLLBACK:\n%s", round, l, out)
+				t.Fatalf("round %d: %q is no comment or BEGIN/COMMIT/ROLLBACK:\n%s", round, l, out)
 			}
 		}
 	}

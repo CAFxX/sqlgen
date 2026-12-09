@@ -753,7 +753,7 @@ BEGIN;
   /* a.GetItem: 0 rows */
   SELECT id, name FROM items WHERE id = ?;
   /* args: $1=99 */
-  /* a.Touch: If, skipped */
+  /* a.Touch: If, skipped, not sent */
 COMMIT;
 /* InTx: 1 unit, rolled back, D, error: stop here */
 BEGIN;
