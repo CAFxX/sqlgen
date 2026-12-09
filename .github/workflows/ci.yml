@@ -113,7 +113,7 @@ jobs:
 
   # Real engines: the same docker-compose.yml used locally (`make engines-up`), one job per engine (or per pair of
   # engines, below) so a failure names the engine/version (CockroachDB and YugabyteDB: and the shard). PostgreSQL 18,
-  # whose suites include the marketplace's, is the job engines-postgres18 below.
+  # whose suites include the marketplace's, is the job engines-postgres18 below (three runners).
   # SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure, so this job can never go green by skipping. Every
   # engine runs the full suite per push, its tests in parallel, each in a database of its own;
   # .github/workflows/nightly.yml adds the larger-scale fuzz soak. Once the engines are up, every suite runs even if
@@ -185,16 +185,22 @@ jobs:
 
   # PostgreSQL 18: every suite of an engine job, and the flagship marketplace example (nested module
   # examples/marketplace: every test creates a throwaway database, sqlgen-verify checks every module configuration;
-  # `make check` in the test job vets the module and checks its generated code). One runner and one server for all of
-  # them, at once (`make test-postgres18`): a runner each would pay the whole setup, and the queue, again. No step
-  # only compiles, which would link every test binary a second time: `go test -exec` holds each compiled test until
-  # the server is up instead.
+  # `make check` in the test job vets the module and checks its generated code). One runner and one server per group of
+  # suites (`make test-postgres18-<suite>`; `make test-postgres18` runs them all at once on one server), the groups
+  # balanced by duration so that none is near its budget. No step only compiles, which would link every test binary
+  # a second time: `go test -exec` holds each compiled test until the server is up instead.
   engines-postgres18:
-    name: engines (postgres18)
+    name: engines (postgres18, ${{ matrix.suite }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       SQLGEN_KEEP_TEST_DATABASES: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        # integration: the integration suite (pgx's stdlib driver), sqlgen-verify's and pgxwire's own tests;
+        # integration-pgxwire: the integration suite on pgxwire pools; marketplace: the marketplace's tests
+        suite: [integration, integration-pgxwire, marketplace]
     steps:
       - uses: actions/checkout@v4
       - name: job clock
@@ -207,12 +213,12 @@ jobs:
         id: go
         with:
           flavor: race
-      - name: integration, sqlgen-verify, pgxwire and marketplace tests (race) against postgres18
-        run: make test-postgres18 INTEG_TIMEOUT=15m GOTESTFLAGS="-v -exec='$PWD/scripts/ci-engines.sh wait'"
+      - name: ${{ matrix.suite }} tests (race) against postgres18
+        run: make test-postgres18-${{ matrix.suite }} INTEG_TIMEOUT=15m GOTESTFLAGS="-v -exec='$PWD/scripts/ci-engines.sh wait'"
       - name: stop the job clock
         run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
       - name: within the time budget
-        run: scripts/ci-budget.sh engines-postgres18 "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
+        run: scripts/ci-budget.sh engines-postgres18-${{ matrix.suite }} "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
       - name: engine logs on failure
         if: failure()
         run: docker compose logs --no-color --tail 200 postgres18

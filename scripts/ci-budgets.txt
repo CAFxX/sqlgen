@@ -14,7 +14,9 @@
 test                               120  # recorded 34
 race                               150  # recorded 89
 engines-postgres15                 120  # recorded 44
-engines-postgres18                 210  # recorded 126 (the marketplace tests included), see above
+engines-postgres18-integration          150  # TBD
+engines-postgres18-integration-pgxwire  150  # TBD
+engines-postgres18-marketplace          150  # TBD
 engines-cockroach                  180  # recorded 108 (the longer of its two shards)
 engines-mysql84,mysql97            130  # recorded 81 (two engines on one runner)
 engines-mariadb1011,mariadb123     130  # recorded 77 (two engines on one runner)

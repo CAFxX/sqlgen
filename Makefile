@@ -92,10 +92,23 @@ api:
 test-marketplace:
 	$(ENV) cd examples/marketplace && SQLGEN_REQUIRE_ENGINES=1 go test -race -count=1 -p 4 -parallel 4 $(if $(RUN),-run '$(RUN)') $(GOTESTFLAGS) ./...
 
-# Every suite that runs against PostgreSQL 18 (the engine suites and the marketplace's), at once, as CI does: one
-# server serves them all. A failing suite does not stop the others; make names each one at the end.
+# Every suite that runs against PostgreSQL 18 (the engine suites and the marketplace's), in the groups that CI runs as
+# the jobs engines-postgres18-<group> (one runner and one server each; the groups are balanced by their duration), and
+# `make test-postgres18` runs all of them at once on one server. A failing suite does not stop the others; make names
+# each one at the end.
+pg18_integration = test-integration test-verify test-pgxwire
+pg18_integration-pgxwire = test-integration-pgxwire
+pg18_marketplace = test-marketplace
+pg18 = +$(MAKE) --no-print-directory -k -j4 --output-sync=target ENGINES=postgres18
+
 test-postgres18:
-	+$(MAKE) --no-print-directory -k -j5 --output-sync=target test-integration test-integration-pgxwire test-verify test-pgxwire test-marketplace ENGINES=postgres18
+	$(pg18) $(foreach g,$(pg18_groups),$(pg18_$(g)))
+
+pg18_groups = integration integration-pgxwire marketplace
+pg18_targets = $(addprefix test-postgres18-,$(pg18_groups))
+.PHONY: $(pg18_targets)
+$(pg18_targets): test-postgres18-%:
+	$(pg18) $(pg18_$*)
 
 # The integration suite on pgxwire pools (PG_POOL above).
 test-integration-pgxwire:

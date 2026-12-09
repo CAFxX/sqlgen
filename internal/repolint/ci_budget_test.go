@@ -49,6 +49,7 @@ type ciJob struct {
 	Strategy struct {
 		Matrix struct {
 			Engine  []string
+			Suite   []string
 			Include []struct {
 				Engine, Shard   string
 				IntegrationOnly bool `yaml:"integration_only"`
@@ -83,8 +84,9 @@ func (j ciJob) engines() []string {
 	return slices.Compact(out)
 }
 
-// Every engine of the compose stack runs in the engines job, except PostgreSQL 18, which has a job of its own
-// (engines-postgres18); one split into shards runs every shard, each once, and its other suites in exactly one of them.
+// Every engine of the compose stack runs in the engines job, except PostgreSQL 18, which has jobs of its own
+// (engines-postgres18, one per group of suites); one split into shards runs every shard, each once, and its other
+// suites in exactly one of them.
 func TestEveryEngineRunsEveryShard(t *testing.T) {
 	t.Parallel()
 	job := readCI(t).Jobs["engines"]
@@ -187,12 +189,15 @@ func checkEngineSteps(t *testing.T, job ciJob) {
 	}
 }
 
-// The job of PostgreSQL 18 starts the server right after the checkout and runs every suite at once (`make
-// test-postgres18`) in one step, each compiled test waiting for the server: no step compiles or waits on its own.
-func TestPostgres18JobRunsEverySuiteAtOnce(t *testing.T) {
+// The jobs of PostgreSQL 18 (one per group of suites, each on a runner of its own) start the server right after the
+// checkout and run their suites at once (`make test-postgres18-<group>`) in one step, each compiled test waiting for
+// the server: no step compiles or waits on its own. Together the groups run every suite exactly once, which is what
+// `make test-postgres18` runs on one server.
+func TestPostgres18JobsRunEverySuiteOnce(t *testing.T) {
 	t.Parallel()
+	job := readCI(t).Jobs["engines-postgres18"]
 	var got []string
-	for _, s := range readCI(t).Jobs["engines-postgres18"].Steps {
+	for _, s := range job.Steps {
 		scripted := strings.Contains(s.Run, "ci-engines.sh") || strings.Contains(s.Run, "make ")
 		if scripted || s.Uses == "./.github/actions/go" {
 			if s.If != "" {
@@ -204,7 +209,8 @@ func TestPostgres18JobRunsEverySuiteAtOnce(t *testing.T) {
 	want := []string{
 		"scripts/ci-engines.sh start postgres18",
 		"./.github/actions/go",
-		`make test-postgres18 INTEG_TIMEOUT=15m GOTESTFLAGS="-v -exec='$PWD/scripts/ci-engines.sh wait'"`,
+		"make test-postgres18-${{ matrix.suite }} INTEG_TIMEOUT=15m " +
+			`GOTESTFLAGS="-v -exec='$PWD/scripts/ci-engines.sh wait'"`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("steps %q, want %q", got, want)
@@ -213,34 +219,44 @@ func TestPostgres18JobRunsEverySuiteAtOnce(t *testing.T) {
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip(err)
 	}
-	// -n lists the commands of the sub-makes too, and runs none
-	cmd := exec.Command("make", "-n", "test-postgres18", "GOTESTFLAGS=-exec=probe")
-	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MFLAGS=")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("make -n: %v: %s", err, out)
-	}
-	var suites []string
-	for line := range strings.Lines(string(out)) {
-		_, after, found := strings.Cut(line, " cd ")
-		if !found || !strings.Contains(line, "go test ") {
-			continue
-		}
-		module, _, _ := strings.Cut(after, " ")
-		suites = append(suites, module)
-		if !strings.Contains(line, "-exec=probe") || !strings.Contains(line, "-race") {
-			t.Errorf("%s: without the flags of the job or the race detector: %s", module, line)
-		}
-	}
-	slices.Sort(suites)
 	// the integration suite twice: on pgx's stdlib driver and on pgxwire pools (PG_POOL)
 	wantSuites := []string{"cmd/sqlgen-verify", "examples/marketplace", "internal/integration", "internal/integration",
 		"wire/pgxwire"}
-	if !slices.Equal(suites, wantSuites) {
-		t.Errorf("make test-postgres18 tests %v, want %v:\n%s", suites, wantSuites, out)
+	suitesOf := func(target string) (suites []string) {
+		// -n lists the commands of the sub-makes too, and runs none
+		cmd := exec.Command("make", "-n", target, "GOTESTFLAGS=-exec=probe")
+		cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MFLAGS=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make -n %s: %v: %s", target, err, out)
+		}
+		for line := range strings.Lines(string(out)) {
+			_, after, found := strings.Cut(line, " cd ")
+			if !found || !strings.Contains(line, "go test ") {
+				continue
+			}
+			module, _, _ := strings.Cut(after, " ")
+			suites = append(suites, module)
+			if !strings.Contains(line, "-exec=probe") || !strings.Contains(line, "-race") {
+				t.Errorf("%s: %s: without the flags of the job or the race detector: %s", target, module, line)
+			}
+		}
+		// a failing suite must not stop the others (make -k)
+		if !strings.Contains(string(out), " -k ") {
+			t.Errorf("%s: a failing suite must not stop the others (make -k):\n%s", target, out)
+		}
+		return suites
 	}
-	if !strings.Contains(string(out), " -k ") {
-		t.Errorf("a failing suite must not stop the others (make -k):\n%s", out)
+	var grouped []string
+	for _, suite := range job.Strategy.Matrix.Suite {
+		grouped = append(grouped, suitesOf("test-postgres18-"+suite)...)
+	}
+	slices.Sort(grouped)
+	if !slices.Equal(grouped, wantSuites) {
+		t.Errorf("the jobs of postgres18 test %v, want each once: %v", grouped, wantSuites)
+	}
+	if all := suitesOf("test-postgres18"); !slices.Equal(slices.Sorted(slices.Values(all)), wantSuites) {
+		t.Errorf("make test-postgres18 tests %v, want %v", all, wantSuites)
 	}
 }
 
@@ -270,6 +286,12 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 			label, names = name+"-${{ matrix.engine }}", nil
 			for _, e := range engines {
 				names = append(names, name+"-"+e)
+			}
+		}
+		if suites := job.Strategy.Matrix.Suite; len(suites) > 0 {
+			label, names = name+"-${{ matrix.suite }}", nil
+			for _, s := range suites {
+				names = append(names, name+"-"+s)
 			}
 		}
 		checkBudgetSteps(t, name, label, job)
