@@ -14,6 +14,12 @@
 # the clock of each job: integration 51 s, integration-pgxwire 32 to 45, marketplace-app 52 to 57, marketplace-slow 51
 # to 55, marketplace-rest 49 to 52. All of these suites were one job of 166 to 194 s (budget 210).
 #
+# engines-mysql*, engines-mariadb*: a job per engine, the floor. They were two jobs of a pair of engines each (budget
+# 130 from a recorded 81 s, 1.6 times the longest of four main runs): 77 to 165 s typical, 338 s once, so the first of
+# them failed once at 165 s with nothing wrong. Each engine on a runner of its own takes 46 to 65 s (integration tests
+# 18 to 31 s against 37 to 56 s for the pair; compiling the tests 11 to 15 s against 29 to 36 s, as one engine starts
+# beside it instead of two), for a little more runner time in all (about 30 s a run).
+#
 # race and race-sqlite: the floor. Both were one job, 60 s on the first run of 2026-12-09 and 133 to 161 s on its last
 # ones (a 4-core runner, CPU bound; the SQLite fuzz and verify steps were a third of it), budget 150, until it was split in
 # two and the single-goroutine SQLite loops ran smaller under -race (SQLGEN_RACE_FULL=1 runs them in full).
@@ -29,9 +35,9 @@ engines-postgres18-marketplace-app     120  # recorded 67 (typical 52 to 57)
 engines-postgres18-marketplace-slow    120  # recorded 55 (typical 51 to 55)
 engines-postgres18-marketplace-rest    120  # recorded 52 (typical 49 to 52)
 engines-cockroach                  180  # recorded 108 (the longer of its two shards)
-engines-mysql84                    120  # recorded TBD
-engines-mysql97                    120  # recorded TBD
-engines-mariadb1011                120  # recorded TBD
-engines-mariadb123                 120  # recorded TBD
+engines-mysql84                    120  # recorded 58
+engines-mysql97                    120  # recorded 65
+engines-mariadb1011                120  # recorded 46
+engines-mariadb123                 120  # recorded 60
 engines-tidb                       120  # recorded 69
 engines-yugabyte                   200  # recorded 119 (the longest of its three shards)
