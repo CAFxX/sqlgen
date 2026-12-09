@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/CAFxX/sqlgen/genrt"
@@ -27,6 +26,7 @@ func (c *conn) RunsTryBlocks() bool { return true }
 type batchBuilder struct {
 	batch     pgconn.Batch
 	segmented bool
+	tries     bool // the batch has Try blocks
 	stmts     []queuedStmt
 	// bytes, values and formats hold the copies of the arguments of a segmented batch's statements, all of them:
 	// a copy handed out stays valid when a later one moves the room to a larger array.
@@ -179,7 +179,9 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 		ref := &refs[i]
 		if ref.role == roleSync {
 			if serr := readSync(pl); serr != nil {
-				if doomed && err != nil {
+				if err != nil && (doomed || !b.tries || endsSession(err)) {
+					// The failure recorded already decides the outcome: the transaction was gone at the COMMIT,
+					// or, without Try blocks to recover from it, aborted, or the session ended with it.
 					return results, failed, err
 				}
 				return results, i, serr
@@ -204,10 +206,7 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 			if err == nil && !recovering {
 				failed, err = i, fmt.Errorf("pgxwire: the transaction was not open at its COMMIT (status %q)", atCommit)
 			}
-			if rerr != nil && !errors.As(rerr, new(*pgconn.PgError)) && !errors.Is(rerr, pgx.ErrTxCommitRollback) && err != nil {
-				return results, failed, err // the connection is lost, the outcome known
-			}
-			continue
+			continue // a lost connection meets the Sync behind it, where the outcome stays known
 		}
 		if rerr == nil {
 			// the first statement the server runs after an error starts a segment: the recovery, if any
@@ -233,6 +232,17 @@ func (b *batchBuilder) sendSegments(ctx context.Context, pg *pgconn.PgConn, refs
 		return results, len(refs) - 1, errors.New("pgxwire: the batch did not recover from an error its Try blocks raised")
 	}
 	return results, failed, err
+}
+
+// endsSession reports whether err is a server error that ended the session (FATAL, PANIC), and with it any
+// transaction open there.
+func endsSession(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	severity := cmp.Or(pgErr.SeverityUnlocalized, pgErr.Severity) // Severity may be translated
+	return severity == "FATAL" || severity == "PANIC"
 }
 
 // noSavepoint reports whether err says that the savepoint a statement names does not exist.

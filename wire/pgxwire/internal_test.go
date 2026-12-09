@@ -268,6 +268,35 @@ func TestFailClosesAConnectionThatCannotBeRolledBack(t *testing.T) {
 	}
 }
 
+// A statement that ends the session (a FATAL error: here its backend terminated) fails the batch with that error,
+// a known rollback, not with the lost connection the read of the Sync behind it then meets: the session took its
+// transaction with it, the COMMIT never ran.
+func TestFatalErrorAheadOfTheCommitIsTheBatchsError(t *testing.T) {
+	t.Parallel()
+	c, done := rawConn(t)
+	defer done()
+	pg := c.Conn.Conn().PgConn()
+	ctx := context.Background()
+	v, err := pg.Exec(ctx, "SELECT version()").ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := string(v[0].Rows[0][0])
+	if !strings.HasPrefix(version, "PostgreSQL") || strings.Contains(version, "-YB-") {
+		t.Skip("needs pg_terminate_backend of its own backend (PostgreSQL)")
+	}
+	ops := []genrt.PipelineOp{{SQL: "SELECT pg_terminate_backend(pg_backend_pid())",
+		Decorators: genrt.OpDecorators{AssertRows: -1}}}
+	err = c.ExecTxPipeline(ctx, nil, ops)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "57P01" || errors.As(err, new(*genrt.CommitError)) {
+		t.Fatalf("err = %v (%T), want the FATAL 57P01 itself", err, err)
+	}
+	if !pg.IsClosed() {
+		t.Fatal("the connection outlived its session")
+	}
+}
+
 // firstDSN returns the DSN of the first selected engine (SQLGEN_ENGINES, as in the integration module).
 func firstDSN(t *testing.T) string {
 	t.Helper()

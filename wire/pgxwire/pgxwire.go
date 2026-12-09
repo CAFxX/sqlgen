@@ -207,7 +207,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 	// it does for a batch it has sent nothing of. A batch with Try blocks has sent its first segments already.
 	splitCommit := tx && (tries || !c.isCockroach())
 	var (
-		b   = batchBuilder{segmented: tries || splitCommit}
+		b   = batchBuilder{segmented: tries || splitCommit, tries: tries}
 		eqb pgx.ExtendedQueryBuilder
 		// BEGIN and COMMIT or a savepoint around, two checkSettings, two Syncs
 		refs     = slices.Grow(c.refs, len(ops)+len(ahead)+6)
