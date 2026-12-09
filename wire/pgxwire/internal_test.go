@@ -95,7 +95,7 @@ func TestCondValueAndOpName(t *testing.T) {
 
 // ---- tests that need a server (any of the configured engines) ----
 
-func rawConn(t *testing.T) (*conn, func()) {
+func rawConn(t testing.TB) (*conn, func()) {
 	t.Helper()
 	dsn := firstDSN(t)
 	cfg, err := pgx.ParseConfig(dsn)
@@ -298,7 +298,7 @@ func TestFatalErrorAheadOfTheCommitIsTheBatchsError(t *testing.T) {
 }
 
 // firstDSN returns the DSN of the first selected engine (SQLGEN_ENGINES, as in the integration module).
-func firstDSN(t *testing.T) string {
+func firstDSN(t testing.TB) string {
 	t.Helper()
 	sel := strings.Split(strings.TrimSpace(os.Getenv("SQLGEN_ENGINES")), ",")
 	for _, e := range [][2]string{{"postgres15", "SQLGEN_POSTGRES15_DSN"}, {"postgres18", "SQLGEN_POSTGRES18_DSN"}, {"cockroach", "SQLGEN_COCKROACH_DSN"}, {"yugabyte", "SQLGEN_YUGABYTE_DSN"}} {
