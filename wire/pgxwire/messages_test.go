@@ -126,7 +126,11 @@ func serveAndRecord(ln net.Listener, kind serverKind, wantSyncs int) []string {
 		return []string{"startup: " + err.Error()}
 	}
 	be.Send(&pgproto3.AuthenticationOk{})
-	for _, p := range [][2]string{{"server_version", "16.0"}, {"client_encoding", "UTF8"}, {"standard_conforming_strings", "on"}, {"DateStyle", "ISO, MDY"}} {
+	settings := [][2]string{
+		{"server_version", "16.0"}, {"client_encoding", "UTF8"},
+		{"standard_conforming_strings", "on"}, {"DateStyle", "ISO, MDY"},
+	}
+	for _, p := range settings {
 		be.Send(&pgproto3.ParameterStatus{Name: p[0], Value: p[1]})
 	}
 	if kind.crdb {

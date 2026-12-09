@@ -73,7 +73,9 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 ├── wire/
 │   ├── wire.go                         # Driver SPI interfaces (Pipeliner, TxPipeliner, Flavored) and RowsFromDriverRows; imported only by wire drivers
 │   ├── pgxwire/                        # NESTED MODULE (pgx/v5): single-round-trip wire.Pipeliner / wire.TxPipeliner for PostgreSQL, CockroachDB & YugabyteDB
-│   │   ├── pgxwire.go                  # OpenDB / Connector, ExecPipeline / ExecTxPipeline (pgconn ExecBatch, QueryExecModeExec semantics)
+│   │   ├── pgxwire.go                  # OpenDB / Connector, ExecPipeline / ExecTxPipeline: builds a batch (QueryExecModeExec semantics)
+│   │   ├── batch.go                    # batchBuilder: every batch is sent in one write in pgconn's pipeline mode, one Sync per segment; the one place that chooses a statement's messages
+│   │   ├── try.go                      # Try blocks (genrt.WireTry) lowered into the batch's statements and segments
 │   │   ├── args.go                     # argument resolution for typeless placeholders: time.Time keeps its offset, []byte -> raw binary, [16]byte -> uuid text, map/struct -> JSON, Valuers resolved (DOCS.md 3.4)
 │   │   ├── rows.go                     # text-format results -> database/sql driver values
 │   │   ├── settings.go                 # session settings under which a batch that returns rows is read exactly

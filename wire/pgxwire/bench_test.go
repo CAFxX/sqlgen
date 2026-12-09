@@ -27,7 +27,8 @@ func BenchmarkBatch(b *testing.B) {
 		for i := range ops {
 			ops[i] = write("UPDATE sqlgen_bench SET v = v + $1 WHERE id = $2", int64(1), int64(i%16+1))
 			if guarded {
-				ops[i].SQL = "WITH u AS (UPDATE sqlgen_bench SET v = v + $1 WHERE id = $2 RETURNING 1) SELECT count(*) FROM u"
+				ops[i].SQL = "WITH u AS (UPDATE sqlgen_bench SET v = v + $1 WHERE id = $2 RETURNING 1) " +
+					"SELECT count(*) FROM u"
 				ops[i].Decorators.AssertRows = 1
 			}
 		}

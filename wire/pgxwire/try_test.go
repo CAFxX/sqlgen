@@ -242,7 +242,7 @@ func TestTryBatchKeepsItsValues(t *testing.T) {
 	defer done()
 	pg := c.Conn.Conn().PgConn()
 	ctx := context.Background()
-	for _, segmented := range []bool{false, true} {
+	for _, tries := range []bool{false, true} {
 		if _, err := pg.Exec(ctx, "BEGIN").ReadAll(); err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +252,7 @@ func TestTryBatchKeepsItsValues(t *testing.T) {
 				Args: []any{v, []byte(nil), []byte{}}, Decorators: genrt.OpDecorators{AssertRows: -1}}
 		}
 		ops := []genrt.PipelineOp{record("a"), record("b")}
-		if segmented {
+		if tries {
 			ops[1].Try = &genrt.WireTry{
 				Before: []genrt.TryStep{{SQL: "SAVEPOINT x_o", Kind: genrt.TryStepOpen, Savepoint: "x_o"}},
 				After:  []genrt.TryStep{{SQL: "RELEASE SAVEPOINT x_o", Kind: genrt.TryStepClose, Savepoint: "x_o"}},
@@ -267,7 +267,7 @@ func TestTryBatchKeepsItsValues(t *testing.T) {
 		}
 		// nil is sent as NULL, an empty value as one
 		if got, want := string(res[0].Rows[0][0]), "A|true|0 B|true|0"; got != want {
-			t.Errorf("segmented %v: the statements got %q, want %q", segmented, got, want)
+			t.Errorf("Try blocks %v: the statements got %q, want %q", tries, got, want)
 		}
 		if _, err := pg.Exec(ctx, "ROLLBACK").ReadAll(); err != nil {
 			t.Fatal(err)
@@ -301,11 +301,11 @@ func TestTryBatchDeclinesTransactionModeAfterABlock(t *testing.T) {
 	}
 }
 
-// A segmented batch keeps copies of its statements' arguments, which the caller writes over for the next
+// A batch keeps copies of its statements' arguments, which the caller writes over for the next
 // statement: NULL stays NULL, an empty value empty, and no copy changes when a later one moves the room.
-func TestSegmentedBatchCopiesArguments(t *testing.T) {
+func TestBatchCopiesArguments(t *testing.T) {
 	t.Parallel()
-	b := batchBuilder{segmented: true}
+	b := batchBuilder{}
 	values, formats := [][]byte{[]byte("a"), nil, {}}, []int16{1, 0, 1}
 	b.exec("SELECT 1", values, formats)
 	big := [][]byte{make([]byte, 4096), []byte("b")} // moves bytes and values to larger arrays
@@ -327,8 +327,53 @@ func TestSegmentedBatchCopiesArguments(t *testing.T) {
 	}
 }
 
-// A batch with Try blocks puts its own copy of what is in front of the settings check first, in pipeline mode.
-func TestTryBatchFront(t *testing.T) {
+// A connection keeps the room of a batch builder for the next batch, emptied and with nothing of the batch reachable,
+// unless the batch took more than a connection keeps.
+func TestBatchRecycle(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		stmts int
+		bytes int
+		kept  bool
+	}{
+		{"small", 3, 10, true},
+		{"many statements", maxKeptStmts / 2, 10, true},
+		{"too many statements", maxKeptStmts + 1, 10, false},
+		{"too many bytes", 3, 64<<10 + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var b batchBuilder
+			for range tc.stmts {
+				b.exec("SELECT $1", [][]byte{make([]byte, tc.bytes/tc.stmts+1)}, []int16{1})
+			}
+			room, bytesRoom := b.stmts[:cap(b.stmts)], b.bytes[:cap(b.bytes)]
+			r := b.recycle()
+			if len(r.stmts)+len(r.bytes)+len(r.values)+len(r.formats) != 0 {
+				t.Fatalf("recycled builder is not empty: %d statements", len(r.stmts))
+			}
+			if got := cap(r.stmts) > 0; got != tc.kept {
+				t.Fatalf("room kept: %v, want %v", got, tc.kept)
+			}
+			if !tc.kept {
+				return
+			}
+			for i, st := range room[:tc.stmts] {
+				if st.sql != "" || st.values != nil || st.formats != nil {
+					t.Errorf("statement %d stays reachable: %+v", i, st)
+				}
+			}
+			if !slices.Equal(bytesRoom[:tc.bytes/tc.stmts], make([]byte, tc.bytes/tc.stmts)) {
+				t.Error("the arguments of the batch stay in the room")
+			}
+		})
+	}
+}
+
+// What a batch puts in front of its first operation when the settings check goes there: begin and the check, or the
+// check between a SAVEPOINT and its RELEASE.
+func TestBatchFront(t *testing.T) {
 	t.Parallel()
 	c := &conn{}
 	if !c.RunsTryBlocks() {
@@ -338,8 +383,8 @@ func TestTryBatchFront(t *testing.T) {
 		"BEGIN": {"BEGIN", checkSettings},
 		"":      {"SAVEPOINT " + settingsSavepoint, checkSettings, "RELEASE SAVEPOINT " + settingsSavepoint},
 	} {
-		b := batchBuilder{segmented: true}
-		b.front(c, begin)
+		var b batchBuilder
+		b.front(begin)
 		var got []string
 		for _, s := range b.stmts {
 			got = append(got, s.sql)
