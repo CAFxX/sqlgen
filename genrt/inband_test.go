@@ -17,27 +17,192 @@ import (
 	"testing"
 )
 
-func TestPreparesInbandSeesThroughTheWrappers(t *testing.T) {
+// The marks of this package are found in whatever order they wrap each other.
+func TestMarksOfSeesThroughTheWrappers(t *testing.T) {
 	t.Parallel()
 	base := &mockDriver{}
+	wrap := func(cfg *mockDriverConfig) driver.Driver { return WrapConnector(&mockConnector{cfg: cfg}).Driver() }
 	for _, tc := range []struct {
 		name string
 		d    driver.Driver
-		want bool
+		want driverMarks
 	}{
-		{"a plain driver", base, false},
-		{"no driver", nil, false},
-		{"marked", MarkInbandPreparer(base), true},
-		{"marked, under WrapConnector", WrapConnector(&mockConnector{cfg: &mockDriverConfig{inband: true}}).Driver(),
-			true},
-		{"plain, under WrapConnector", WrapConnector(&mockConnector{cfg: &mockDriverConfig{}}).Driver(), false},
-		{"marked, under MarkWireDriver", MarkWireDriver(MarkInbandPreparer(base)), true},
-		{"a wire driver", MarkWireDriver(base), false},
-		{"too deep", MarkWireDriver(MarkWireDriver(MarkWireDriver(MarkInbandPreparer(base)))), false},
+		{"a plain driver", base, driverMarks{}},
+		{"no driver", nil, driverMarks{}},
+		{"in-band", MarkInbandPreparer(base), driverMarks{inband: true}},
+		{"in-band under WrapConnector", wrap(&mockDriverConfig{inband: true}),
+			driverMarks{wrapped: true, inband: true}},
+		{"WrapConnector under in-band", MarkInbandPreparer(wrap(&mockDriverConfig{})),
+			driverMarks{wrapped: true, inband: true}},
+		{"WrapConnector", wrap(&mockDriverConfig{}), driverMarks{wrapped: true}},
+		{"in-band under wire", MarkWireDriver(MarkInbandPreparer(base)), driverMarks{wire: true, inband: true}},
+		{"wire under in-band", MarkInbandPreparer(MarkWireDriver(base)), driverMarks{wire: true, inband: true}},
+		{"wire", MarkWireDriver(base), driverMarks{wire: true}},
+		{"all three", MarkWireDriver(MarkInbandPreparer(wrap(&mockDriverConfig{}))),
+			driverMarks{wrapped: true, wire: true, inband: true}},
 	} {
-		if got := preparesInband(tc.d); got != tc.want {
-			t.Errorf("%s: preparesInband = %v, want %v", tc.name, got, tc.want)
+		if got := marksOf(tc.d); got != tc.want {
+			t.Errorf("%s: marksOf = %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// markConnector is a connector whose driver is mark applied to its own.
+type markConnector struct {
+	driver.Connector
+	mark func(driver.Driver) driver.Driver
+}
+
+func (c markConnector) Driver() driver.Driver { return c.mark(c.Connector.Driver()) }
+
+// Wherever the in-band mark is among the other wrappers, a pipeline in the caller's transaction keeps its single
+// round trip and its statements their hints, and a pipeline that falls back gives the same reason.
+func TestInbandMarkOrderDoesNotMatter(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	key, desc := MakeVariantKey(1, 0, 0, 0), staticExecDesc(1, "t")
+	inside := WrapConnector(&mockConnector{cfg: &mockDriverConfig{enableWire: true, inband: true}})
+	plain := WrapConnector(&mockConnector{cfg: &mockDriverConfig{enableWire: true}})
+	outside := markConnector{plain, MarkInbandPreparer}
+	for name, conn := range map[string]driver.Connector{"inside WrapConnector": inside, "outside": outside} {
+		db := sql.OpenDB(conn)
+		t.Cleanup(func() { _ = db.Close() })
+		c := NewStmtCache(WithWire(WireRequired), withPromoteThreshold(1))
+		t.Cleanup(func() { _ = c.Close() })
+		var prepares []int
+		for range 2 {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc := NewTxStmtCache(tx)
+			p := NewPipeline(ctx, db, c, tc, true, EnginePostgres)
+			QueueExec(p, desc, key, nil)
+			if err := p.Flush(); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			prepares = append(prepares, p.ops[0].Prepare)
+			_ = tc.Close()
+			_ = tx.Rollback()
+		}
+		// A connection without a transaction of its own takes a PipelineTx inside one the runtime begins.
+		err := RunPipelineTx(ctx, db, c, nil, true, EnginePostgres, nil, nil, func(p *Pipeline) error {
+			QueueExec(p, desc, key, nil)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("%s: PipelineTx: %v", name, err)
+		}
+		if st := c.Stats(); st.WirePipelines != 3 || prepares[1] == 0 || !c.inbandFor(nil) {
+			t.Errorf("%s: hints %v, %+v", name, prepares, st)
+		}
+	}
+	for name, mark := range map[string]func(driver.Driver) driver.Driver{
+		"wire under in-band": func(d driver.Driver) driver.Driver { return MarkInbandPreparer(MarkWireDriver(d)) },
+		"in-band under wire": func(d driver.Driver) driver.Driver { return MarkWireDriver(MarkInbandPreparer(d)) },
+	} {
+		db := sql.OpenDB(markConnector{&mockConnector{cfg: &mockDriverConfig{}}, mark})
+		t.Cleanup(func() { _ = db.Close() })
+		c := NewStmtCache()
+		t.Cleanup(func() { _ = c.Close() })
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := NewPipeline(ctx, db, c, NewTxStmtCache(tx), true, EnginePostgres)
+		QueueExec(p, desc, key, nil)
+		if err := p.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		_ = tx.Rollback()
+		if st := c.Stats(); st.FallbackReasons[FallbackUserTx] != 1 {
+			t.Errorf("%s: fallback reasons %v", name, st.FallbackReasons)
+		}
+	}
+}
+
+// A pipeline counts each statement once, also when its batch was rendered and then declined, or rendered again:
+// as many uses as on a pool of *sql.Stmt handles, where only the sequential run counts.
+func TestInbandDeclinedPipelineCountsOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	key, desc := MakeVariantKey(1, 0, 0, 0), staticExecDesc(1, "t")
+	decline := func(context.Context, []PipelineOp) error { return NotApplicable(FallbackOther, "declined") }
+	run := func(t *testing.T, inband, inTx, noOp bool) (CacheStats, int64) {
+		cfg := &mockDriverConfig{enableWire: true, inband: inband, wireHandler: decline}
+		db := newMockDB(t, cfg)
+		c := NewStmtCache()
+		t.Cleanup(func() { _ = c.Close() })
+		var tc *TxStmtCache
+		if inTx {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			tc = NewTxStmtCache(tx)
+		}
+		p := NewPipeline(ctx, db, c, tc, true, EnginePostgres)
+		if noOp {
+			p.QueueExecNoop() // the batch is a copy of the pipeline's operations
+		}
+		QueueExec(p, desc, key, nil)
+		if err := p.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.wireCalls.Load() != 1 {
+			t.Fatalf("the batch was offered %d times", cfg.wireCalls.Load())
+		}
+		return c.Stats(), cfg.hinted.Load()
+	}
+	for _, inTx := range []bool{false, true} {
+		for _, noOp := range []bool{false, true} {
+			stmt, _ := run(t, false, inTx, noOp)
+			inband, hinted := run(t, true, inTx, noOp)
+			if stmt != inband || hinted != 0 {
+				t.Errorf("in a transaction %v, with a NoOp %v: hinted %d\n*sql.Stmt %+v\nin-band   %+v",
+					inTx, noOp, hinted, stmt, inband)
+			}
+		}
+	}
+
+	c := NewStmtCache()
+	t.Cleanup(func() { _ = c.Close() })
+	c.inbandFor(newMockDB(t, &mockDriverConfig{inband: true}))
+	ops := []PipelineOp{{key: key, stmtID: 1, Desc: desc, Decorators: OpDecorators{AssertRows: -1}}}
+	var stats [2]CacheStats
+	for i := range 2 { // as a batch is rendered again after its parameter types were looked up again
+		if err := renderPipelineBatch(ctx, nil, DialectDollar, c, nil, ops); err != nil {
+			t.Fatal(err)
+		}
+		stats[i] = c.Stats()
+	}
+	if stats[0] != stats[1] || stats[0].Misses != 1 || ops[0].SQL != BuildComposedSQL(desc, nil, DialectDollar) {
+		t.Fatalf("one statement rendered twice: %q, %+v, then %+v", ops[0].SQL, stats[0], stats[1])
+	}
+}
+
+// A cache whose first use is a pipeline knows it prepares in-band, and a hot statement's hint is the bound.
+func TestInbandFirstUseIsAPipeline(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newInbandFixture(t, true, WithMaxPreparedStmts(48))
+	key, desc := MakeVariantKey(1, 0, 0, 0), staticExecDesc(1, "t")
+	for range 3 {
+		p := NewPipeline(ctx, f.db, f.c, nil, true, EnginePostgres)
+		QueueExec(p, desc, key, nil)
+		if err := p.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := f.c.Stats(); len(f.prepares) != 3 || f.prepares[0] != 0 || f.prepares[1] != 48 || st.Promotions != 1 {
+		t.Fatalf("hints %v, %+v", f.prepares, st)
+	}
+	if _, err := f.c.Exec(ctx, f.db, nil, true, key, 1, 0, 0, nil, DialectDollar, desc, &RenderInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if h := f.cfg.hint.Load(); h != 48 {
+		t.Fatalf("PrepareHint %d, want the bound 48", h)
 	}
 }
 
@@ -140,14 +305,25 @@ func inbandWorkload(t *testing.T, rng *rand.Rand, history *[]string) CacheStats 
 				t.Fatalf("in-band resolve: statement %v, error %v", inMS, err)
 			}
 		}
-		if want := BuildComposedSQL(descs[i], &RenderInput{}, DialectDollar); text != want {
+		sentA := stmtText
+		if ms != nil {
+			sentA = ms.text
+		}
+		// A stale statement's replacement texts differ between the caches: they are unique per process.
+		if want := BuildComposedSQL(descs[i], &RenderInput{}, DialectDollar); unreplaced(text) != want {
 			t.Fatalf("in-band text %q, want %q", text, want)
 		}
-		if ms == nil && stmtText != text {
-			t.Fatalf("texts differ: %q and %q", stmtText, text)
+		if unreplaced(sentA) != unreplaced(text) {
+			t.Fatalf("texts differ: %q and %q", sentA, text)
 		}
 		if hot := ms != nil; (prepare > 0) != hot || prepare != 0 && prepare != maxPrep {
 			t.Fatalf("prepared statement %v, in-band hint %d (bound %d)", hot, prepare, maxPrep)
+		}
+		if rng.IntN(12) == 0 { // the statement went stale
+			*history = append(*history, "  stale")
+			stale := staleErr{state: "0A000", msg: stalePlanMsg, Routine: pgRoutine("0A000")}
+			stmt.replaceStale(nil, keys[i], ms, stmtText, stale, descs[i], DialectDollar, &RenderInput{})
+			inband.replaceStale(nil, keys[i], nil, text, stale, descs[i], DialectDollar, &RenderInput{})
 		}
 		_ = ms.Release()
 		if a, b := stmt.Stats(), inband.Stats(); a != b {
@@ -175,6 +351,12 @@ func inbandWorkload(t *testing.T, rng *rand.Rand, history *[]string) CacheStats 
 	return st
 }
 
+// unreplaced is text without the marker of a stale statement's replacement.
+func unreplaced(text string) string {
+	sql, _, _ := strings.Cut(text, replanMarker)
+	return sql
+}
+
 func TestPropertyInbandHotnessMatchesPreparedStatements(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(2026, 12))
@@ -187,13 +369,15 @@ func TestPropertyInbandHotnessMatchesPreparedStatements(t *testing.T) {
 			total.Demotions += st.Demotions
 			total.Evictions += st.Evictions
 			total.RejectedAdmits += st.RejectedAdmits
+			total.Invalidations += st.Invalidations
 		})
 		if !ok {
 			t.Fatalf("run %d, last steps:\n%s", run, strings.Join(history[max(0, len(history)-20):], "\n"))
 		}
 	}
 	// The workloads reach every transition the two modes must agree on.
-	if total.Promotions == 0 || total.Demotions == 0 || total.Evictions == 0 || total.RejectedAdmits == 0 {
+	if total.Promotions == 0 || total.Demotions == 0 || total.Evictions == 0 || total.RejectedAdmits == 0 ||
+		total.Invalidations == 0 {
 		t.Fatalf("the workloads miss a transition: %+v", total)
 	}
 }
@@ -309,7 +493,8 @@ func TestInbandNeverPreparesOnThePool(t *testing.T) {
 			if inband {
 				// Only the first call of each statement is cold (it is promoted by the second): its other 23
 				// sequential calls and all 8 pipeline statements are hot.
-				if prepares != 0 || hinted != 23*n || hot != 8*n || f.cfg.openStmts.Load() != 0 {
+				if prepares != 0 || hinted != 23*n || f.cfg.hint.Load() != 32 || hot != 8*n ||
+					f.cfg.openStmts.Load() != 0 {
 					t.Fatalf("prepared %d, hinted %d, hot pipeline statements %d, open %d",
 						prepares, hinted, hot, f.cfg.openStmts.Load())
 				}

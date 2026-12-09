@@ -52,7 +52,7 @@ func (p *Pipeline) QueueExec(
 		},
 		execSeq: func(ctx context.Context, pl *Pipeline, op *PipelineOp) error {
 			shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-			res, err := pl.cache.exec(ctx, pl.db, pl.txCache, pl.usePrepared, op.key, op.stmtID, shapeTag, 0, op.fastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
+			res, err := pl.cache.exec(ctx, pl.db, pl.txCache, pl.usePrepared, op.counted, op.key, op.stmtID, shapeTag, 0, op.fastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
 			if err != nil {
 				fut.err = err
 				op.Err = err
@@ -194,7 +194,7 @@ func QueueRow[T any](
 				return nil
 			}
 			shapeTag := ComputeBatchShapeTag(op.Input.ColMask, op.Input.FlagMask)
-			row, ms, err := pl.cache.queryRow(ctx, pl.db, pl.txCache, pl.usePrepared, op.key, op.stmtID, shapeTag, 0, op.fastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
+			row, ms, err := pl.cache.queryRow(ctx, pl.db, pl.txCache, pl.usePrepared, op.counted, op.key, op.stmtID, shapeTag, 0, op.fastSlot, pl.dialect, op.Desc, &op.Input, op.Args...)
 			if err != nil {
 				fut.err = err
 				op.Err = err

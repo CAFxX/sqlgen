@@ -268,6 +268,9 @@ type PipelineOp struct {
 	// unprepared is set on an operation of a pipeline whose view asked for no prepared statements
 	// (WithPrepared(false)): it is never hot.
 	unprepared bool
+	// counted is set once touch counted a use of the statement for the cache's policy: a batch rendered again,
+	// or run on the sequential path after a driver declined it, is the same use (peek).
+	counted bool
 	// nRefs is the number of forwarded values among Args (BindForwarded).
 	nRefs int
 	// described is the cached description of the parameter types the operation was last rendered with, nil

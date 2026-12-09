@@ -265,7 +265,7 @@ func (c *StmtCache) inbandFor(db *sql.DB) bool {
 		return m == modeInband
 	}
 	m := modeStmt
-	if preparesInband(db.Driver()) {
+	if marksOf(db.Driver()).inband {
 		m = modeInband
 	}
 	c.mode.CompareAndSwap(modeUnknown, m)
@@ -283,16 +283,23 @@ func (c *StmtCache) withHint(ctx context.Context, prepare int) context.Context {
 // touch is resolve for a plain operation of a pipeline, whose connection runs it: it never prepares on the
 // pool. It returns the text to send and PipelineOp.Prepare, or ok false when the caller renders the text.
 //
-// When the cache prepares in-band it counts, admits and promotes exactly as resolve does for a sequential call.
-// Otherwise the connection runs the statement unprepared, and counting it would only make the sequential path
-// prepare on the pool (a round trip each) statements it may never run: the cache is only read, for the text a
-// sequential call cached, its stale replacement (replaceStale) included. Safe on a nil cache.
+// When the cache prepares in-band it counts, admits and promotes exactly as resolve does for a sequential call,
+// once per operation (op.counted). Otherwise the connection runs the statement unprepared, and counting it would
+// only make the sequential path prepare on the pool (a round trip each) statements it may never run: the cache is
+// only read, for the text a sequential call cached, its stale replacement (replaceStale) included. Safe on a nil
+// cache.
 func (c *StmtCache) touch(op *PipelineOp, dialect Dialect) (text string, prepare int, ok bool) {
 	in := &op.Input
 	if c != nil && c.mode.Load() == modeInband {
-		shapeTag := ComputeBatchShapeTag(in.ColMask, in.FlagMask)
-		_, text, prepare, err := c.resolve(context.Background(), nil, nil, !op.unprepared, op.key, op.stmtID, shapeTag,
-			0, nil, dialect, op.Desc, in)
+		var err error
+		if op.counted {
+			text, prepare, err = c.peek(!op.unprepared, op.key, dialect, op.Desc, in)
+		} else {
+			shapeTag := ComputeBatchShapeTag(in.ColMask, in.FlagMask)
+			_, text, prepare, err = c.resolve(context.Background(), nil, nil, !op.unprepared, op.key, op.stmtID, shapeTag,
+				0, nil, dialect, op.Desc, in)
+			op.counted = err == nil
+		}
 		return text, prepare, err == nil
 	}
 	if op.Desc != nil && op.Desc.StaticSQL != "" && in.ColMask == 0 && in.FlagMask == 0 {
@@ -312,6 +319,61 @@ func (c *StmtCache) touch(op *PipelineOp, dialect Dialect) (text string, prepare
 		return e.text, 0, true
 	}
 	return "", 0, false
+}
+
+// peek is resolve on a cache that prepares in-band, for a use of the statement that touch counted already: it
+// returns the text and PrepareHint and changes nothing, so that the use is not counted twice.
+func (c *StmtCache) peek(usePrepared bool, key VariantKey, dialect Dialect, desc *QueryDescriptor, in *RenderInput,
+) (string, int, error) {
+	if c.closed.Load() {
+		return "", 0, errors.New("sqlgen: statement cache is closed")
+	}
+	exact := key.isExact()
+	var sqlStr string
+	var h uint64
+	if exact {
+		h = key.hash()
+	} else {
+		sqlStr = BuildComposedSQL(desc, in, dialect)
+		h = hashString(sqlStr)
+	}
+	sh := &c.shards[h&(numCacheShards-1)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if e := sh.lookupLocked(exact, key, sqlStr); e != nil {
+		if usePrepared && !c.unprepared && e.hot() {
+			return e.text, c.globalMaxPrep, nil
+		}
+		return e.text, 0, nil
+	}
+	if exact {
+		sqlStr = BuildComposedSQL(desc, in, dialect)
+	}
+	return sh.textLocked(sqlStr), 0, nil
+}
+
+// resolveUse is resolve for a statement of a pipeline run on the sequential path: peek when touch counted the
+// use already (counted, set on the cache's in-band mode only), resolve otherwise.
+func (c *StmtCache) resolveUse(
+	ctx context.Context,
+	db *sql.DB,
+	txCache *TxStmtCache,
+	usePrepared bool,
+	counted bool,
+	key VariantKey,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+	dialect Dialect,
+	desc *QueryDescriptor,
+	in *RenderInput,
+) (*ManagedStmt, string, int, error) {
+	if counted {
+		text, prepare, err := c.peek(usePrepared, key, dialect, desc, in)
+		return nil, text, prepare, err
+	}
+	return c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 }
 
 // resolve looks up or renders a statement variation in the two-tier cache without closure allocations. It
@@ -465,7 +527,7 @@ func (c *StmtCache) Query(
 		}
 		defer txCache.leave()
 	}
-	return c.query(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	return c.query(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
 }
 
 // query is Query for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
@@ -474,6 +536,7 @@ func (c *StmtCache) query(
 	db *sql.DB,
 	txCache *TxStmtCache,
 	usePrepared bool,
+	counted bool,
 	key VariantKey,
 	stmtID uint32,
 	shapeTag uint64,
@@ -487,7 +550,7 @@ func (c *StmtCache) query(
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
-	ms, sqlStr, prepare, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, prepare, err := c.resolveUse(ctx, db, txCache, usePrepared, counted, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
@@ -564,7 +627,7 @@ func (c *StmtCache) QueryRow(
 		}
 		defer txCache.leave()
 	}
-	return c.queryRow(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	return c.queryRow(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
 }
 
 // queryRow is QueryRow for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
@@ -573,6 +636,7 @@ func (c *StmtCache) queryRow(
 	db *sql.DB,
 	txCache *TxStmtCache,
 	usePrepared bool,
+	counted bool,
 	key VariantKey,
 	stmtID uint32,
 	shapeTag uint64,
@@ -586,7 +650,7 @@ func (c *StmtCache) queryRow(
 	if err := txCache.refusal(); err != nil {
 		return nil, nil, err
 	}
-	ms, sqlStr, prepare, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, prepare, err := c.resolveUse(ctx, db, txCache, usePrepared, counted, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, nil, txCache.offTx(desc.dbEngine(), err)
 	}
@@ -659,7 +723,7 @@ func (c *StmtCache) Exec(
 		}
 		defer txCache.leave()
 	}
-	return c.exec(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
+	return c.exec(ctx, db, txCache, usePrepared, false, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in, args...)
 }
 
 // exec is Exec for a statement whose transaction, if it has one, already admitted it (a pipeline run's).
@@ -668,6 +732,7 @@ func (c *StmtCache) exec(
 	db *sql.DB,
 	txCache *TxStmtCache,
 	usePrepared bool,
+	counted bool,
 	key VariantKey,
 	stmtID uint32,
 	shapeTag uint64,
@@ -681,7 +746,7 @@ func (c *StmtCache) exec(
 	if err := txCache.refusal(); err != nil {
 		return nil, err
 	}
-	ms, sqlStr, prepare, err := c.resolve(ctx, db, txCache, usePrepared, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
+	ms, sqlStr, prepare, err := c.resolveUse(ctx, db, txCache, usePrepared, counted, key, stmtID, shapeTag, batchSize, fastSlot, dialect, desc, in)
 	if err != nil {
 		return nil, txCache.offTx(desc.dbEngine(), err)
 	}

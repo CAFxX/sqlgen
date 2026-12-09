@@ -169,6 +169,7 @@ type mockDriverConfig struct {
 	queryCalls     atomic.Int64
 	wireCalls      atomic.Int64
 	hinted         atomic.Int64 // statements run with a PrepareHint in their context
+	hint           atomic.Int64 // the latest such hint
 	inband         bool         // the driver is marked with MarkInbandPreparer
 	prepareDelay   time.Duration
 	prepareHook    func(query string)                           // optional; runs inside PrepareContext before fault injection
@@ -302,8 +303,9 @@ func (c *mockConn) QueryContext(ctx context.Context, query string, args []driver
 }
 
 func (c *mockConn) noteHint(ctx context.Context) {
-	if PrepareHint(ctx) > 0 {
+	if h := PrepareHint(ctx); h > 0 {
 		c.cfg.hinted.Add(1)
+		c.cfg.hint.Store(int64(h))
 	}
 }
 

@@ -173,22 +173,28 @@ type inbandDriver struct{ driver.Driver }
 // connection; a driver that ignores the hint only runs slower.
 func MarkInbandPreparer(d driver.Driver) driver.Driver { return inbandDriver{d} }
 
-// preparesInband reports whether d, a *sql.DB's driver, was marked with MarkInbandPreparer, under the other
-// wrappers of this package.
-func preparesInband(d driver.Driver) bool {
-	for range 3 { // inbandDriver, markedDriver and wrappedDriver, at most once each
+// driverMarks are the wrappers of this package found on a *sql.DB's driver.Driver.
+type driverMarks struct {
+	wrapped bool // WrapConnector: transactions can carry batches
+	wire    bool // MarkWireDriver: a wire driver that runs batches only in transactions of its own
+	inband  bool // MarkInbandPreparer
+}
+
+// marksOf returns the marks on d, in whatever order they wrap each other.
+func marksOf(d driver.Driver) (m driverMarks) {
+	for range 3 { // each wrapper at most once
 		switch v := d.(type) {
 		case inbandDriver:
-			return true
+			m.inband, d = true, v.Driver
 		case markedDriver:
-			d = v.Driver
+			m.wire, d = true, v.Driver
 		case *wrappedDriver:
-			d = v.base
+			m.wrapped, d = true, v.base
 		default:
-			return false
+			return m
 		}
 	}
-	return false
+	return m
 }
 
 type prepareHintKey struct{}
