@@ -251,19 +251,15 @@ func readmeBlock(name string) *regexp.Regexp {
 }
 
 // annotationDiff is how the README shows the trace of another outcome of the same transaction without repeating it:
-// the lines of its comments that differ from those of the trace of base, as a diff. The statements are the same, so
-// the rest of the script is too, except that a statement that ran in one outcome is commented out ("-- ") in the
-// other, which its own comment says; that is checked here, so that the diff cannot hide a change of the SQL.
+// the lines of its comments that differ from those of the trace of base, as a diff. Every statement is sent whatever
+// its outcome, so the SQL is the same and only the comments differ; that is checked here, so that the diff cannot
+// hide a change of the SQL.
 func annotationDiff(t *testing.T, base, other string) string {
 	t.Helper()
 	baseLines := strings.Split(strings.TrimSuffix(durations.ReplaceAllString(base, "D"), "\n"), "\n")
 	otherLines := strings.Split(strings.TrimSuffix(durations.ReplaceAllString(other, "D"), "\n"), "\n")
 	if len(baseLines) != len(otherLines) {
 		t.Fatalf("%d and %d lines: not the same statements:\n%s\n%s", len(baseLines), len(otherLines), base, other)
-	}
-	uncomment := func(l string) string {
-		indent := l[:len(l)-len(strings.TrimLeft(l, " "))]
-		return indent + strings.TrimPrefix(strings.TrimLeft(l, " "), "-- ")
 	}
 	var diff strings.Builder
 	for i, b := range baseLines {
@@ -272,7 +268,7 @@ func annotationDiff(t *testing.T, base, other string) string {
 		case b == o:
 		case strings.HasPrefix(strings.TrimSpace(b), "/*") && strings.HasPrefix(strings.TrimSpace(o), "/*"):
 			diff.WriteString("-" + b + "\n+" + o + "\n")
-		case uncomment(b) != uncomment(o):
+		default:
 			t.Fatalf("line %d is not the same SQL in both traces:\n%s\n%s", i+1, b, o)
 		}
 	}
@@ -335,7 +331,14 @@ func checkSale(t *testing.T, tr *sqlgen.Trace, sc sale) {
 	if tr.Kind != sqlgen.TracePipelineTx || tr.Tx != sqlgen.TxCommitted || tr.Err != nil || len(tr.Statements) != 6 {
 		t.Fatalf("%s: want a committed PipelineTx of 6 statements:\n%s", sc.name, tr)
 	}
+	note, skipped := "skipped, not sent", 0 // how the rendering says a statement was skipped
+	if tr.Wire {
+		note = "skipped (gate false)"
+	}
 	for i, st := range tr.Statements {
+		if st.Skipped {
+			skipped++
+		}
 		failed := sc.name == "short" && i == 0 // the assertion the Try block catches
 		switch {
 		case st.Branch != saleBranches[i], st.Skipped == sc.ran[i]:
@@ -348,6 +351,9 @@ func checkSale(t *testing.T, tr *sqlgen.Trace, sc sale) {
 		case strings.HasPrefix(st.Name, "myq.") && strings.Contains(st.SQL, "current_setting"):
 			t.Fatalf("%s: statement %d shows another engine's gate:\n%s", sc.name, i, tr)
 		}
+	}
+	if got := strings.Count(tr.String(), note); got != skipped {
+		t.Fatalf("%s: %d statements say %q, want %d:\n%s", sc.name, got, note, skipped, tr)
 	}
 }
 
