@@ -17,8 +17,8 @@
 #
 # job                             budget
 test                               120  # recorded 34
-race                               120  # recorded 53 (typical 53 to 60)
-race-sqlite                        120  # recorded 43
+race                               120  # recorded 60 (typical 53 to 60)
+race-sqlite                        120  # recorded 48 (43 to 48; once 244 s, 117 s of them the cache restore of 629 MB)
 engines-postgres15                 120  # recorded 44
 engines-postgres18-integration         120  # recorded 55 (typical 51)
 engines-postgres18-integration-pgxwire 120  # recorded 69 (typical 32 to 45)
