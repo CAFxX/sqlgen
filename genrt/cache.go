@@ -324,6 +324,25 @@ func (c *StmtCache) touch(op *PipelineOp, dialect Dialect) (text string, prepare
 	return "", 0, false
 }
 
+// renderedHint is PipelineOp.Prepare for an operation whose text the runtime renders for the batch (gated, with
+// forwarded values, a gated multi-row INSERT): the bound when the statement the rendering starts from is hot, 0
+// otherwise. It only reads the cache: the operation's input carries the batch's own parts (gates, predicates),
+// so resolving it would cache the rendering's text for the plain statement's key, and the sequential path of a
+// batch that falls back counts the use itself. A rendered use therefore does not count towards making the
+// statement hot; its plain uses (sequential or pipelined) do.
+func (c *StmtCache) renderedHint(op *PipelineOp) int {
+	if c == nil || c.mode.Load() != modeInband || c.unprepared || op.unprepared || !op.key.isExact() {
+		return 0
+	}
+	sh := &c.shards[op.key.hash()&(numCacheShards-1)]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if e := sh.byKey[op.key]; e != nil && e.hot() {
+		return c.globalMaxPrep
+	}
+	return 0
+}
+
 // peek is resolve on a cache that prepares in-band, for a use of the statement that touch counted already: it
 // returns the text and PrepareHint and changes nothing, so that the use is not counted twice.
 func (c *StmtCache) peek(usePrepared bool, key VariantKey, dialect Dialect, desc *QueryDescriptor, in *RenderInput,

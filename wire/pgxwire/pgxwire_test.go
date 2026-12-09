@@ -697,7 +697,14 @@ func TestCanceledContextDiscardsTheConnection(t *testing.T) {
 		}
 		cdb := sql.OpenDB(pgxwire.Connector(cfg))
 		defer cdb.Close()
+		touch := func(p *genrt.Pipeline) error { k.Upd(p, 0, 1); return nil }
+		for range 2 { // the update is prepared on the connection, and sent prepared in the batch cut off
+			if err := k.tx(context.Background(), cdb, nil, nil, touch); err != nil {
+				t.Fatal(err)
+			}
+		}
 		err = k.tx(ctx2, cdb, nil, nil, func(p *genrt.Pipeline) error {
+			_ = touch(p)
 			p.QueueExec(5, sleepDesc(), genrt.RenderInput{}, genrt.MakeVariantKey(5, 0, 0, 0), nil, args(), nil)
 			return nil
 		})
@@ -709,6 +716,13 @@ func TestCanceledContextDiscardsTheConnection(t *testing.T) {
 		}
 		poolIdle(t, cdb)
 		poolIdle(t, db)
+		// the connection went with its prepared statements: the next one prepares the update afresh
+		if err := k.tx(context.Background(), cdb, nil, nil, touch); err != nil {
+			t.Fatal(err)
+		}
+		if held := checkPrepared(t, ctxT(t), cdb, 256); len(held) != 1 {
+			t.Fatalf("the new connection holds %v", held)
+		}
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 20}, {3, 30}})
 	})
 }
