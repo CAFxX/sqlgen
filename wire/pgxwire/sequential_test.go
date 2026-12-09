@@ -584,10 +584,12 @@ func TestSequentialLargeArgument(t *testing.T) {
 				t.Fatalf("%d bytes in %d turns", size, turns)
 			}
 		}
-		// declined before it is sent (a DateStyle results are not read in), it is not kept either
-		if _, err := db.ExecContext(ctx, "SET DateStyle = 'German'"); err != nil {
+		// declined before it is sent (settings known not to allow exact results: the first call found out), it is not
+		// kept either
+		if _, err := db.ExecContext(ctx, "SET extra_float_digits = 0"); err != nil {
 			t.Fatal(err)
 		}
+		call(1 << 17)
 		call(1 << 17)
 		// a failing exec run in-band returns the server's error
 		fails := stmtDesc("FailingExec", "SELECT 1 / (", "::int - 1)", 1)
