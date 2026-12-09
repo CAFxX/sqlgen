@@ -487,7 +487,7 @@ func TestObserveInTx(t *testing.T) {
 			tr.Units[0].Err != nil {
 			t.Fatalf("err %v, trace:\n%s", err, tr)
 		}
-		if !strings.HasSuffix(strings.TrimSpace(tr.String()), "ROLLBACK") || !maps.Equal(snapshot(t, db), before) {
+		if !strings.HasSuffix(strings.TrimSpace(tr.String()), "ROLLBACK;") || !maps.Equal(snapshot(t, db), before) {
 			t.Fatalf("a rolled back transaction left its mark:\n%s", tr)
 		}
 	})
@@ -737,25 +737,37 @@ func TestObserveRendering(t *testing.T) {
 		return stop
 	})
 	_ = q.PipelineTx(ctx, nil, func(p *a.Pipeline) error { p.Touch("o", 1); p.Abort(stop); return nil })
-	want := `call a.GetItem: 1 statement, D
-  SELECT id, name FROM items WHERE id = ?  [1 row, args 1]
-call a.GetItem: 1 statement, D, error: sql: no rows in result set
-  SELECT id, name FROM items WHERE id = ?  [0 rows, args 99, error: sql: no rows in result set]
-Pipeline: one statement at a time (not-wire-connection), 3 statements, committed, D
-  BEGIN
-  a.Touch: UPDATE items SET name = ? WHERE id = ?  [1 row, args "n", 2]
-  a.GetItem: SELECT id, name FROM items WHERE id = ?  [0 rows, args 99]
-  a.Touch  [If, skipped]
-  COMMIT
-InTx: 1 unit, rolled back, D, error: stop here
-  BEGIN
-  call a.Touch: 1 statement, D
-    UPDATE items SET name = ? WHERE id = ?  [1 row, args "m", 3]
-  ROLLBACK
-PipelineTx: one statement at a time (not-wire-connection), 1 statement, rolled back, D, error: stop here
-  BEGIN
-  a.Touch: UPDATE items SET name = ? WHERE id = ?  [1 row, args "o", 1]
-  ROLLBACK
+	want := `/* call a.GetItem: 1 statement, D */
+  /* 1 row */
+  SELECT id, name FROM items WHERE id = ?;
+  /* args: $1=1 */
+/* call a.GetItem: 1 statement, D, error: sql: no rows in result set */
+  /* 0 rows, error: sql: no rows in result set */
+  SELECT id, name FROM items WHERE id = ?;
+  /* args: $1=99 */
+/* Pipeline: sequential (not-wire-connection), 3 statements, committed, D */
+BEGIN;
+  /* a.Touch: 1 row */
+  UPDATE items SET name = ? WHERE id = ?;
+  /* args: $1="n", $2=2 */
+  /* a.GetItem: 0 rows */
+  SELECT id, name FROM items WHERE id = ?;
+  /* args: $1=99 */
+  /* a.Touch: If, skipped */
+COMMIT;
+/* InTx: 1 unit, rolled back, D, error: stop here */
+BEGIN;
+  /* call a.Touch: 1 statement, D */
+    /* 1 row */
+    UPDATE items SET name = ? WHERE id = ?;
+    /* args: $1="m", $2=3 */
+ROLLBACK;
+/* PipelineTx: sequential (not-wire-connection), 1 statement, rolled back, D, error: stop here */
+BEGIN;
+  /* a.Touch: 1 row */
+  UPDATE items SET name = ? WHERE id = ?;
+  /* args: $1="o", $2=1 */
+ROLLBACK;
 `
 	// whether a statement ran prepared follows the statement cache's promotion (TestObserveCallPrepared)
 	if got := strings.ReplaceAll(render(), ", prepared", ""); got != want {
@@ -790,15 +802,17 @@ func TestTraceToSerializesWrites(t *testing.T) {
 	}
 	wg.Wait()
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	if len(lines) != 2*workers*each {
-		t.Fatalf("%d lines written, want %d", len(lines), 2*workers*each)
+	const perTrace = 4 // the header, the statement's comment, the statement, its arguments
+	if len(lines) != perTrace*workers*each {
+		t.Fatalf("%d lines written, want %d", len(lines), perTrace*workers*each)
 	}
 	seen := map[string]bool{}
-	for i := 0; i < len(lines); i += 2 { // a header, then its statement: never another trace's line between them
-		name, _, _ := strings.Cut(strings.SplitN(lines[i+1], `args "`, 2)[1], `"`)
-		if !strings.HasPrefix(lines[i], "call a.Touch: 1 statement, ") ||
-			!strings.HasPrefix(lines[i+1], "  UPDATE items") || seen[name] {
-			t.Fatalf("lines %d-%d interleaved or repeated:\n%s\n%s", i, i+1, lines[i], lines[i+1])
+	for i := 0; i < len(lines); i += perTrace { // a whole trace: never another trace's line between its lines
+		name, _, _ := strings.Cut(strings.SplitN(lines[i+3], `args: $1="`, 2)[1], `"`)
+		rowNote := lines[i+1] == "  /* 1 row */" || lines[i+1] == "  /* 1 row, prepared */"
+		if !strings.HasPrefix(lines[i], "/* call a.Touch: 1 statement, ") || !rowNote ||
+			!strings.HasPrefix(lines[i+2], "  UPDATE items") || seen[name] {
+			t.Fatalf("lines %d-%d interleaved or repeated:\n%s", i, i+3, strings.Join(lines[i:i+perTrace], "\n"))
 		}
 		seen[name] = true
 	}
