@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -162,7 +163,7 @@ func TestChunkRunGroupsAreBoundedAndInOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := run.Finish(); err != nil {
+		if err := run.Commit(); err != nil {
 			t.Fatal(err)
 		}
 		run.Close()
@@ -383,11 +384,16 @@ var chunkSelDesc = &QueryDescriptor{
 	engine: EnginePostgres,
 }
 
-func scanInt64(rs RowScanner, dst *int64) error { return rs.Scan(dst) }
+// scanFunc is what QueryChunk takes of a statement that selects one int64 column.
+type scanFunc = func(rs RowScanner, dst *int64, colMask, flagMask uint64) error
+
+func scanFails(RowScanner, *int64, uint64, uint64) error { return errChunk }
+
+func scanInt64(rs RowScanner, dst *int64, _, _ uint64) error { return rs.Scan(dst) }
 
 // queryChunks runs n chunks of a SELECT, as a generated slice method does.
 func queryChunks(
-	ctx context.Context, db *sql.DB, cache *StmtCache, caller *TxStmtCache, n int, scan func(RowScanner, *int64) error,
+	ctx context.Context, db *sql.DB, cache *StmtCache, caller *TxStmtCache, n int, scan scanFunc,
 ) ([]int64, error) {
 	var run ChunkRun
 	err := run.Begin(ctx, db, cache, caller, true, EnginePostgres, chunkSelDesc, 0, n)
@@ -402,7 +408,7 @@ func queryChunks(
 			return nil, err
 		}
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -463,10 +469,10 @@ func TestQueryChunk(t *testing.T) {
 		twoRows := [][]driver.Value{{int64(1)}, {int64(2)}}
 		for name, c := range map[string]struct {
 			cfg  *mockDriverConfig
-			scan func(RowScanner, *int64) error
+			scan scanFunc
 		}{
 			"query": {&mockDriverConfig{failQuery: errChunk}, scanInt64},
-			"scan":  {&mockDriverConfig{rowsData: twoRows}, func(RowScanner, *int64) error { return errChunk }},
+			"scan":  {&mockDriverConfig{rowsData: twoRows}, scanFails},
 			"rows":  {&mockDriverConfig{rowsData: twoRows, failRowsNextAt: 2, failRowsNext: errChunk}, scanInt64},
 		} {
 			db, cache := newChunkDB(t, c.cfg)
@@ -507,7 +513,7 @@ func TestQueryChunk(t *testing.T) {
 			return feedRows(ctx, cfg, &seen, ops)
 		}
 		db, cache := newChunkDB(t, cfg)
-		failing := func(rs RowScanner, dst *int64) error {
+		failing := func(rs RowScanner, dst *int64, _, _ uint64) error {
 			if err := rs.Scan(dst); err != nil || *dst < 10 {
 				return err
 			}
@@ -802,5 +808,27 @@ func TestChunkRunGroupsClosedByPayloadShareOneTransaction(t *testing.T) {
 	}
 	if got := callsOf(cfg); got != (chunkCalls{begin: 1, rollback: 1, wire: 2}) {
 		t.Fatalf("calls = %+v, want the first group rolled back and the third never sent", got)
+	}
+}
+
+// A queued chunk keeps what generated code sets of its RenderInput, in copies of the call's own arrays: the fields
+// of RenderInput are all carried (pipeline-only ones aside, which the pipeline sets), so that a field added to it is
+// not silently dropped from the chunks of a batch.
+func TestRenderInputDetached(t *testing.T) {
+	t.Parallel()
+	in := RenderInput{
+		ColMask: 5, FlagMask: 6, OrderSpec: 7, HasSeek: true,
+		SliceLens: []int{1, 2}, TupleLens: []int{3}, Subs: make([]Query, 2),
+	}
+	got := in.detached()
+	if !reflect.DeepEqual(got, in) {
+		t.Fatalf("detached = %+v, want %+v", got, in)
+	}
+	got.SliceLens[0], got.TupleLens[0] = 9, 9
+	if in.SliceLens[0] != 1 || in.TupleLens[0] != 3 {
+		t.Fatalf("detached shares its arrays with the call's: %+v", in)
+	}
+	if n := reflect.TypeFor[RenderInput]().NumField(); n != 9 {
+		t.Fatalf("RenderInput has %d fields: detached must carry the new ones (or the pipeline sets them)", n)
 	}
 }

@@ -112,9 +112,9 @@ func (t *Turns) Await(tb testing.TB, mark int, words ...string) int64 {
 	for {
 		t.mu.Lock()
 		for ; mark < len(t.ended); mark++ {
-			if t.ended[mark].names(words...) {
+			if tx := t.ended[mark]; tx.names(words...) {
 				t.mu.Unlock()
-				return t.ended[mark].turns
+				return tx.turns // copied under the lock: a connection appends to t.ended meanwhile
 			}
 		}
 		if t.more == nil {

@@ -53,12 +53,22 @@ func forEachFuzzEngine(t *testing.T, fn func(t *testing.T, e engine, db *sql.DB)
 }
 
 // forEachFuzzServer is forEachFuzzEngine without the databases (see forEachServer).
+//
+// On pgxwire pools (PG_POOL=pgxwire) the PostgreSQL-protocol engines and SQLite run nothing here: the "-wire" runs
+// below are the runs on those pools, and SQLite's does not depend on them, so a run on pgxwire pools would only
+// repeat the runs of the default pools (which are most of the suite's time).
 func forEachFuzzServer(t *testing.T, fn func(t *testing.T, e engine)) {
 	t.Helper()
 	forEachServer(t, func(t *testing.T, e engine) {
+		if pgxwirePools && e.isPG() {
+			t.Skip("the -wire run of the default pools is this run")
+		}
 		t.Parallel()
 		fn(t, e)
 	})
+	if pgxwirePools {
+		return
+	}
 	// The PostgreSQL-protocol engines once more through pgxwire's connector, whose connections encode arguments
 	// and scan results themselves (the single-round-trip pipeline driver).
 	for _, e := range engines {

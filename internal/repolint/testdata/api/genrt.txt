@@ -192,6 +192,7 @@ func (p Parts) End()
 func (q Query) IsValid() bool
 func (r *ChunkRun) Begin(ctx context.Context, db *sql.DB, cache *StmtCache, caller *TxStmtCache, usePrepared bool, engine Engine, desc *QueryDescriptor, shapeTag uint64, chunks int) error
 func (r *ChunkRun) Close()
+func (r *ChunkRun) Commit() error
 func (r *ChunkRun) Exec(vk VariantKey, size int, in RenderInput, args *[]any) error
 func (r *ChunkRun) Finish() (sql.Result, error)
 func (r BatchExecResult) LastInsertId() (int64, error)
@@ -254,7 +255,7 @@ func OpenDB(db *sql.DB, opts []CacheOption) DB
 func OrCols[T ~uint64](cols []T) T
 func PackOrder[T ~uint8](numCols int, terms ...T) Order
 func PrepareHint(ctx context.Context) (prepare int, ok bool)
-func QueryChunk[T any](r *ChunkRun, out *[]T, vk VariantKey, size int, in RenderInput, args *[]any, scan func(RowScanner, *T) error) error
+func QueryChunk[T any](r *ChunkRun, out *[]T, vk VariantKey, size int, in RenderInput, args *[]any, scan func(rs RowScanner, dst *T, colMask, flagMask uint64) error) error
 func QuerySQL(q Query, dialect Dialect) string
 func QueryShapeTag(q Query) uint64
 func QueueRow[T any](p *Pipeline, stmtID uint32, desc *QueryDescriptor, in RenderInput, key VariantKey, fastSlot *atomic.Pointer[ManagedStmt], argBuf *[]any, expandErr error, scan func(RowScanner, *T) error) *RowFuture[T]

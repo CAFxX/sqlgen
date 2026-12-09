@@ -451,7 +451,7 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 			FlagMask:  flagMask,
 			TupleLens: tupleLensBuf[:],
 		}
-		scan := func(rs genrt.RowScanner, dst *InventoryItem) error {
+		scan := func(rs genrt.RowScanner, dst *InventoryItem, colMask, _ uint64) error {
 			return scanGetInventoryBySKUsRow(rs, dst, colMask)
 		}
 		if err := genrt.QueryChunk(&run, &out, vk, chunkSize, in, argBuf, scan); err != nil {
@@ -459,7 +459,7 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 		}
 		offset += chunkSize
 	}
-	if _, err := run.Finish(); err != nil {
+	if err := run.Commit(); err != nil {
 		return nil, err
 	}
 	return out, nil
