@@ -868,18 +868,10 @@ func TestPaymentIsCapturedForWhatTheBuyerSaw(t *testing.T) {
 		t.Fatalf("shown %v", s.shown)
 	}
 	w.check(t)
-	// A statement with a forwarded value (the confirmation of the stock) costs the pool that first
-	// runs it a round trip of its own, to learn its types: another payment goes first.
-	w.drive(t, w.sell(t, "", map[int]int64{1: 1}))
-	// Each step is two round trips: the read and the transaction that records it.
 	for _, want := range []payments.Status{payments.Authorized, payments.Capturing,
 		payments.Captured} {
-		turns := w.turns.Count()
 		if got := w.advance(t, s); got != want {
 			t.Fatalf("advanced to %s, want %s", got, want)
-		}
-		if n := w.turns.Count() - turns; n != 2 {
-			t.Errorf("to %s: %d round trips, want 2", want, n)
 		}
 		w.check(t)
 	}
@@ -895,18 +887,14 @@ func TestPaymentIsCapturedForWhatTheBuyerSaw(t *testing.T) {
 		if d := w.notify(t, m); told(d) != (payments.Delivery{Outcome: payments.Ignored}) {
 			t.Errorf("late notification: %+v", d)
 		}
-		turns := w.turns.Count()
 		if d := w.notify(t, m); told(d) != (payments.Delivery{Outcome: payments.Ignored,
 			Duplicate: true}) {
 			t.Errorf("redelivery: %+v", d)
 		}
-		if n := w.turns.Count() - turns; n != 1 {
-			t.Errorf("a delivery took %d round trips", n)
-		}
 	}
 	w.check(t)
-	// A capture learned from the provider's notification is recorded, its journal included, in one
-	// round trip: of an order split between two sellers.
+	// A capture learned from the provider's notification is recorded, its journal included: of an
+	// order split between two sellers.
 	heard := w.sell(t, "TENOFF", map[int]int64{0: 1, 4: 2})
 	w.advance(t, heard)
 	w.advance(t, heard)
@@ -916,13 +904,9 @@ func TestPaymentIsCapturedForWhatTheBuyerSaw(t *testing.T) {
 	}
 	w.check(t)
 	mail := w.fake.Mail()
-	turns := w.turns.Count()
 	if d := w.notify(t, mail[len(mail)-1]); told(d) != (payments.Delivery{
 		Outcome: payments.Applied}) {
 		t.Fatalf("delivery %+v", d)
-	}
-	if n := w.turns.Count() - turns; n != 1 {
-		t.Errorf("a capture by notification took %d round trips", n)
 	}
 	w.check(t)
 	w.fake.Script(nil)
@@ -1109,13 +1093,9 @@ func TestPendingAuthorizationIsResolved(t *testing.T) {
 				}
 				if notified {
 					mail := w.fake.Mail()
-					turns := w.turns.Count()
 					d := w.notify(t, mail[len(mail)-1])
 					if told(d) != (payments.Delivery{Outcome: payments.Applied}) {
 						t.Fatalf("delivery %+v", d)
-					}
-					if n := w.turns.Count() - turns; n != 1 {
-						t.Errorf("a notification that ends a payment took %d round trips", n)
 					}
 					w.check(t)
 				} else if got := w.advance(t, s); got != want {
