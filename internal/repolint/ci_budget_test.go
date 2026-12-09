@@ -233,7 +233,9 @@ func TestPostgres18JobRunsEverySuiteAtOnce(t *testing.T) {
 		}
 	}
 	slices.Sort(suites)
-	wantSuites := []string{"cmd/sqlgen-verify", "examples/marketplace", "internal/integration", "wire/pgxwire"}
+	// the integration suite twice: on pgx's stdlib driver and on pgxwire pools (PG_POOL)
+	wantSuites := []string{"cmd/sqlgen-verify", "examples/marketplace", "internal/integration", "internal/integration",
+		"wire/pgxwire"}
 	if !slices.Equal(suites, wantSuites) {
 		t.Errorf("make test-postgres18 tests %v, want %v:\n%s", suites, wantSuites, out)
 	}

@@ -26,7 +26,7 @@ import (
 //   - A float bound to a real placeholder that lies exactly halfway between two float32s: pgx rounds it to
 //     even, PostgreSQL rounds its text to the nearer one (float32Tie).
 //
-// An operation with such an argument (hasTypedArg) gets the types of its plain statement's parameters
+// An operation with such an argument (TypedArgs) gets the types of its plain statement's parameters
 // (describeParamTypes: one description per statement shape, cached), and the argument is bound as the
 // sequential path binds it for its type (bindAsSequential). A forwarded value bound to a real placeholder on
 // CockroachDB reaches the statement as text, which no cast rounds: that pipeline runs on the sequential path.
@@ -198,11 +198,12 @@ func isNumberKind(k reflect.Kind) bool {
 	return false
 }
 
-// hasTypedArg reports whether an argument of op means something else as text than what the sequential path
-// binds, for some type of its placeholder (see above): a number or a list of numbers that
-// meansMoreThanItsText.
-func (op *PipelineOp) hasTypedArg(float4Binary bool) bool {
-	for _, a := range op.Args {
+// TypedArgs reports whether one of args means something else as text without a declared type than what pgx
+// binds for the type of its placeholder (see above): a number or a list of numbers that meansMoreThanItsText.
+// float4Binary is wire.ParamDescriber's RoundsFloat4OnlyInBinary. A driver that sends arguments as text sends a
+// statement with such arguments the way pgx does, with the types the server describes.
+func TypedArgs(args []any, float4Binary bool) bool {
+	for _, a := range args {
 		switch x := a.(type) { // the common types, without reflection
 		case nil, string, bool, []byte, time.Time, *argRef:
 			continue

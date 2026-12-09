@@ -1,10 +1,12 @@
 // Package pgxwire gives sqlgen's pipelines real single-round-trip execution on PostgreSQL-protocol
 // servers (PostgreSQL, CockroachDB, ...) through the pgx driver.
 //
-// It returns an ordinary *sql.DB. Everything that is not a sqlgen pipeline behaves exactly as with
-// pgx's stdlib driver; a sqlgen Pipeline, PipelineTx or Pipeline.Flush additionally sends all of its
+// It returns an ordinary *sql.DB. A sqlgen Pipeline, PipelineTx or Pipeline.Flush sends all of its
 // statements, and for PipelineTx and standalone flushes also BEGIN and COMMIT, to the server in ONE
-// network round-trip (one write). See the sqlgen DOCS.md, section 3.4, for when that path is taken and how to verify it.
+// network round-trip (one write). sqlgen's sequential calls run the same way, each in one round trip, a hot
+// statement prepared in it (sequential.go). Everything else (the application's own SQL, COPY, LISTEN, a
+// transaction's BEGIN and COMMIT) behaves exactly as with pgx's stdlib driver. See the sqlgen DOCS.md, section
+// 3.4, for when that path is taken and how to verify it.
 //
 //	db, err := pgxwire.OpenDB("postgres://user:pass@host/db")
 //	q := mydb.New(db)
@@ -20,9 +22,10 @@
 // plain statement (DescribeParams: one extra round trip the first time a statement shape is seen, cached
 // afterwards). The consequences:
 //
-//   - pgx's statement cache is not used for pipelines. The statements sqlgen's statement cache finds hot
-//     are prepared in the batch that runs them, without a round trip of their own (named.go); the others
-//     are parsed by the server on every flush, which costs server CPU, never a round trip. With a
+//   - pgx's statement cache is not used for sqlgen's statements, but for the sequential calls sequential.go
+//     leaves to pgx. The ones sqlgen's statement cache finds hot
+//     are prepared in the batch or call that runs them, without a round trip of their own (named.go); the
+//     others are parsed by the server each time, which costs server CPU, never a round trip. With a
 //     DefaultQueryExecMode other than CacheStatement (a transaction-mode pooler) nothing
 //     is prepared.
 //   - A Go value is resolved to a form the server reads correctly whatever type it infers for the
@@ -142,10 +145,20 @@ type conn struct {
 	refs    []stmtRef
 	results []*pgconn.Result
 	build   batchBuilder
+	// args, argVals and settings serve the statements sqlgen runs one at a time (sequential.go).
+	args     pgx.ExtendedQueryBuilder
+	argVals  []any
+	settings resultSettings
 }
 
-// maxKeptStmts bounds the room a connection keeps between batches (statements, and the arguments of those).
-const maxKeptStmts = 64
+const (
+	// maxKeptStmts bounds the room a connection keeps between batches (statements, and the arguments of those).
+	maxKeptStmts = 64
+	// maxKeptArgs bounds the room a connection keeps for the arguments of a statement run on its own.
+	maxKeptArgs = 16 * maxKeptStmts
+	// maxKeptArgBytes bounds the encoded arguments a connection keeps after a statement run on its own.
+	maxKeptArgBytes = 64 << 10
+)
 
 var (
 	_ wire.Pipeliner         = (*conn)(nil)
@@ -219,6 +232,12 @@ type stmtRef struct {
 }
 
 func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *genrt.Preamble, ops []genrt.PipelineOp) error {
+	for i := range ops {
+		if mentionsSetting(ops[i].SQL) { // a batch that returns no rows runs it: sequential calls must check again
+			c.unseen()
+			break
+		}
+	}
 	pc := c.Conn.Conn()
 	if pc.IsClosed() {
 		return driver.ErrBadConn
@@ -688,7 +707,7 @@ func settingsChecks(dateStyle string, userTx bool, ops []genrt.PipelineOp) (chec
 	if last < 0 {
 		return -1, false, nil
 	}
-	if dateStyle != "" && !strings.HasPrefix(dateStyle, "ISO") {
+	if !isoDateStyle(dateStyle) {
 		return 0, false, genrt.NotApplicable(genrt.FallbackSession, "DateStyle is %q: %s", dateStyle, settingsNeeded)
 	}
 	setTransaction := false

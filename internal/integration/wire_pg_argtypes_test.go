@@ -51,6 +51,9 @@ func atPtr[T any](v T) *T { return &v }
 var (
 	atNY   = time.FixedZone("EST", -5*3600)
 	atWall = time.Date(2024, 3, 1, 22, 30, 0, 123456000, time.UTC)
+	// nanoseconds below a microsecond, which pgx's binary encodings drop and PostgreSQL would round
+	atNanos = []time.Time{time.Date(2024, 3, 1, 22, 30, 0, 1500, time.UTC), time.Date(2024, 3, 1, 22, 30, 0, 999, atNY),
+		time.Date(1960, 3, 1, 22, 30, 0, 999_999_999, atNY), time.Date(-50, 3, 1, 22, 30, 0, 1500, time.UTC)}
 	// floats exactly halfway between two float32s: pgx rounds them to even, PostgreSQL their text to the
 	// nearer one (1 + 2^-24 to 1 and 1.0000001)
 	atTies = []float64{1 + 0x1p-24, 1 + 3*0x1p-24, 0.5 + 0x1p-25}
@@ -92,10 +95,14 @@ var (
 			false},
 		{"date", "date", []any{atWall, time.Date(2024, 3, 1, 23, 30, 0, 0, atNY)}, []any{atWall, time.Date(2024, 3, 1,
 			23, 30, 0, 0, atNY), "2024-03-01"}, false},
-		{"timestamp", "timestamp", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall,
-			time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), "2024-03-01 22:30:00.123456"}, false},
-		{"timestamptz", "timestamptz", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY)}, []any{atWall,
-			time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), time.Date(2024, 3, 2, 3, 30, 0, 0, time.UTC)}, false},
+		{"timestamp", "timestamp", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), atNanos[0], atNanos[2]},
+			[]any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), "2024-03-01 22:30:00.123456", atNanos[0],
+				atNanos[1], atNanos[2], atNanos[3]}, false},
+		{"timestamptz", "timestamptz", []any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), atNanos[1], atNanos[3]},
+			[]any{atWall, time.Date(2024, 3, 1, 22, 30, 0, 0, atNY), time.Date(2024, 3, 2, 3, 30, 0, 0, time.UTC),
+				atNanos[0], atNanos[1], atNanos[2], atNanos[3]}, false},
+		{"timestamptzArray", "timestamptz[]", []any{[]time.Time{atNanos[0], atNanos[3]}}, []any{[]time.Time{atNanos[0],
+			atNanos[3]}}, false},
 		{"uuid", "uuid", []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"}, []any{"a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11",
 			"A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11", [16]byte{0xa0, 0xee, 0xbc, 0x99, 0x9c, 0x0b, 0x4e, 0xf8, 0xbb, 0x6d,
 				0x6b, 0xb9, 0xbd, 0x38, 0x0a, 0x11}}, false},
@@ -197,13 +204,17 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 			eng = genrt.EngineCockroachDB
 		}
 
-		// one table (and its twin, written by pipelines) with a column per case: DDL is slow on YugabyteDB
+		// one table (and its twins, written by pipelines and by sqlgen's sequential calls on the pgxwire pool, which
+		// run in-band) with a column per case: DDL is slow on YugabyteDB
 		var cols []string
 		for _, c := range atCases {
 			cols = append(cols, "v_"+c.name+" "+c.col)
 		}
 		ddl := "CREATE TABLE %s (id int primary key, " + strings.Join(cols, ", ") + ")"
 		table, twin := makeTable(t, plain, "sg_at", ddl), makeTable(t, plain, "sg_at", ddl)
+		seqTwin := makeTable(t, plain, "sg_at", ddl)
+		seqCache := genrt.NewStmtCache() // shared: each statement is sent unnamed, then prepared, then bound
+		t.Cleanup(func() { _ = seqCache.Close() })
 
 		for ci, c := range atCases {
 			col := "v_" + c.name
@@ -212,11 +223,14 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 				head, tail = head+"ANY(", ")"
 			}
 			count := atDescriptor(eng, c.name+"Count", head, tail)
-			insert := genrt.RegisterDescriptor(eng, &genrt.QueryDescriptor{
-				Name: "AtInsert" + c.name, StmtVerb: genrt.VerbInsert, Segments: []string{"INSERT INTO " + twin +
-					" (id, " + col + ") VALUES (", ", ", ")"},
-				Slots: []genrt.Slot{{Kind: genrt.SlotScalar}, {Kind: genrt.SlotScalar}},
-			})
+			insertInto := func(table string) *genrt.QueryDescriptor {
+				return genrt.RegisterDescriptor(eng, &genrt.QueryDescriptor{
+					Name: "AtInsert" + c.name, StmtVerb: genrt.VerbInsert, Segments: []string{"INSERT INTO " + table +
+						" (id, " + col + ") VALUES (", ", ", ")"},
+					Slots: []genrt.Slot{{Kind: genrt.SlotScalar}, {Kind: genrt.SlotScalar}},
+				})
+			}
+			insert, seqInsert := insertInto(twin), insertInto(seqTwin)
 
 			// what is stored: the same rows (or the same refusal), whichever way they were written
 			for i, v := range c.rows {
@@ -231,9 +245,19 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 				if errP := p.Flush(); (errS == nil) != (errP == nil) {
 					t.Errorf("%s: storing %T %v: the sequential path %v, a pipeline %v", c.name, v, v, errS, errP)
 				}
+				in := genrt.RenderInput{}
+				_, errI := seqCache.Exec(ctx, wire, nil, true, genrt.MakeVariantKey(seqInsert.StmtID, 0, 0, 0),
+					seqInsert.StmtID, 0, 0, nil, genrt.DialectDollar, seqInsert, &in, ci*100+i, v)
+				if (errS == nil) != (errI == nil) {
+					t.Errorf("%s: storing %T %v: pgx %v, in-band %v", c.name, v, v, errS, errI)
+				}
 			}
-			if got, want := atDump(t, plain, twin, col), atDump(t, plain, table, col); got != want {
+			want := atDump(t, plain, table, col)
+			if got := atDump(t, plain, twin, col); got != want {
 				t.Errorf("%s: a pipeline stored %s, the sequential path %s", c.name, got, want)
+			}
+			if got := atDump(t, plain, seqTwin, col); got != want {
+				t.Errorf("%s: an in-band sequential call stored %s, pgx %s", c.name, got, want)
 			}
 
 			// what is found
@@ -257,10 +281,17 @@ func TestRealEnginePGWireArgumentsMeanTheSameAsSequential(t *testing.T) {
 				} else if flushErr == nil {
 					flushErr = ferr
 				}
+				var si int64
+				in := genrt.RenderInput{}
+				row, _, errI := seqCache.QueryRow(ctx, wire, nil, true, genrt.MakeVariantKey(count.StmtID, 0, 0, 0),
+					count.StmtID, 0, 0, nil, genrt.DialectDollar, count, &in, v)
+				if errI == nil {
+					errI = row.Scan(&si)
+				}
 				seq, viaWire, viaPipe := atOutcome(sp, errP), atOutcome(sw, errW), atOutcome(pipe, flushErr)
-				if seq != viaWire || seq != viaPipe {
-					t.Errorf("%s: probing with %T %v: pgx %s (%v), pgxwire %s (%v), pipeline %s (%v)", c.name, v, v,
-						seq, errP, viaWire, errW, viaPipe, flushErr)
+				if inBand := atOutcome(si, errI); seq != viaWire || seq != viaPipe || seq != inBand {
+					t.Errorf("%s: probing with %T %v: pgx %s (%v), pgxwire %s (%v), pipeline %s (%v), in-band %s (%v)",
+						c.name, v, v, seq, errP, viaWire, errW, viaPipe, flushErr, inBand, errI)
 				}
 			}
 		}

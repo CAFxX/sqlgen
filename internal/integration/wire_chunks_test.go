@@ -48,6 +48,35 @@ const sameAsSequential = -1
 // chunksOf is the number of chunks of rows rows of perChunk each.
 func chunksOf(rows, perChunk int) int { return (rows + perChunk - 1) / perChunk }
 
+// The tests below need calls of many chunks: more than a batch carries (genrt.MaxChunksPerRoundTrip), up to three
+// groups. At the default parameter limit that is 50 000 rows a call, so most of them lower the limit instead (a
+// chunk of smallChunkRows rows of itemCols parameters each) and keep the default for the calls that show it.
+const (
+	itemCols       = 5                                 // parameters of one InsertItems row
+	defaultChunk   = 16384 / itemCols                  // rows of an InsertItems chunk at the default parameter limit
+	smallChunkRows = 50                                // rows of a chunk at the lowered limit
+	beyondBound    = genrt.MaxChunksPerRoundTrip + 1   // chunks of the smallest call that takes two groups
+	threeGroups    = 2*genrt.MaxChunksPerRoundTrip + 1 // chunks of the smallest call that takes three groups
+)
+
+// chunkLimit is the option that makes chunks of perChunk rows: none for the default limit.
+func chunkLimit(perChunk int) []sqlgen.CacheOption {
+	if perChunk == defaultChunk {
+		return nil
+	}
+	return []sqlgen.CacheOption{sqlgen.WithMaxBatchParams(itemCols * perChunk)}
+}
+
+// Values of hugeRowBytes make a chunk of two rows (a third of genrt.MaxBatchBytes and a little) so that two chunks
+// fit a group and three do not, and a Stream batch of hugeBatchRows rows the first to hold genrt.MaxBatchBytes.
+const (
+	hugeRowBytes  = genrt.MaxBatchBytes/6 + 1000
+	hugeBatchRows = 6
+	_             = uint(hugeBatchRows*hugeRowBytes - genrt.MaxBatchBytes)     // the batch holds the bound
+	_             = uint(genrt.MaxBatchBytes - (hugeBatchRows-1)*hugeRowBytes) // one row less does not
+	_             = uint(genrt.MaxBatchBytes - 4*hugeRowBytes)                 // two chunks of two rows fit a group
+)
+
 // streamTurns is the turns of a Stream of rows rows: one batch per genrt.StreamBatchRows rows.
 func streamTurns(rows, perChunk int) (turns int64) {
 	for ; rows > 0; rows -= genrt.StreamBatchRows {
@@ -89,33 +118,34 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
-		const perChunk = 16384 / 5 // rows of an InsertItems chunk at the default parameter limit
 		type call struct {
-			name string
-			run  func(a api, rows []item) error
-			rows int
-			want func(rows int) int64
+			name     string
+			run      func(a api, rows []item) error
+			rows     int
+			perChunk int // rows of a chunk: defaultChunk (the default parameter limit) or smallChunkRows
+			streamed bool
 		}
 		insert := func(a api, rows []item) error { return a.Insert(ctx, rows) }
 		stream := func(a api, rows []item) error { return a.InsertStream(ctx, sliceSeq(rows)) }
-		insertTurns := func(rows int) int64 { return chunkTurns(chunksOf(rows, perChunk)) }
 		calls := []call{
-			{"insert 1 chunk", insert, 1000, insertTurns},
-			{"insert 2 chunks", insert, 4000, insertTurns},
-			{"insert 7 chunks", insert, 20000, insertTurns},
-			{"insert beyond the bound", insert, (genrt.MaxChunksPerRoundTrip + 1) * perChunk, insertTurns},
-			{"stream 4000", stream, 4000, func(r int) int64 { return streamTurns(r, perChunk) }},
-			{"stream 3 batches", stream, 2*genrt.StreamBatchRows + 4000,
-				func(r int) int64 { return streamTurns(r, perChunk) }},
+			{"insert 1 chunk", insert, 1000, defaultChunk, false},
+			{"insert 2 chunks", insert, defaultChunk + 1, defaultChunk, false},
+			{"insert 7 chunks", insert, 7 * smallChunkRows, smallChunkRows, false},
+			{"insert beyond the bound", insert, beyondBound * smallChunkRows, smallChunkRows, false},
+			{"insert 3 groups", insert, threeGroups * smallChunkRows, smallChunkRows, false},
+			{"stream 2 chunks", stream, defaultChunk + 1, defaultChunk, true},
+			// the last batch is of 2 chunks: a batch of one is a statement, whose turns are the sequential pool's
+			{"stream 3 batches", stream, 2*genrt.StreamBatchRows + defaultChunk + 1, defaultChunk, true},
 		}
 		wdb, wturns := openChunkPool(t, e, true)
 		sdb, sturns := openChunkPool(t, e, false)
-		w, s := newAPI(e, wdb), newAPI(e, sdb)
-		defer w.Close()
-		defer s.Close()
 		for _, c := range calls {
+			w, s := newAPI(e, wdb, chunkLimit(c.perChunk)...), newAPI(e, sdb, chunkLimit(c.perChunk)...)
 			rows := itemRows(1, c.rows)
-			want := c.want(c.rows)
+			want := chunkTurns(chunksOf(c.rows, c.perChunk))
+			if c.streamed {
+				want = streamTurns(c.rows, c.perChunk)
+			}
 			var got, seqTurns [2]int64
 			for i := range got { // first-seen, then warmed
 				mustExec(t, db, "DELETE FROM sg_items")
@@ -144,9 +174,14 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 			} else if want != sameAsSequential && (got[0] != want || got[1] != want) {
 				t.Errorf("%s: %d / %d turns first-seen / warmed on a wire pool, want %d", c.name, got[0], got[1], want)
 			}
+			if st := w.CacheStats(); st.SequentialPipelines != 0 {
+				t.Errorf("%s: wire stats: %+v", c.name, st)
+			}
+			w.Close()
+			s.Close()
 		}
 		// A chunked exec by ids, at a small parameter limit (one parameter per id).
-		const idChunk, ids = 1000, 3500
+		const idChunk, ids = smallChunkRows, 3*smallChunkRows + smallChunkRows/2
 		wl := newAPI(e, wdb, sqlgen.WithMaxBatchParams(idChunk))
 		defer wl.Close()
 		rows := itemRows(1, ids)
@@ -164,7 +199,7 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 		if want := chunkTurns(chunksOf(ids, idChunk)); turns[0] != want || turns[1] != want {
 			t.Errorf("Delete of %d ids: %d / %d turns, want %d", ids, turns[0], turns[1], want)
 		}
-		if st := w.CacheStats(); st.SequentialPipelines != 0 {
+		if st := wl.CacheStats(); st.SequentialPipelines != 0 {
 			t.Errorf("wire stats: %+v", st)
 		}
 	})
@@ -218,7 +253,9 @@ func sliceSeq(rows []item) func(yield func(item) bool) {
 }
 
 // A failure at the Nth chunk leaves the same rows and reports the same error on a wire pool and on a sequential
-// one: a chunked Insert is all or nothing, a Stream keeps the batches before the failing one.
+// one: a chunked Insert is all or nothing, a Stream keeps the batches before the failing one. The chunks of an
+// Insert are many at a small parameter limit (a full batch and a second group), the batches of a Stream are rows at
+// the default one (genrt.StreamBatchRows each).
 func TestRealEngineChunkedFailureMatchesSequential(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -226,49 +263,67 @@ func TestRealEngineChunkedFailureMatchesSequential(t *testing.T) {
 		ctx := ctxT(t)
 		wdb, _ := openChunkPool(t, e, true)
 		sdb, _ := openChunkPool(t, e, false)
-		w, s := newAPI(e, wdb), newAPI(e, sdb)
-		defer w.Close()
-		defer s.Close()
-		const n = 9000 // 3 chunks of 3276 rows, 3 stream batches
-		rows := itemRows(1, n)
-		for _, dup := range []int{0, 10, 3275, 3276, 6000, 8999} { // the index of the row that exists already
-			for _, op := range []string{"insert", "stream", "insert in InTx"} {
+		const perChunk, bound, batch = smallChunkRows, genrt.MaxChunksPerRoundTrip, genrt.StreamBatchRows
+		small := chunkLimit(perChunk)
+		ws, ss := newAPI(e, wdb, small...), newAPI(e, sdb, small...)
+		wd, sd := newAPI(e, wdb), newAPI(e, sdb)
+		defer ws.Close()
+		defer ss.Close()
+		defer wd.Close()
+		defer sd.Close()
+		type run struct {
+			op   string
+			w, s api
+			rows []item
+			dups []int // the index of the row that exists already
+		}
+		chunked := itemRows(1, (bound+2)*perChunk)
+		groupEnd := bound * perChunk // the first row of the second group
+		batched := itemRows(1, 2*genrt.StreamBatchRows+1)
+		last := len(chunked) - 1
+		runs := []run{
+			{"insert", ws, ss, chunked, []int{0, 10, perChunk - 1, perChunk, groupEnd - 1, groupEnd, last}},
+			{"insert in InTx", ws, ss, chunked, []int{0, perChunk, groupEnd, last}},
+			{"stream", wd, sd, batched, []int{0, batch - 1, batch, 2 * batch}},
+		}
+		for _, r := range runs {
+			for _, dup := range r.dups {
 				var txErrs [2]error
 				var snaps [2]string
 				var errs [2]error
-				for i, a := range []api{w, s} {
+				for i, a := range []api{r.w, r.s} {
 					mustExec(t, db, "DELETE FROM sg_items")
-					seedItem(t, db, rows[dup].ID)
-					switch op {
+					seedItem(t, db, r.rows[dup].ID)
+					switch r.op {
 					case "insert":
-						errs[i] = a.Insert(ctx, rows)
+						errs[i] = a.Insert(ctx, r.rows)
 					case "stream":
-						errs[i] = a.InsertStream(ctx, sliceSeq(rows))
+						errs[i] = a.InsertStream(ctx, sliceSeq(r.rows))
 					default: // the callback swallows the error
-						errs[i], txErrs[i] = a.InsertInTx(ctx, rows)
+						errs[i], txErrs[i] = a.InsertInTx(ctx, r.rows)
 					}
 					snaps[i] = itemsSnapshot(t, db)
 				}
 				if !duplicateKey(errs[0]) || !duplicateKey(errs[1]) {
-					t.Fatalf("%s dup@%d: errors %v / %v, want duplicate keys", op, dup, errs[0], errs[1])
+					t.Fatalf("%s dup@%d: errors %v / %v, want duplicate keys", r.op, dup, errs[0], errs[1])
 				}
 				if errs[0].Error() != errs[1].Error() {
-					t.Errorf("%s dup@%d: wire error %q, sequential %q", op, dup, errs[0], errs[1])
+					t.Errorf("%s dup@%d: wire error %q, sequential %q", r.op, dup, errs[0], errs[1])
 				}
 				if snaps[0] != snaps[1] {
-					t.Errorf("%s dup@%d: wire left %s, sequential %s", op, dup, snaps[0], snaps[1])
+					t.Errorf("%s dup@%d: wire left %s, sequential %s", r.op, dup, snaps[0], snaps[1])
 				}
-				if op != "stream" && snaps[0] != fmt.Sprintf("n=1 ids=%d scores=0", rows[dup].ID) {
-					t.Errorf("%s dup@%d is not all or nothing: %s", op, dup, snaps[0])
+				if r.op != "stream" && snaps[0] != fmt.Sprintf("n=1 ids=%d scores=0", r.rows[dup].ID) {
+					t.Errorf("%s dup@%d is not all or nothing: %s", r.op, dup, snaps[0])
 				}
-				if op == "insert in InTx" { // a failed chunk dooms the transaction: the callback cannot commit it
+				if r.op == "insert in InTx" { // a failed chunk dooms the transaction: the callback cannot commit it
 					var failed [2]*sqlgen.TxFailedError
 					if !errors.As(txErrs[0], &failed[0]) || !errors.As(txErrs[1], &failed[1]) {
 						t.Errorf("%s dup@%d: InTx returned %v (wire) / %v (sequential), want a TxFailedError",
-							op, dup, txErrs[0], txErrs[1])
+							r.op, dup, txErrs[0], txErrs[1])
 					}
 				}
-				if op == "stream" { // the batches before the failing one stay
+				if r.op == "stream" { // the batches before the failing one stay
 					kept := dup / genrt.StreamBatchRows * genrt.StreamBatchRows
 					if want := fmt.Sprintf("n=%d", kept+1); snaps[0][:len(want)] != want {
 						t.Errorf("stream dup@%d: %s, want %s...", dup, snaps[0], want)
@@ -291,9 +346,9 @@ func TestRealEngineChunkedExecProperty(t *testing.T) {
 		sdb, _ := openChunkPool(t, e, false)
 		r := rand.New(rand.NewPCG(8, 21))
 		for iter := range 16 {
-			rowsPerChunk := 1 + r.IntN(30)
-			limit := 5 * rowsPerChunk // parameters per chunk of an InsertItems
-			n := 1 + r.IntN(40*rowsPerChunk)
+			rowsPerChunk := 1 + r.IntN(8)
+			limit := itemCols * rowsPerChunk                            // parameters per chunk of an InsertItems
+			n := 1 + r.IntN(3*genrt.MaxChunksPerRoundTrip*rowsPerChunk) // 1 to 48 chunks: up to three groups
 			rows := shuffled(itemRows(1, n), r.Uint64())
 			w, s := newAPI(e, wdb, sqlgen.WithMaxBatchParams(limit)), newAPI(e, sdb, sqlgen.WithMaxBatchParams(limit))
 			failAt := -1
@@ -361,20 +416,20 @@ func TestRealEngineChunkedSelectIsOneRoundTrip(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFz(t, db)
 		f := newFz(t, e, db, fuzzSeed(t))
-		rows := f.genRows(4100)
+		const perChunk = 20 // ids of a chunk
+		rows := f.genRows(threeGroups * perChunk)
 		f.reset(rows)
 		ids := make([]int64, len(rows))
 		for i, r := range rows {
 			ids[i] = r.ID
 		}
-		const perChunk = 100
 		wdb, wturns := openChunkPool(t, e, true)
 		sdb, _ := openChunkPool(t, e, false)
 		w, _ := newFzAPI(e, wdb, sqlgen.WithMaxBatchParams(perChunk))
 		s, _ := newFzAPI(e, sdb, sqlgen.WithMaxBatchParams(perChunk))
 		defer w.Close()
 		defer s.Close()
-		for _, n := range []int{perChunk, 250, perChunk * genrt.MaxChunksPerRoundTrip, 4100} {
+		for _, n := range []int{perChunk, perChunk * 5 / 2, perChunk * genrt.MaxChunksPerRoundTrip, len(rows)} {
 			var got []fzRow
 			turns := measure(t, wdb, wturns, func() {
 				var err error
@@ -441,8 +496,10 @@ func TestRealEngineHugeValuesAreSentInBoundedGroups(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupBigItems(t, e, db)
 		ctx := ctxT(t)
-		const rowsPerChunk, size, n = 2, 700_000, 24 // chunks of 1.4 MB: two fit a group (4 MiB), three do not
-		limit := 5 * rowsPerChunk
+		// chunks of 1.4 MB: two fit a group, three do not
+		const rowsPerChunk, size, perGroup, groups = 2, hugeRowBytes, 2, 3
+		const chunks, n = perGroup * groups, rowsPerChunk * perGroup * groups
+		limit := itemCols * rowsPerChunk
 		rows := bigItems(1, n, size)
 		wdb, wturns := openChunkPool(t, e, true)
 		sdb, _ := openChunkPool(t, e, false)
@@ -474,8 +531,7 @@ func TestRealEngineHugeValuesAreSentInBoundedGroups(t *testing.T) {
 		if want := fmt.Sprintf("n=%d bytes=%d named=%d", n, bytes, n); snaps[0] != want || snaps[1] != want {
 			t.Fatalf("wire left %s, sequential %s, want %s", snaps[0], snaps[1], want)
 		}
-		const chunks, perGroup = n / rowsPerChunk, 2
-		if want := int64(2 + chunks/perGroup); turns != want { // BEGIN, a turn per group, COMMIT
+		if want := int64(2 + groups); turns != want { // BEGIN, a turn per group, COMMIT
 			t.Errorf("%s: %d turns for %d chunks of %d kB, want %d (groups of %d chunks)",
 				e.name, turns, chunks, rowsPerChunk*size/1000, want, perGroup)
 		}
@@ -490,9 +546,9 @@ func TestRealEngineStreamOfHugeRowsIsBatchedByBytes(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupBigItems(t, e, db)
 		ctx := ctxT(t)
-		const size, n, perBatch = 700_000, 20, 6 // 6 rows are the first to hold 4 MiB
-		rows := bigItems(1, n, size)
-		for _, dup := range []int{3, 6, 13, 19} {
+		const size, perBatch = hugeRowBytes, hugeBatchRows
+		rows := bigItems(1, 2*perBatch+1, size) // two batches and a row
+		for _, dup := range []int{3, perBatch, 2 * perBatch} {
 			mustExec(t, db, "DELETE FROM sg_items")
 			seedItem(t, db, rows[dup].ID)
 			a := newAPI(e, db)
@@ -549,7 +605,9 @@ func TestRealEngineNullableTextIsBoundedLikeText(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFzBig(t, e, db)
 		ctx := ctxT(t)
-		const size, n, rowsPerChunk = 700_000, 12, 2 // chunks of 1.4 MB: two fit a group (4 MiB), three do not
+		// chunks of 1.4 MB: two fit a group, three do not
+		const size, rowsPerChunk, perGroup, groups = hugeRowBytes, 2, 2, 3
+		const chunks, n = perGroup * groups, rowsPerChunk * perGroup * groups
 		rows := bigFzRows(1, n, size)
 		wdb, wturns := openChunkPool(t, e, true)
 		a, _ := newFzAPI(e, wdb, sqlgen.WithMaxBatchParams(13*rowsPerChunk))
@@ -570,8 +628,7 @@ func TestRealEngineNullableTextIsBoundedLikeText(t *testing.T) {
 		if count != n || bytes != want {
 			t.Errorf("%d rows, %d note bytes, want %d and %d", count, bytes, n, want)
 		}
-		const chunks, perGroup = n / rowsPerChunk, 2
-		if want := int64(2 + chunks/perGroup); turns != want { // BEGIN, a turn per group, COMMIT
+		if want := int64(2 + groups); turns != want { // BEGIN, a turn per group, COMMIT
 			t.Errorf("%s: %d turns for %d chunks of %d kB of nullable text, want %d", e.name, turns, chunks,
 				rowsPerChunk*size/1000, want)
 		}
@@ -585,11 +642,11 @@ func TestRealEngineStreamOfNullableTextIsBatchedByBytes(t *testing.T) {
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupFzBig(t, e, db)
 		ctx := ctxT(t)
-		const size, n, perBatch = 700_000, 20, 6
-		rows := bigFzRows(1, n, size)
+		const size, perBatch = hugeRowBytes, hugeBatchRows
+		rows := bigFzRows(1, 2*perBatch+1, size) // two batches and a row
 		a, _ := newFzAPI(e, db)
 		defer a.Close()
-		for _, dup := range []int{3, 6, 13, 19} {
+		for _, dup := range []int{3, perBatch, 2 * perBatch} {
 			mustExec(t, db, "DELETE FROM fz_rows")
 			seedFzRow(t, db, rows[dup].ID)
 			if _, err := a.Insert(ctx, fzIns{Order: 2, Path: 1}, rows); !duplicateKey(err) {

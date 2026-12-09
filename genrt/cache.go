@@ -282,10 +282,18 @@ func (c *StmtCache) inbandFor(db *sql.DB) bool {
 	return c.mode.Load() == modeInband
 }
 
-// withHint is ctx carrying PrepareHint prepare for a statement run through database/sql (ctx itself for 0).
+// coldHint is the PrepareHint of a statement that is not hot, boxed once.
+var coldHint any = 0
+
+// withHint is ctx carrying PrepareHint prepare for a statement run through database/sql: on a cache that prepares
+// in-band every statement carries it, so that the driver runs sqlgen's statements its own way (ctx itself
+// otherwise, and on a nil cache).
 func (c *StmtCache) withHint(ctx context.Context, prepare int) context.Context {
-	if prepare == 0 {
+	if c == nil || c.mode.Load() != modeInband {
 		return ctx
+	}
+	if prepare == 0 {
+		return context.WithValue(ctx, prepareHintKey{}, coldHint)
 	}
 	return context.WithValue(ctx, prepareHintKey{}, c.hint)
 }

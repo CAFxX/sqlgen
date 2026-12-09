@@ -196,12 +196,13 @@ func marksOf(d driver.Driver) (m driverMarks) {
 
 type prepareHintKey struct{}
 
-// PrepareHint returns the hint the statement cache attaches to the context of a statement it runs through
-// database/sql on a driver marked with MarkInbandPreparer: 0 when the statement is not hot, otherwise the
-// number of statements the connection may keep prepared (as PipelineOp.Prepare).
-func PrepareHint(ctx context.Context) int {
-	n, _ := ctx.Value(prepareHintKey{}).(int)
-	return n
+// PrepareHint returns the hint the statement cache attaches to the context of every statement it runs through
+// database/sql on a driver marked with MarkInbandPreparer: prepare is 0 when the statement is not hot,
+// otherwise the number of statements the connection may keep prepared (as PipelineOp.Prepare). ok tells the
+// statements of sqlgen's own, which carry the hint, from the application's SQL, which does not.
+func PrepareHint(ctx context.Context) (prepare int, ok bool) {
+	prepare, ok = ctx.Value(prepareHintKey{}).(int)
+	return prepare, ok
 }
 
 type pipelineConnWrapper struct {

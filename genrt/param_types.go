@@ -205,7 +205,7 @@ func (op *PipelineOp) gatedNeedsSequential(gated bool) string {
 // the parameters of its plain statement: a forwarded value reaches the statement as text and is cast to its
 // parameter's type, the rows of a gated INSERT ... VALUES (a CTE's VALUES, which the server types by
 // themselves) cast their placeholders, and an argument whose meaning depends on its parameter's type is
-// bound as the sequential path binds it for that type (hasTypedArg). Everything else is typed by the server
+// bound as the sequential path binds it for that type (TypedArgs). Everything else is typed by the server
 // from the statement itself, as in the plain statement: a gated one-row INSERT ... SELECT list is typed by
 // its target columns.
 func (op *PipelineOp) needsParamTypes(float4OnlyBinary bool) bool {
@@ -219,7 +219,7 @@ func (op *PipelineOp) needsParamTypes(float4OnlyBinary bool) bool {
 			}
 		}
 	}
-	return op.hasTypedArg(float4OnlyBinary)
+	return TypedArgs(op.Args, float4OnlyBinary)
 }
 
 // mayChangeSchema reports whether op's statement may change the type of a column, or what a name resolves

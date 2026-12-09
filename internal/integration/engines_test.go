@@ -136,13 +136,18 @@ func forEachServer(t *testing.T, fn func(t *testing.T, e engine)) {
 	}
 }
 
+// pgxwirePools (SQLGEN_PG_POOL=pgxwire, make PG_POOL=pgxwire) makes every pool open gives a PostgreSQL-protocol
+// engine a pgxwire one: the whole suite then runs sqlgen's sequential calls in-band (wire/pgxwire/sequential.go),
+// and must pass as it does on pgx's stdlib driver.
+var pgxwirePools = os.Getenv("SQLGEN_PG_POOL") == "pgxwire"
+
 // open returns a pool of the test's kind on e.dsn, closed when t ends. Every call returns a new one, whose
 // sessions all start from now on.
 func (e engine) open(t testing.TB) *sql.DB {
 	t.Helper()
 	var db *sql.DB
 	var err error
-	if e.wire {
+	if e.wire || pgxwirePools && e.isPG() {
 		db, err = pgxwire.OpenDB(e.dsn)
 	} else {
 		db, err = sql.Open(e.driver, e.dsn)

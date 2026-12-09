@@ -238,7 +238,7 @@ func faTie(f float64) bool {
 }
 
 // For every float64 and every int64 bound to a real parameter: what is sent is the float32 pgx binds, it
-// is stable, and it is sent instead exactly when it differs. hasTypedArg asks for the types only of an
+// is stable, and it is sent instead exactly when it differs. TypedArgs asks for the types only of an
 // argument that changes: on CockroachDB of every one, on PostgreSQL at least of every float whose text
 // PostgreSQL reads as another float32 than pgx binds, or refuses (pgRealText), and of no other float than
 // those and the exact float32 ties.
@@ -267,7 +267,7 @@ func TestPropertySequentialArgRoundsAsPgx(t *testing.T) {
 				}
 			}
 			op := PipelineOp{Args: []any{f}}
-			asks := op.hasTypedArg(binary)
+			asks := TypedArgs(op.Args, binary)
 			pg, pgOK := pgRealText(f)
 			textDiffers := !pgOK || (pg != float32(f) && !math.IsNaN(f))
 			switch {
@@ -289,7 +289,7 @@ func TestPropertySequentialArgRoundsAsPgx(t *testing.T) {
 		if !ok || got != float64(float32(n)) {
 			t.Fatalf("%d -> %v, %v", n, got, ok)
 		}
-		if op := (PipelineOp{Args: []any{n}}); float64(float32(n)) != float64(n) && !op.hasTypedArg(true) {
+		if op := (PipelineOp{Args: []any{n}}); float64(float32(n)) != float64(n) && !TypedArgs(op.Args, true) {
 			t.Fatalf("%d is not a float32, but its types are not asked for", n)
 		}
 	}
@@ -367,10 +367,10 @@ func TestHasTypedArg(t *testing.T) {
 		{"a forwarded value", &argRef{}, false, false},
 	} {
 		op := PipelineOp{Args: []any{"x", tc.arg}}
-		if got := op.hasTypedArg(false); got != tc.pg {
+		if got := TypedArgs(op.Args, false); got != tc.pg {
 			t.Errorf("%s on PostgreSQL: %v", tc.name, got)
 		}
-		if got := op.hasTypedArg(true); got != tc.crdb {
+		if got := TypedArgs(op.Args, true); got != tc.crdb {
 			t.Errorf("%s on CockroachDB: %v", tc.name, got)
 		}
 	}

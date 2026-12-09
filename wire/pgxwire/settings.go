@@ -42,6 +42,12 @@ const (
 
 var errSettingsChanged = errors.New("pgxwire: a statement of the batch changed a session setting its results are read under: " + settingsNeeded)
 
+// isoDateStyle reports whether dateStyle, the DateStyle the server reported (empty: none), is one whose times
+// are read.
+func isoDateStyle(dateStyle string) bool {
+	return dateStyle == "" || strings.HasPrefix(dateStyle, "ISO")
+}
+
 // mentionsSetting reports whether the text of a statement names one of those settings.
 func mentionsSetting(sql string) bool {
 	for i := 0; i < len(sql); i++ {

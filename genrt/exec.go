@@ -82,12 +82,12 @@ func (p *Pipeline) querySeq(ctx context.Context, op *PipelineOp) (*sql.Rows, *Ma
 		if err := p.txCache.refusal(); err != nil {
 			return nil, nil, err
 		}
-		if err := p.txCache.materialize(ctx); err != nil {
+		if err := p.txCache.materialize(ctx); err != nil { // its savepoint is not the statement's: unhinted
 			return nil, nil, err
 		}
-		rows, err = p.txCache.tx.QueryContext(ctx, sqlStr, args...)
+		rows, err = p.txCache.tx.QueryContext(p.cache.withHint(ctx, 0), sqlStr, args...)
 	} else {
-		rows, err = p.db.QueryContext(ctx, sqlStr, args...)
+		rows, err = p.db.QueryContext(p.cache.withHint(ctx, 0), sqlStr, args...) // rendered for this call alone
 	}
 	return rows, nil, err
 }
