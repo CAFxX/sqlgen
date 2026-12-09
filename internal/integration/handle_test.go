@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -133,16 +134,33 @@ var hUses = []hUse{
 
 // lossyConn loses the answer to a COMMIT: once armed, the next write that carries one is delivered and the
 // stream is then closed for writing, so the server executes everything it was sent before it sees the end, and
-// what it answers is discarded.
+// what it answers is discarded. The driver may be reading while that write is in progress (pgconn starts a
+// background reader when a write takes over 15ms, as this one does): every read that ends after the write began
+// fails, so no byte of the answer reaches it, whoever wins the race for the socket.
 type lossyConn struct {
 	net.Conn
-	armed *atomic.Bool
+	armed *atomic.Bool // shared by the pool: the next COMMIT on any connection is lost
+	lost  *atomic.Bool // this connection's: its COMMIT was sent
+}
+
+func newLossyConn(c net.Conn, armed *atomic.Bool) lossyConn {
+	return lossyConn{c, armed, new(atomic.Bool)}
+}
+
+func (c lossyConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.lost.Load() {
+		// The connection was idle when the COMMIT was sent: whatever arrives after it belongs to its answer.
+		return 0, errors.New("lossyConn: the answer to the COMMIT is lost")
+	}
+	return n, err
 }
 
 func (c lossyConn) Write(p []byte) (int, error) {
 	if !c.armed.Load() || !bytes.Contains(bytes.ToLower(p), []byte("commit")) || !c.armed.CompareAndSwap(true, false) {
 		return c.Conn.Write(p)
 	}
+	c.lost.Store(true)
 	n, err := c.Conn.Write(p)
 	if err != nil {
 		return n, err
@@ -165,7 +183,7 @@ func openLossy(t *testing.T, e engine, wire bool) (*sql.DB, *atomic.Bool) {
 		if err != nil {
 			return nil, err
 		}
-		return lossyConn{c, armed}, nil
+		return newLossyConn(c, armed), nil
 	}
 	var db *sql.DB
 	if e.isPG() {
@@ -271,3 +289,59 @@ func TestRealEngineHandles(t *testing.T) {
 		}
 	})
 }
+
+// TestLossyConnLosesTheAnswer pins that the answer to the lost COMMIT never reaches a read that was waiting on the
+// socket when the COMMIT was written, as pgconn's background reader does during a slow write: the socket serves
+// one read at a time, so the waiting read, not the write's drain, is first to see the answer (CI, 2026-12-09).
+func TestLossyConnLosesTheAnswer(t *testing.T) {
+	t.Parallel()
+	sock := &fakeSocket{reading: make(chan struct{}), answer: make(chan []byte, 1)}
+	armed := new(atomic.Bool)
+	armed.Store(true)
+	c := newLossyConn(sock, armed)
+	read := make(chan []byte)
+	go func() {
+		buf := make([]byte, 64)
+		n, _ := c.Read(buf)
+		read <- buf[:n]
+	}()
+	<-sock.reading
+	if _, err := c.Write([]byte("COMMIT")); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-read; len(got) > 0 {
+		t.Errorf("the waiting read got the answer to the lost COMMIT: %q", got)
+	}
+	if armed.Load() {
+		t.Error("the COMMIT did not disarm the connection")
+	}
+}
+
+// fakeSocket answers what is written to it, and ends its stream once closed for writing. Like a socket it
+// serves one read at a time: reading is closed once a read holds the socket and waits for data.
+type fakeSocket struct {
+	net.Conn // the methods not overridden here are never called
+	mu       sync.Mutex
+	reading  chan struct{}
+	once     sync.Once
+	answer   chan []byte
+}
+
+func (s *fakeSocket) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.once.Do(func() { close(s.reading) })
+	b, ok := <-s.answer
+	if !ok {
+		return 0, io.EOF
+	}
+	return copy(p, b), nil
+}
+
+func (s *fakeSocket) Write(p []byte) (int, error) {
+	s.answer <- []byte("answer to " + string(p))
+	return len(p), nil
+}
+
+func (s *fakeSocket) CloseWrite() error               { close(s.answer); return nil }
+func (s *fakeSocket) SetReadDeadline(time.Time) error { return nil }
