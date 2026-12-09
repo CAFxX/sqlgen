@@ -929,19 +929,12 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
-	txCache := q.txCache
-	var autoTx *sql.Tx
-	if txCache == nil && firstChunk < totalRows {
-		var err error
-		autoTx, err = q.db.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, err
-		}
-		txCache = genrt.NewTxStmtCache(autoTx)
-		defer func() { _ = txCache.Close() }()
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descDeleteIDs, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
+		return nil, err
 	}
-	defer genrt.BeginParts(q.txCache, firstChunk < totalRows).End()
-	var batchRes genrt.BatchExecResult
+	defer run.Close()
 	for offset := 0; offset < totalRows; {
 		chunkSize := firstChunk
 		if offset > 0 {
@@ -960,23 +953,12 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 			FlagMask:  flagMask,
 			SliceLens: sliceLensBuf[:],
 		}
-		res, err := q.cache.Exec(ctx, q.db, txCache, q.usePrepared, vk, descDeleteIDs.StmtID, shapeTag, chunkSize, nil, sqlDialect, descDeleteIDs, &in, (*argBuf)...)
-		genrt.ReleaseArgs(argBuf)
-		if err != nil {
-			if autoTx != nil {
-				_ = autoTx.Rollback()
-			}
+		if err := run.Exec(vk, chunkSize, in, argBuf); err != nil {
 			return nil, err
 		}
-		genrt.AddResult(&batchRes, res)
 		offset += chunkSize
 	}
-	if autoTx != nil {
-		if err := genrt.CommitTx(ctx, autoTx); err != nil {
-			return nil, err
-		}
-	}
-	return batchRes, nil
+	return run.Finish()
 }
 
 func (pl *Pipeline) DeleteIDs(ids []int64) *sqlgen.ExecFuture {

@@ -69,7 +69,7 @@
 12 internal/gen/colpred_slot_internal_test.go
 24 internal/gen/conds_test.go
 41 internal/gen/decompose_internal_test.go
-317 internal/gen/e2e_gen_test.go
+316 internal/gen/e2e_gen_test.go
 11 internal/gen/empty_collection_test.go
 47 internal/gen/errors_test.go
 8 internal/gen/forward_gen_test.go

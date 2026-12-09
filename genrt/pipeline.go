@@ -67,6 +67,8 @@ type pipelineState struct {
 	// lazyEngine: made without an engine (a sqlgen.DB's pipelines). With nothing to send, such a pipeline does
 	// not touch the database, even once an empty multi-row statement has said which engine it is for.
 	lazyEngine bool
+	// optional: the single round trip is an optimisation of this pipeline, not a requirement (ChunkRun).
+	optional bool
 	// noWire is set once a wire pipeliner answered ErrWireNotApplicable: the pipeline then runs entirely on
 	// the sequential path instead of being offered to another wire attempt inside the fallback transaction.
 	noWire bool

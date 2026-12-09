@@ -1,6 +1,9 @@
 package genrt
 
 const (
+	ArgBytes = 8
+)
+const (
 	DialectQuestion	Dialect	= iota
 	DialectDollar
 )
@@ -24,6 +27,11 @@ const (
 	FallbackTry
 	FallbackProbing
 	NumFallbackReasons
+)
+const (
+	MaxChunksPerRoundTrip	= 16
+	MaxBatchBytes		= 4 << 20
+	StreamBatchRows		= 4096
 )
 const (
 	SlotScalar	SlotKind	= iota
@@ -182,6 +190,10 @@ func (p *Pipeline) QueueExecNoop() *ExecFuture
 func (p *Pipeline) Slot(stmtID uint32) *atomic.Pointer[ManagedStmt]
 func (p Parts) End()
 func (q Query) IsValid() bool
+func (r *ChunkRun) Begin(ctx context.Context, db *sql.DB, cache *StmtCache, caller *TxStmtCache, usePrepared bool, engine Engine, desc *QueryDescriptor, shapeTag uint64, chunks int) error
+func (r *ChunkRun) Close()
+func (r *ChunkRun) Exec(vk VariantKey, size int, in RenderInput, args *[]any) error
+func (r *ChunkRun) Finish() (sql.Result, error)
 func (r BatchExecResult) LastInsertId() (int64, error)
 func (r BatchExecResult) RowsAffected() (int64, error)
 func (r FallbackReason) String() string
@@ -200,6 +212,7 @@ func AcquireIndices(n int) *[]int
 func AddResult(r *BatchExecResult, res sql.Result)
 func AppendQueryArgs(q *Query, dst *[]any, engine Engine, stmt, field string) error
 func AppendSeekArgs(dst *[]any, dialect Dialect, stmt, seekField, orderField string, orderCols []string, orderSpec Order, s Seek) error
+func ArgsBytes(args []any) int
 func ArgumentError(stmt, field, problem string) error
 func Asc(colIdx uint8) uint8
 func BeginParts(tc *TxStmtCache, outlives bool) Parts
@@ -207,6 +220,7 @@ func BindArg[T any](p *Pipeline, stmt, field string, a Arg[T]) any
 func BuildComposedSQL(desc *QueryDescriptor, in *RenderInput, dialect Dialect) string
 func CheckCols(stmt string, mask, all uint64) error
 func CheckOrder(stmt, field string, orderCols []string, orderSpec Order) error
+func ChunkCount(totalRows, firstChunk int) int
 func CommitTx(ctx context.Context, tx *sql.Tx) error
 func ComputeBatchShapeTag(colMask, flagMask uint64) uint64
 func DBClose(d *DB) error
@@ -240,6 +254,7 @@ func OpenDB(db *sql.DB, opts []CacheOption) DB
 func OrCols[T ~uint64](cols []T) T
 func PackOrder[T ~uint8](numCols int, terms ...T) Order
 func PrepareHint(ctx context.Context) int
+func QueryChunk[T any](r *ChunkRun, out *[]T, vk VariantKey, size int, in RenderInput, args *[]any, scan func(RowScanner, *T) error) error
 func QuerySQL(q Query, dialect Dialect) string
 func QueryShapeTag(q Query) uint64
 func QueueRow[T any](p *Pipeline, stmtID uint32, desc *QueryDescriptor, in RenderInput, key VariantKey, fastSlot *atomic.Pointer[ManagedStmt], argBuf *[]any, expandErr error, scan func(RowScanner, *T) error) *RowFuture[T]
@@ -265,6 +280,7 @@ func TxRun(ctx context.Context, t *Tx, build func(*Pipeline)) (err error)
 func TxSQL(t *Tx) *sql.Tx
 func Val[T any](v T) Arg[T]
 func ValidPipeline(p *Pipeline) bool
+func ValueBytes[T any](v T) int
 func WithMaxBatchParams(n int) CacheOption
 func WithMaxPreparedStmts(n int) CacheOption
 func WithMaxSQLVariants(n int) CacheOption
@@ -319,6 +335,7 @@ type CacheStats struct {
 	SQLKeyed		uint64
 	Invalidations		uint64
 }
+type ChunkRun struct{}
 type ColPred struct {
 	SQL	string
 	Args	[]any
