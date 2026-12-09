@@ -49,7 +49,7 @@ func (s *savepoints) guard(name string) (release string) {
 func (b *batchBuilder) step(s *genrt.TryStep, refs *[]stmtRef, sp *savepoints) {
 	switch s.Kind {
 	case genrt.TryStepSync:
-		b.stmts = append(b.stmts, queuedStmt{sync: true})
+		b.sync()
 		*refs = append(*refs, stmtRef{role: roleSync})
 		return
 	case genrt.TryStepOpen:

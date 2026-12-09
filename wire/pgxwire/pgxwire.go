@@ -20,9 +20,11 @@
 // plain statement (DescribeParams: one extra round trip the first time a statement shape is seen, cached
 // afterwards). The consequences:
 //
-//   - pgx's statement cache is not used for pipelines, so the server parses every statement of every
-//     flush. That costs server CPU, never a round-trip. Parse-heavy hot paths that gain nothing from
-//     batching can stay on the sequential (prepared-statement) path by using a plain *sql.DB.
+//   - pgx's statement cache is not used for pipelines. The statements sqlgen's statement cache finds hot
+//     are prepared in the batch that runs them, without a round trip of their own (named.go); the others
+//     are parsed by the server on every flush, which costs server CPU, never a round trip. With a
+//     DefaultQueryExecMode other than CacheStatement (a transaction-mode pooler) nothing
+//     is prepared.
 //   - A Go value is resolved to a form the server reads correctly whatever type it infers for the
 //     placeholder (times keep their own offset, []byte travels as raw binary, maps and structs as JSON,
 //     ...) and is otherwise converted by pgx's default type mapping, like QueryExecModeExec. See args.go
@@ -75,7 +77,9 @@ type connector struct {
 	names *typeNames // shared by the connections: user-defined type OIDs are per database
 }
 
-func (c *connector) Driver() driver.Driver { return c.base.Driver() }
+// Driver declares that the connections prepare hot statements in-band (named.go): the statement cache marks
+// them for the driver instead of preparing them on the pool.
+func (c *connector) Driver() driver.Driver { return genrt.MarkInbandPreparer(c.base.Driver()) }
 
 func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	dc, err := c.base.Connect(ctx)
@@ -87,7 +91,14 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		_ = dc.Close()
 		return nil, fmt.Errorf("pgxwire: unexpected connection type %T", dc)
 	}
-	return &conn{Conn: sc, names: c.names}, nil
+	cn := &conn{Conn: sc, names: c.names}
+	if sc.Conn().Config().DefaultQueryExecMode == pgx.QueryExecModeCacheStatement {
+		// The only mode in which pgx itself names statements. The others are, per pgx, those of a
+		// statement-unaware proxy (a transaction-mode pooler), where a named statement may not be found on the
+		// next transaction's server connection: nothing is prepared there.
+		cn.named = newNamedStmts()
+	}
+	return cn, nil
 }
 
 // conn is a pgx stdlib connection that can also run pipelines. Everything else (prepare, query, exec,
@@ -96,6 +107,7 @@ type conn struct {
 	*stdlib.Conn
 	conv  map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
 	names *typeNames           // the connector's, see DescribeParams
+	named *namedStmts          // the statements prepared on this connection; nil when nothing is (Connect)
 	// refs, results and build are the room a batch's bookkeeping takes, kept (empty) for the next one.
 	refs    []stmtRef
 	results []*pgconn.Result
@@ -214,7 +226,8 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		sp       savepoints
 		commitAt = -1
 	)
-	b.tries, b.stmts = tries, slices.Grow(b.stmts, cap(refs))
+	b.tries, b.named, b.stmts = tries, c.named, slices.Grow(b.stmts, cap(refs))
+	c.named.begin()
 	c.build, c.refs = batchBuilder{}, nil
 	defer func() {
 		c.build = b.recycle()
@@ -317,7 +330,7 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 			eqb.ParamValues[r.idx] = r.val
 			ref.rawArgs = append(ref.rawArgs, r.idx+1)
 		}
-		b.exec(op.SQL, eqb.ParamValues, eqb.ParamFormats)
+		b.execOp(op.SQL, eqb.ParamValues, eqb.ParamFormats, op.Prepare)
 		refs = append(refs, ref)
 		if op.Decorators.ProduceCond != nil {
 			// The condition was recorded server-side by set_config('sqlgen.c<ID>', ..., true). Read it back
