@@ -480,19 +480,20 @@ func TestInbandNeverPreparesOnThePool(t *testing.T) {
 				}
 				hot += min(p, 1)
 			}
-			prepares, hinted := f.cfg.prepareCalls.Load(), f.cfg.hinted.Load()
+			prepares, hinted, marked := f.cfg.prepareCalls.Load(), f.cfg.hinted.Load(), f.cfg.marked.Load()
 			if inband {
 				// Only the first call of each statement is cold (it is promoted by the second): its other 23
-				// sequential calls and all 8 pipeline statements are hot.
-				if prepares != 0 || hinted != 23*n || f.cfg.hint.Load() != 32 || hot != 8*n ||
+				// sequential calls and all 8 pipeline statements are hot. Every sequential call, the cold one
+				// included, carries the hint, which tells the driver that the statement is sqlgen's.
+				if prepares != 0 || hinted != 23*n || marked != 24*n || f.cfg.hint.Load() != 32 || hot != 8*n ||
 					f.cfg.openStmts.Load() != 0 {
-					t.Fatalf("prepared %d, hinted %d, hot pipeline statements %d, open %d",
-						prepares, hinted, hot, f.cfg.openStmts.Load())
+					t.Fatalf("prepared %d, hinted %d of %d, hot pipeline statements %d, open %d",
+						prepares, hinted, marked, hot, f.cfg.openStmts.Load())
 				}
 				return
 			}
-			if prepares < n || hinted != 0 || hot != 0 {
-				t.Fatalf("prepared %d, hinted %d, hot pipeline statements %d", prepares, hinted, hot)
+			if prepares < n || hinted != 0 || marked != 0 || hot != 0 {
+				t.Fatalf("prepared %d, hinted %d of %d, hot pipeline statements %d", prepares, hinted, marked, hot)
 			}
 		})
 	}
@@ -520,8 +521,9 @@ func TestInbandRespectsWithPreparedFalse(t *testing.T) {
 		f := newInbandFixture(t, true, WithPrepared(false), withPromoteThreshold(1))
 		f.run(t, key, desc, true)
 		f.run(t, key, desc, true)
-		if f.cfg.hinted.Load() != 0 || f.prepares[len(f.prepares)-1] != 0 || f.c.Stats().Promotions != 0 {
-			t.Fatalf("hinted %d, pipeline hints %v, %+v", f.cfg.hinted.Load(), f.prepares, f.c.Stats())
+		hinted, marked := f.cfg.hinted.Load(), f.cfg.marked.Load()
+		if hinted != 0 || marked == 0 || f.prepares[len(f.prepares)-1] != 0 || f.c.Stats().Promotions != 0 {
+			t.Fatalf("hinted %d of %d, pipeline hints %v, %+v", hinted, marked, f.prepares, f.c.Stats())
 		}
 	})
 }

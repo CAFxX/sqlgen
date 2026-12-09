@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/CAFxX/sqlgen"
 )
 
@@ -151,6 +153,36 @@ func sameItems(t *testing.T, what string, got, want []item) {
 }
 
 // ---- tests ----
+
+// The suite's pools are what SQLGEN_PG_POOL says: on pgxwire pools a hot statement of a sequential call is
+// prepared in-band, under its sqlgen_ name, and on pgx's stdlib driver pgx prepares it under its own.
+func TestRealEngineSequentialCallsOnThePoolsKind(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("PostgreSQL-protocol engines only")
+		}
+		setupItems(t, db)
+		resetItems(t, db)
+		ctx := ctxT(t)
+		db.SetMaxOpenConns(1)
+		a := newAPI(e, db)
+		defer a.Close()
+		for range 3 {
+			if it, err := a.Get(ctx, 2); err != nil || it.Score != 60 {
+				t.Fatalf("Get: %+v %v", it, err)
+			}
+		}
+		var inband int
+		const held = `SELECT count(*) FROM pg_prepared_statements WHERE name LIKE 'sqlgen\_%'`
+		if err := db.QueryRowContext(ctx, held, pgx.QueryExecModeSimpleProtocol).Scan(&inband); err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]int{true: 1, false: 0}[pgxwirePools]; inband != want {
+			t.Fatalf("pgxwire pools %v: %d statements prepared in-band", pgxwirePools, inband)
+		}
+	})
+}
 
 // Wire-limit-aware chunking, presorted (deadlock-free) multi-row inserts and bulk lookups must work
 // against real servers, whose parameter limits and parsers are the thing the chunk maths protects.

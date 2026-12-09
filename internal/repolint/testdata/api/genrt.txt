@@ -253,7 +253,7 @@ func NotApplicableCause(reason FallbackReason, err error, format string, args ..
 func OpenDB(db *sql.DB, opts []CacheOption) DB
 func OrCols[T ~uint64](cols []T) T
 func PackOrder[T ~uint8](numCols int, terms ...T) Order
-func PrepareHint(ctx context.Context) int
+func PrepareHint(ctx context.Context) (prepare int, ok bool)
 func QueryChunk[T any](r *ChunkRun, out *[]T, vk VariantKey, size int, in RenderInput, args *[]any, scan func(RowScanner, *T) error) error
 func QuerySQL(q Query, dialect Dialect) string
 func QueryShapeTag(q Query) uint64
@@ -278,6 +278,7 @@ func TxIsolation(level sql.IsolationLevel) TxOption
 func TxReadOnly() TxOption
 func TxRun(ctx context.Context, t *Tx, build func(*Pipeline)) (err error)
 func TxSQL(t *Tx) *sql.Tx
+func TypedArgs(args []any, float4Binary bool) bool
 func Val[T any](v T) Arg[T]
 func ValidPipeline(p *Pipeline) bool
 func ValueBytes[T any](v T) int
