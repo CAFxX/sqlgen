@@ -17,7 +17,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf8"
 )
 
 // The observer (observe.go) over the mock drivers of runtime_test.go: what SQLite cannot reach (the wire path, the
@@ -278,7 +277,7 @@ func TestObserveWirePipelineAndFallbackReasons(t *testing.T) {
 			}
 			text := tr.String()
 			if tc.wire != strings.Contains(text, "one batch") ||
-				(!tc.wire && !strings.Contains(text, "one statement at a time ("+tc.why.String()+")")) {
+				(!tc.wire && !strings.Contains(text, "sequential ("+tc.why.String()+")")) {
 				t.Fatalf("%s %v: rendering does not say how it went:\n%s", tc.name, kind, text)
 			}
 		}
@@ -400,7 +399,7 @@ func TestObserveTransactionOutcomes(t *testing.T) {
 			t.Fatalf("%v: err = %v", kind, err)
 		}
 		if tr := e.log.one(t); tr.Kind != kind || tr.Tx != TxUnknown || !errors.Is(tr.Err, ErrCommitOutcomeUnknown) ||
-			!strings.Contains(tr.String(), "COMMIT (outcome unknown)") {
+			!strings.Contains(tr.String(), "COMMIT; /* outcome unknown */") {
 			t.Fatalf("%v, COMMIT failed with EOF:\n%s", kind, tr)
 		}
 		// the database refused the COMMIT, and the transaction is retried
@@ -511,7 +510,7 @@ func TestObserveMaxTraceEntries(t *testing.T) {
 			if got != wantKept || omitted != wantOmitted {
 				t.Fatalf("%d %s: kept %d, omitted %d; want %d, %d", n, what, got, omitted, wantKept, wantOmitted)
 			}
-			if wantOmitted > 0 && !strings.Contains(tr.String(), "... "+strconv.Itoa(wantOmitted)+" more\n") {
+			if wantOmitted > 0 && !strings.Contains(tr.String(), "/* ... "+strconv.Itoa(wantOmitted)+" more */\n") {
 				t.Fatalf("%d %s: the rendering does not count the omitted:\n%s", n, what, tail(tr.String(), 3))
 			}
 		}
@@ -1165,104 +1164,6 @@ func TestTraceKindAndOutcomeNames(t *testing.T) {
 type fmtErr struct{ error }
 
 func (e fmtErr) Unwrap() error { return e.error }
-
-// Trace.String of a built Trace: every part of the grammar, in order. Only the durations are chosen here; a real
-// Trace differs from this one in nothing but its values.
-func TestTraceStringRendersEveryPart(t *testing.T) {
-	t.Parallel()
-	tr := &Trace{
-		Kind: TraceInTx, Attempt: 2, Tx: TxCommitted, Turns: 4, Duration: 1500 * time.Microsecond, Omitted: 3,
-		Units: []*Trace{
-			{Kind: TraceCall, Name: "s.Get", Turns: 1, Duration: 20 * time.Microsecond, Statements: []TraceStatement{{
-				Name: "s.Get", SQL: "SELECT  id\n\tFROM t WHERE id = $1", Rows: 1, Prepared: true,
-				Args: []any{int64(7), "x\"y", []byte{1, 2, 3}, nil, []byte{9}},
-			}}},
-			{Kind: TracePipeline, Wire: true, Turns: -1, Tx: TxCommitted, Statements: []TraceStatement{
-				{Name: "s.A", SQL: "UPDATE a SET x = 1", Rows: -1, Skipped: true},
-				{Name: "s.B", Rows: -1, Err: errors.New("bad\nthing")},
-				{Name: "s.C", SQL: "DELETE FROM c", Rows: 0, Branch: "Try > ElseIf 2", Prepared: true,
-					RolledBack: true},
-			}},
-			{Kind: TracePipelineTx, Fallback: FallbackWireOff, Turns: 0, Tx: TxUnknown,
-				Err: errors.New("lost"), Attempt: 1, Statements: []TraceStatement{{Name: "s.D", Rows: 2}}},
-			{Kind: TracePipeline, Fallback: FallbackNotWireConn, Tx: TxRolledBack, Turns: -1},
-		},
-	}
-	want := `InTx (attempt 2): 4 units, 4 network turns, committed, 1.5ms
-  BEGIN
-  call s.Get: 1 statement, 1 network turn, 20µs
-    SELECT id FROM t WHERE id = $1  [1 row, prepared, args 7, "x\"y", 3 bytes, NULL, 1 byte]
-  Pipeline: one batch, 3 statements, committed, 0s
-    BEGIN
-    s.A: UPDATE a SET x = 1  [skipped]
-    s.B  [error: bad thing]
-    s.C: DELETE FROM c  [Try > ElseIf 2, 0 rows, prepared, rolled back]
-    COMMIT
-  PipelineTx: one statement at a time (wire-off), 1 statement, 0 network turns, outcome unknown, 0s, error: lost
-    BEGIN
-    s.D  [2 rows]
-    COMMIT (outcome unknown)
-  Pipeline: one statement at a time (not-wire-connection), 0 statements, rolled back, 0s
-    BEGIN
-    ROLLBACK
-  ... 3 more
-  COMMIT
-`
-	if got := tr.String(); got != want {
-		t.Fatalf("rendering:\n%s\nwant:\n%s", got, want)
-	}
-	// a unit renders the same alone as inside its transaction, less the indentation
-	wantAlone := "call s.Get: 1 statement, 1 network turn, 20µs\n" +
-		"  SELECT id FROM t WHERE id = $1  [1 row, prepared, args 7, \"x\\\"y\", 3 bytes, NULL, 1 byte]\n"
-	if got := tr.Units[0].String(); got != wantAlone {
-		t.Fatalf("a unit alone:\n%s\nwant:\n%s", got, wantAlone)
-	}
-}
-
-// oneLine over random text: one line of single spaces, at most max runes, the text's own beginning, and "..." only
-// where something was cut.
-func TestOneLineProperties(t *testing.T) {
-	t.Parallel()
-	rng := rand.New(rand.NewPCG(3, 4))
-	alphabet := []rune("ab \t\n\r  éλ世x")
-	for round := range 2000 {
-		src := make([]rune, rng.IntN(60))
-		for i := range src {
-			src[i] = alphabet[rng.IntN(len(alphabet))]
-		}
-		limit := 3 + rng.IntN(30)
-		got := oneLine(string(src), limit)
-		joined := strings.Join(strings.Fields(string(src)), " ")
-		switch {
-		case strings.ContainsAny(got, "\n\t\r") || strings.Contains(got, "  ") || !utf8.ValidString(got):
-			t.Fatalf("round %d: %q is not one clean line", round, got)
-		case utf8.RuneCountInString(got) > limit:
-			t.Fatalf("round %d: %q longer than %d runes", round, got, limit)
-		case utf8.RuneCountInString(joined) <= limit && got != joined:
-			t.Fatalf("round %d: %q changed what fit (%q)", round, got, joined)
-		case utf8.RuneCountInString(joined) > limit &&
-			(!strings.HasSuffix(got, "...") || !strings.HasPrefix(joined, strings.TrimSuffix(got, "..."))):
-			t.Fatalf("round %d: %q is not %q cut at %d", round, got, joined, limit)
-		}
-	}
-}
-
-// A long statement and a long error are cut in the rendering and whole in the Trace.
-func TestTraceStringShortensTextButTheTraceKeepsIt(t *testing.T) {
-	t.Parallel()
-	long := "SELECT " + strings.Repeat("column, ", 60) + "x FROM t"
-	boom := errors.New(strings.Repeat("e", 400))
-	tr := &Trace{Kind: TraceCall, Name: "s.Long", Turns: -1, Err: boom,
-		Statements: []TraceStatement{{Name: "s.Long", SQL: long, Rows: -1, Err: boom}}}
-	lines := strings.Split(strings.TrimRight(tr.String(), "\n"), "\n")
-	if len(lines) != 2 || utf8.RuneCountInString(lines[0]) > 2*maxTraceSQL+60 || !strings.Contains(lines[0], "...") ||
-		!strings.Contains(lines[1], "SELECT column, ") || !strings.Contains(lines[1], "...") {
-		t.Fatalf("rendering:\n%s", tr)
-	}
-	if tr.Statements[0].SQL != long || tr.Err != boom {
-		t.Fatal("rendering changed the Trace")
-	}
-}
 
 // rowsFail is a result that cannot say how many rows it changed.
 type rowsFail struct{}

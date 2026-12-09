@@ -91,7 +91,9 @@ engineering specification.
 `sqlgen.WithObserver` hands you a `Trace` of every unit of work (a call, a pipeline, a transaction): each
 statement as it was sent, whether it ran prepared, its rows, where it sits among the `If` arms and `Try` blocks
 around it and whether it ran or was skipped, the transaction's outcome, and the network turns it took (counted by
-`pgxwire`); argument values only with `sqlgen.WithObservedArgs`. `sqlgen.TraceTo(w)` prints them. Take stock of an
+`pgxwire`); argument values only with `sqlgen.WithObservedArgs`. `sqlgen.TraceTo(w)` prints them as the SQL script
+that was sent: every statement whole, as it was sent, under a comment saying what is known of it, and what did not
+run commented out. Take stock of an
 item, or backorder it when it is short, and flag what is left, in one transaction: a `Try` that may fail with its
 `Else`, and an `If` / `ElseIf` / `Else` chain that decides on the row it read, whose condition the YAML declares
 (`conds:`) and whose SQL the server evaluates:
@@ -136,34 +138,45 @@ Every statement is queued, and the server picks: an arm's statement carries its 
 the server rolls back to when an assertion fails. The trace says what ran. On PostgreSQL 18, once its statements
 are hot, on a connection used again within a second (pgx pings a connection idle for longer before handing it out:
 one more turn), as `TestReadmeTraces` runs it, failing if this drifts. With 20 to take of 10 in stock, the block is
-rolled back (what ran in it is marked, the rest skipped) and its `Else` runs:
+rolled back (what ran in it is marked, the rest skipped: commented out, `-- `) and its `Else` runs. The statements
+are what the server received, whole (the guarded ones carry their condition, the `Try` its assertion), and the
+trace pastes into `psql` as it reads:
 
 <!-- trace:wire-short -->
 ```text
-PipelineTx: one batch, 6 statements, 1 network turn, committed, 1.806ms
-  BEGIN
-  store.TakeStock: WITH _sqlgen_op AS (UPDATE items SET score = score - $1 WHERE id = $2 AND score >= $3 RETU...  [Try, rolled back, error: sqlgen: pipeline assertion failed on statement "store.TakeStock", operation 0: expected 1 rows ...]
-  store.GetItem: WITH _sqlgen_op AS (SELECT id, org_id, name, score, status , CASE WHEN (score = 0) THEN 1 ELS...  [Try, skipped]
-  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'true') AND (id =...  [Try > If, skipped, prepared]
-  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND curre...  [Try > ElseIf, skipped, prepared]
-  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND curre...  [Try > Else, skipped, prepared]
-  store.SetStatus: UPDATE items SET status = $1 WHERE id = $2  [Try Else, 1 row, prepared]
-  COMMIT
+/* PipelineTx: one batch, 6 statements, 1 network turn, committed, 2.383ms */
+BEGIN;
+  /* store.TakeStock: Try, rolled back, error: sqlgen: pipeline assertion failed on statement "store.TakeStock", operation 0: expected 1 rows affected, got 0 */
+  WITH _sqlgen_op AS (UPDATE items SET score = score - $1 WHERE id = $2 AND score >= $3 RETURNING 1), _sqlgen_chk AS (SELECT CASE WHEN COUNT(*) = 1 THEN 1 ELSE length(set_config('sqlgen.t0', 'f' || (COUNT(*))::text, true)) END AS _ok FROM _sqlgen_op) SELECT (SELECT COUNT(*) FROM _sqlgen_op) AS _cnt, (SELECT _ok FROM _sqlgen_chk) AS _a;
+  /* store.GetItem: Try, skipped */
+  -- WITH _sqlgen_op AS (SELECT id, org_id, name, score, status
+  -- , CASE WHEN (score = 0) THEN 1 ELSE 0 END AS _sqlgen_wc1, CASE WHEN (score < $2) THEN 1 ELSE 0 END AS _sqlgen_wc2 FROM items
+  -- WHERE id = $1), _sqlgen_chk AS (SELECT CASE WHEN LEAST(COUNT(*),1) = 1 THEN 1 ELSE length(set_config('sqlgen.t0', 'f' || (LEAST(COUNT(*),1))::text, true)) END AS _ok FROM _sqlgen_op), _sqlgen_cond AS (SELECT COUNT(*) AS _cnt, set_config('sqlgen.c1', CASE WHEN (COUNT(*) > 0 AND MIN(_sqlgen_wc1) = 1) THEN 'true' ELSE 'false' END, true) = 'true' AS _ok FROM _sqlgen_op), _sqlgen_x2 AS (SELECT COUNT(*) AS _cnt, set_config('sqlgen.c2', CASE WHEN (COUNT(*) > 0 AND MIN(_sqlgen_wc2) = 1) THEN 'true' ELSE 'false' END, true) = 'true' AS _ok FROM _sqlgen_op) SELECT _r.* FROM (SELECT 1 AS _o, (SELECT _ok FROM _sqlgen_chk) AS _a, (SELECT _ok FROM _sqlgen_cond) AS _c, (SELECT _ok FROM _sqlgen_x2) AS _x2) AS _f CROSS JOIN LATERAL (SELECT * FROM _sqlgen_op WHERE _f._o IS NOT NULL AND _f._a IS NOT NULL AND _f._c IS NOT NULL AND _f._x2 IS NOT NULL) AS _r;
+  /* store.SetStatus: Try > If, skipped, prepared */
+  -- UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'true') AND (id = $2);
+  /* store.SetStatus: Try > ElseIf, skipped, prepared */
+  -- UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND current_setting('sqlgen.c2', true) = 'true') AND (id = $2);
+  /* store.SetStatus: Try > Else, skipped, prepared */
+  -- UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND current_setting('sqlgen.c2', true) = 'false') AND (id = $2);
+  /* store.SetStatus: Try Else, 1 row, prepared */
+  UPDATE items SET status = $1 WHERE id = $2;
+COMMIT;
 ```
 
-With 4 to take of 10, the block stands and the chain picks its `ElseIf` (6 are left, fewer than 10):
+With 4 to take of 10, the block stands and the chain picks its `ElseIf` (6 are left, fewer than 10). The script is
+the same statements, so here are only the lines of the trace that change (the comments), as a diff: `GetItem` and
+the `ElseIf` statement ran, so their text is no longer commented out, and the `Try Else` one is:
 
 <!-- trace:wire-low -->
-```text
-PipelineTx: one batch, 6 statements, 1 network turn, committed, 1.902ms
-  BEGIN
-  store.TakeStock: WITH _sqlgen_op AS (UPDATE items SET score = score - $1 WHERE id = $2 AND score >= $3 RETU...  [Try, 1 row]
-  store.GetItem: WITH _sqlgen_op AS (SELECT id, org_id, name, score, status , CASE WHEN (score = 0) THEN 1 ELS...  [Try, 1 row]
-  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'true') AND (id =...  [Try > If, skipped, prepared]
-  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND curre...  [Try > ElseIf, 1 row, prepared]
-  store.SetStatus: UPDATE items SET status = $1 WHERE (current_setting('sqlgen.c1', true) = 'false' AND curre...  [Try > Else, skipped, prepared]
-  store.SetStatus: UPDATE items SET status = $1 WHERE id = $2  [Try Else, skipped, prepared]
-  COMMIT
+```diff
+-  /* store.TakeStock: Try, rolled back, error: sqlgen: pipeline assertion failed on statement "store.TakeStock", operation 0: expected 1 rows affected, got 0 */
++  /* store.TakeStock: Try, 1 row */
+-  /* store.GetItem: Try, skipped */
++  /* store.GetItem: Try, 1 row */
+-  /* store.SetStatus: Try > ElseIf, skipped, prepared */
++  /* store.SetStatus: Try > ElseIf, 1 row, prepared */
+-  /* store.SetStatus: Try Else, 1 row, prepared */
++  /* store.SetStatus: Try Else, skipped, prepared */
 ```
 
 Whichever way the block and the chain go (the other arms are picked alike), the transaction takes one turn through
