@@ -41,7 +41,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-marketplace-app test-marketplace-rest test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-integration-pgxwire test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-marketplace-app test-marketplace-slow test-marketplace-rest marketplace-packages test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-integration-pgxwire test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -89,14 +89,23 @@ api:
 # sqlgen-verify checks every module's configuration against it. `make engines-up ENGINES=postgres18` first.
 # Four packages of four tests at a time, as on a CI runner: with the defaults of a larger machine they exhaust the
 # server's connections.
-# MARKETPLACE_PART=app runs only the package internal/app (the longest by far), =rest every other package: together
-# they run every test once, and CI runs them as two jobs.
+# MARKETPLACE_PART splits the packages into three parts that CI runs as three jobs: app is internal/app, slow the
+# packages whose tests take longest after it (a plain list, to be rebalanced from the CI logs when the times drift),
+# and rest every other package, new ones included. Together they run every test once; without it all of them run.
+# `make marketplace-packages MARKETPLACE_PART=...` lists the packages of a part.
 marketplace_app = internal/app
-marketplace_pkgs = $(if $(MARKETPLACE_PART),"$$(go list -f '{{.ImportPath}}' ./... | grep $(if $(filter rest,$(MARKETPLACE_PART)),-v -x,-x) "$$(go list -m)/$(marketplace_app)")",./...)
+marketplace_slow = internal/payflow internal/pricing internal/search
+marketplace_listed = $(if $(filter rest,$(MARKETPLACE_PART)),$(marketplace_app) $(marketplace_slow),$(marketplace_$(MARKETPLACE_PART)))
+marketplace_list = go list -f '{{.ImportPath}}' ./...$(if $(MARKETPLACE_PART), | grep $(if $(filter rest,$(MARKETPLACE_PART)),-v) -x $(foreach p,$(marketplace_listed),-e "$$(go list -m)/$(p)"))
+marketplace_pkgs = "$$($(marketplace_list))"
+marketplace_check = $(if $(filter-out app slow rest,$(MARKETPLACE_PART)),$(error MARKETPLACE_PART=$(MARKETPLACE_PART): want app, slow or rest))
 test-marketplace:
-	$(if $(filter-out app rest,$(MARKETPLACE_PART)),$(error MARKETPLACE_PART=$(MARKETPLACE_PART): want app or rest))$(ENV) cd examples/marketplace && pkgs=$(marketplace_pkgs) && [ -n "$$pkgs" ] && SQLGEN_REQUIRE_ENGINES=1 go test -race -count=1 -p 4 -parallel 4 $(if $(RUN),-run '$(RUN)') $(GOTESTFLAGS) $$pkgs
+	$(marketplace_check)$(ENV) cd examples/marketplace && pkgs=$(marketplace_pkgs) && [ -n "$$pkgs" ] && SQLGEN_REQUIRE_ENGINES=1 go test -race -count=1 -p 4 -parallel 4 $(if $(RUN),-run '$(RUN)') $(GOTESTFLAGS) $$pkgs
 
-test-marketplace-app test-marketplace-rest: test-marketplace-%:
+marketplace-packages:
+	$(marketplace_check)cd examples/marketplace && $(marketplace_list)
+
+test-marketplace-app test-marketplace-slow test-marketplace-rest: test-marketplace-%:
 	+$(MAKE) --no-print-directory test-marketplace MARKETPLACE_PART=$*
 
 # Every suite that runs against PostgreSQL 18 (the engine suites and the marketplace's), in the groups that CI runs as
@@ -106,13 +115,14 @@ test-marketplace-app test-marketplace-rest: test-marketplace-%:
 pg18_integration = test-integration test-verify test-pgxwire
 pg18_integration-pgxwire = test-integration-pgxwire
 pg18_marketplace-app = test-marketplace-app
+pg18_marketplace-slow = test-marketplace-slow
 pg18_marketplace-rest = test-marketplace-rest
 pg18 = +$(MAKE) --no-print-directory -k -j4 --output-sync=target ENGINES=postgres18
 
 test-postgres18:
 	$(pg18) $(foreach g,$(pg18_groups),$(pg18_$(g)))
 
-pg18_groups = integration integration-pgxwire marketplace-app marketplace-rest
+pg18_groups = integration integration-pgxwire marketplace-app marketplace-slow marketplace-rest
 pg18_targets = $(addprefix test-postgres18-,$(pg18_groups))
 .PHONY: $(pg18_targets)
 $(pg18_targets): test-postgres18-%:
