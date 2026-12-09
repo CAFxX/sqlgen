@@ -282,13 +282,17 @@ func (p *Pipeline) noteNoWireDetail(reason FallbackReason, detail string) {
 // of a collection statement (ChunkRun) are not: a method call is no pipeline, the batch only saves it turns.
 func (p *Pipeline) requiresWire() bool { return !p.optional && p.cache.requiresWire() }
 
-// requiredError is the error a WireRequired flush ends with (its text is built here, not on the counted path).
-func (p *Pipeline) requiredError() error {
-	detail := p.fbDetail
+// fallbackWhy says why the pipeline cannot run in one round trip (its text is built here, not on the counted path).
+func (p *Pipeline) fallbackWhy() string {
 	if p.fbErr != nil {
-		detail = fallbackText(p.fbErr)
+		return fallbackText(p.fbErr)
 	}
-	return &WireRequiredError{Reason: p.fbReason, Detail: detail}
+	return p.fbDetail
+}
+
+// requiredError is the error a WireRequired flush ends with.
+func (p *Pipeline) requiredError() error {
+	return &WireRequiredError{Reason: p.fbReason, Detail: p.fallbackWhy()}
 }
 
 // noteNoWireWhy records a reason the runtime itself found, unless a driver's is known already.
@@ -325,6 +329,7 @@ func (p *Pipeline) runSequential() error {
 		return p.requiredError()
 	}
 	p.cache.noteSequential(p.fbReason)
+	p.warnFallback()
 	return p.executePipelineOps(p.ctx, false)
 }
 

@@ -104,7 +104,8 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 			{"insert 7 chunks", insert, 20000, insertTurns},
 			{"insert beyond the bound", insert, (genrt.MaxChunksPerRoundTrip + 1) * perChunk, insertTurns},
 			{"stream 4000", stream, 4000, func(r int) int64 { return streamTurns(r, perChunk) }},
-			{"stream 3 batches", stream, 2*genrt.StreamBatchRows + 4000, func(r int) int64 { return streamTurns(r, perChunk) }},
+			{"stream 3 batches", stream, 2*genrt.StreamBatchRows + 4000,
+				func(r int) int64 { return streamTurns(r, perChunk) }},
 		}
 		wdb, wturns := openChunkPool(t, e, true)
 		sdb, sturns := openChunkPool(t, e, false)
