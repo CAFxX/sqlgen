@@ -511,3 +511,98 @@ func TestRealEngineStreamOfHugeRowsIsBatchedByBytes(t *testing.T) {
 		}
 	})
 }
+
+// setupFzBig is setupFz with a note column that holds megabytes.
+func setupFzBig(t *testing.T, e engine, db *sql.DB) {
+	t.Helper()
+	text := "TEXT"
+	if e.isMySQL() {
+		text = "LONGTEXT"
+	}
+	mustExec(t, db, "DROP TABLE IF EXISTS fz_rows")
+	mustExec(t, db, strings.Replace(fzDDL, "VARCHAR(16) NULL", text+" NULL", 1))
+	t.Cleanup(func() { _, _ = db.Exec("DROP TABLE IF EXISTS fz_rows") })
+}
+
+// bigFzRows are n rows of the 13-column fixture whose nullable note (a *string) holds size bytes.
+func bigFzRows(first, n, size int) []fzRow {
+	rows := make([]fzRow, n)
+	filler := strings.Repeat("n", size)
+	for i := range rows {
+		note := fmt.Sprintf("r%d-%s", first+i, filler)
+		rows[i] = fzRow{ID: int64(first + i), Grp: 1, Tag: "t", Tag2: "u", Note: &note}
+	}
+	return rows
+}
+
+func seedFzRow(t testing.TB, db *sql.DB, id int64) {
+	t.Helper()
+	mustExec(t, db, fmt.Sprintf("INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2) "+
+		"VALUES (%d, 0, 0, 0, 0, 0, 0, 0, 0, 0, 's', 's')", id))
+}
+
+// The bytes of a nullable text column (a *string, which a 13-column row carries by the megabyte) count as the bytes of
+// a string: a call of such rows is sent in groups within the bound, and a Stream of them closes its batches by
+// payload. Counting a pointer as a number would send them 16 chunks at a time, however large.
+func TestRealEngineNullableTextIsBoundedLikeText(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		setupFzBig(t, e, db)
+		ctx := ctxT(t)
+		const size, n, rowsPerChunk = 700_000, 12, 2 // chunks of 1.4 MB: two fit a group (4 MiB), three do not
+		rows := bigFzRows(1, n, size)
+		wdb, wturns := openChunkPool(t, e, true)
+		a, _ := newFzAPI(e, wdb, sqlgen.WithMaxBatchParams(13*rowsPerChunk))
+		defer a.Close()
+		turns := measure(t, wdb, wturns, func() {
+			if got, err := a.Insert(ctx, fzIns{Order: 2}, rows); err != nil || got != n {
+				t.Fatalf("Insert: %d rows, %v", got, err)
+			}
+		})
+		var count, bytes int64
+		if err := db.QueryRow("SELECT COUNT(*), SUM(CHAR_LENGTH(note)) FROM fz_rows").Scan(&count, &bytes); err != nil {
+			t.Fatal(err)
+		}
+		var want int64
+		for _, r := range rows {
+			want += int64(len(*r.Note))
+		}
+		if count != n || bytes != want {
+			t.Errorf("%d rows, %d note bytes, want %d and %d", count, bytes, n, want)
+		}
+		const chunks, perGroup = n / rowsPerChunk, 2
+		if want := int64(2 + chunks/perGroup); turns != want { // BEGIN, a turn per group, COMMIT
+			t.Errorf("%s: %d turns for %d chunks of %d kB of nullable text, want %d", e.name, turns, chunks,
+				rowsPerChunk*size/1000, want)
+		}
+	})
+}
+
+// A Stream of rows with a nullable text closes its batch by payload: 700 kB rows are batches of 6, whose
+// predecessors stay when a later row fails.
+func TestRealEngineStreamOfNullableTextIsBatchedByBytes(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		setupFzBig(t, e, db)
+		ctx := ctxT(t)
+		const size, n, perBatch = 700_000, 20, 6
+		rows := bigFzRows(1, n, size)
+		a, _ := newFzAPI(e, db)
+		defer a.Close()
+		for _, dup := range []int{3, 6, 13, 19} {
+			mustExec(t, db, "DELETE FROM fz_rows")
+			seedFzRow(t, db, rows[dup].ID)
+			if _, err := a.Insert(ctx, fzIns{Order: 2, Path: 1}, rows); !duplicateKey(err) {
+				t.Fatalf("dup@%d: err = %v, want a duplicate key", dup, err)
+			}
+			var kept int64
+			if err := db.QueryRow("SELECT COUNT(*) FROM fz_rows").Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			if want := int64(dup/perBatch*perBatch + 1); kept != want {
+				t.Errorf("dup@%d: %d rows left, want %d: the Stream's batches are not %d rows",
+					dup, kept, want, perBatch)
+			}
+		}
+	})
+}

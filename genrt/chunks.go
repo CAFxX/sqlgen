@@ -6,7 +6,6 @@ package genrt
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 )
 
 const (
@@ -16,39 +15,18 @@ const (
 	MaxChunksPerRoundTrip = 16
 
 	// MaxBatchBytes bounds the payload of one group of chunks, in the units of ArgsBytes (ArgBytes per value, and the
-	// length of a string or byte-slice value). The batch holds the arguments and their encoding at once (a few times
-	// the payload), so this and MaxChunksPerRoundTrip bound the memory a call holds beyond its arguments: a group is
-	// closed before the chunk that would pass it is queued, so an oversized batch is never built. A chunk of its own
-	// larger than the bound is a group of one chunk. The default 262144 values of 16 chunks are 2 MiB of it.
+	// bytes of text or data it holds, wherever its type keeps them). The batch holds the arguments and their
+	// encoding at once (a few times the payload), so this and MaxChunksPerRoundTrip bound the memory a call holds
+	// beyond its arguments: a group is closed before the chunk that would pass it is queued, so an oversized batch
+	// is never built. A chunk of its own larger than the bound is a group of one chunk. The default 262144 values
+	// of 16 chunks are 2 MiB of it.
 	MaxBatchBytes = 4 << 20
-
-	// ArgBytes is the size ArgsBytes gives a value that is not a string or a byte slice.
-	ArgBytes = 8
 
 	// StreamBatchRows is the number of rows a Stream method buffers before it runs them as one call, unless
 	// MaxBatchBytes of them are buffered first: the bound of its memory, and of what it commits at once (a Stream is
 	// not atomic as a whole: the batches before a failing one stay).
 	StreamBatchRows = 4096
 )
-
-// ArgsBytes estimates the payload of the arguments of a chunk: ArgBytes per value, and the length of a string or
-// byte-slice value as well. It is the cheap measure of the size of a batch, taken before anything is rendered.
-func ArgsBytes(args []any) int {
-	n := len(args) * ArgBytes
-	for _, a := range args {
-		switch v := a.(type) {
-		case string:
-			n += len(v)
-		case []byte:
-			n += len(v)
-		case json.RawMessage:
-			n += len(v)
-		case sql.NullString:
-			n += len(v.String)
-		}
-	}
-	return n
-}
 
 // ChunkCount is the number of chunks of totalRows rows when each but the last holds firstChunk rows.
 func ChunkCount(totalRows, firstChunk int) int { return (totalRows + firstChunk - 1) / firstChunk }

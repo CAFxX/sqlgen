@@ -733,3 +733,74 @@ func TestChunkRunBeginFailureBeforeASecondGroup(t *testing.T) {
 		}
 	}
 }
+
+// runPayloads runs one chunk per payload size (a byte slice of that size is its only argument) and finishes.
+func runPayloads(cfg *mockDriverConfig, t *testing.T, payload ...int) error {
+	t.Helper()
+	db, cache := newChunkDB(t, cfg)
+	var run ChunkRun
+	err := run.Begin(context.Background(), db, cache, nil, true, EnginePostgres, pgExecDesc, 0, len(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Close()
+	for i, p := range payload {
+		if err := execChunkOf(&run, i, make([]byte, p)); err != nil {
+			return err
+		}
+	}
+	_, err = run.Finish()
+	return err
+}
+
+// A group may hold exactly MaxBatchBytes, and not a byte more: two chunks that fill the bound are one batch, and the
+// same with one byte more are two groups, in one transaction.
+func TestChunkRunGroupFillsTheBudgetExactly(t *testing.T) {
+	t.Parallel()
+	half := MaxBatchBytes/2 - ArgBytes // a chunk of one []byte argument counts ArgBytes and its length
+	for name, c := range map[string]struct {
+		payload []int
+		want    chunkCalls
+	}{
+		"exactly the bound": {[]int{half, half}, chunkCalls{wireTx: 1}},
+		"one byte over":     {[]int{half, half + 1}, chunkCalls{begin: 1, commit: 1, wire: 2}},
+	} {
+		cfg := &mockDriverConfig{enableWireTx: true}
+		if err := runPayloads(cfg, t, c.payload...); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := callsOf(cfg); got != c.want {
+			t.Errorf("%s: calls = %+v, want %+v", name, got, c.want)
+		}
+	}
+}
+
+// Groups closed by payload are several groups of one call like any others: they run in one transaction that is
+// begun before the first is sent, committed once at the end, and rolled back when a later one fails.
+func TestChunkRunGroupsClosedByPayloadShareOneTransaction(t *testing.T) {
+	t.Parallel()
+	third := 3 << 20 // two of them pass the bound: three groups
+	cfg := &mockDriverConfig{enableWireTx: true}
+	if err := runPayloads(cfg, t, third, third, third); err != nil {
+		t.Fatal(err)
+	}
+	if got := callsOf(cfg); got != (chunkCalls{begin: 1, commit: 1, wire: 3}) {
+		t.Fatalf("calls = %+v, want a transaction around three groups", got)
+	}
+	cfg = &mockDriverConfig{enableWireTx: true}
+	cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error {
+		if cfg.wireCalls.Load() == 2 {
+			return errChunk
+		}
+		for i := range ops {
+			ops[i].RowCount = 1
+		}
+		return nil
+	}
+	if err := runPayloads(cfg, t, third, third, third); !errors.Is(err, errChunk) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := callsOf(cfg); got != (chunkCalls{begin: 1, rollback: 1, wire: 2}) {
+		t.Fatalf("calls = %+v, want the first group rolled back and the third never sent", got)
+	}
+}

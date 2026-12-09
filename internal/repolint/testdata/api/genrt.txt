@@ -1,6 +1,9 @@
 package genrt
 
 const (
+	ArgBytes = 8
+)
+const (
 	DialectQuestion	Dialect	= iota
 	DialectDollar
 )
@@ -28,7 +31,6 @@ const (
 const (
 	MaxChunksPerRoundTrip	= 16
 	MaxBatchBytes		= 4 << 20
-	ArgBytes		= 8
 	StreamBatchRows		= 4096
 )
 const (
@@ -278,6 +280,7 @@ func TxRun(ctx context.Context, t *Tx, build func(*Pipeline)) (err error)
 func TxSQL(t *Tx) *sql.Tx
 func Val[T any](v T) Arg[T]
 func ValidPipeline(p *Pipeline) bool
+func ValueBytes[T any](v T) int
 func WithMaxBatchParams(n int) CacheOption
 func WithMaxPreparedStmts(n int) CacheOption
 func WithMaxSQLVariants(n int) CacheOption

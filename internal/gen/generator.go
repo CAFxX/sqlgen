@@ -4746,24 +4746,44 @@ func emitChunkedRun(
 }
 
 // emitStreamRowBytes emits the line that adds the payload of the row just buffered (item) to chunkBytes, as
-// genrt.ArgsBytes counts the arguments of the rows: genrt.ArgBytes per value, and the length of a string or byte
-// slice. A Stream closes its batch when the rows hold genrt.MaxBatchBytes of it, whatever their number.
+// genrt.ArgsBytes counts the arguments of the rows: genrt.ArgBytes per value, and the text or data it holds. A
+// Stream closes its batch when the rows hold genrt.MaxBatchBytes of it, whatever their number. The Go type of a field
+// is known here only as written: numbers and booleans are counted by their kind, a string or a byte slice by length,
+// and any other type (pointers, slices, named and imported types) by genrt.ValueBytes, which measures what it holds.
 func emitStreamRowBytes(b *bytes.Buffer, cs *compiledStmt, indent string) {
 	batchParam := cs.Params[cs.BatchParamIdx]
-	lens := func(goType, expr string) string {
-		if goType == "string" || goType == "[]byte" {
-			return " + len(" + expr + ")"
+	fixed := 0
+	var terms []string
+	add := func(goType, expr string) {
+		switch goType {
+		case "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+			"float32", "float64":
+			fixed++
+		case "string", "[]byte":
+			fixed++
+			terms = append(terms, "len("+expr+")")
+		default:
+			terms = append(terms, "genrt.ValueBytes("+expr+")")
 		}
-		return ""
 	}
-	arity, extra := 1, lens(batchParam.ElemGoType, "item")
 	if cs.BatchIsTuple {
-		arity, extra = len(batchParam.Tuple.Fields), ""
 		for _, f := range batchParam.Tuple.Fields {
-			extra += lens(f.GoType, "item."+f.FieldName)
+			add(f.GoType, "item."+f.FieldName)
 		}
+	} else {
+		add(batchParam.ElemGoType, "item")
 	}
-	fmt.Fprintf(b, "%schunkBytes += %d*genrt.ArgBytes%s\n", indent, arity, extra)
+	sum := ""
+	if fixed > 0 {
+		sum = fmt.Sprintf("%d*genrt.ArgBytes", fixed)
+	}
+	for _, t := range terms {
+		if sum != "" {
+			sum += " + "
+		}
+		sum += t
+	}
+	fmt.Fprintf(b, "%schunkBytes += %s\n", indent, sum)
 }
 
 // streamPoolName is the sync.Pool of the chunk buffers of cs's Stream methods: per tuple struct for a

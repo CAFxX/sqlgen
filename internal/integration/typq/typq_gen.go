@@ -526,7 +526,7 @@ func (q *Queries) TmInsRowsStream(ctx context.Context, seq iter.Seq2[TmRow, erro
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		chunkBytes += 23*genrt.ArgBytes + len(item.K) + len(item.U) + len(item.N) + len(item.T) + len(item.Vc) + len(item.C) + len(item.B) + len(item.J) + len(item.Jb) + len(item.E) + len(item.Ia) + len(item.Ta) + len(item.Iv)
+		chunkBytes += 20*genrt.ArgBytes + len(item.K) + genrt.ValueBytes(item.Ts) + genrt.ValueBytes(item.Tstz) + genrt.ValueBytes(item.D) + len(item.U) + len(item.N) + len(item.T) + len(item.Vc) + len(item.C) + len(item.B) + len(item.J) + len(item.Jb) + len(item.E) + len(item.Ia) + len(item.Ta) + len(item.Iv)
 		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err
@@ -708,7 +708,7 @@ func (q *Queries) TmInsRowsAllStream(ctx context.Context, seq iter.Seq2[TmRowAll
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		chunkBytes += 23*genrt.ArgBytes + len(item.K) + len(item.U) + len(item.N) + len(item.T) + len(item.Vc) + len(item.C) + len(item.B) + len(item.J) + len(item.Jb) + len(item.E) + len(item.Ia) + len(item.Ta) + len(item.Iv)
+		chunkBytes += 20*genrt.ArgBytes + len(item.K) + genrt.ValueBytes(item.Ts) + genrt.ValueBytes(item.Tstz) + genrt.ValueBytes(item.D) + len(item.U) + len(item.N) + len(item.T) + len(item.Vc) + len(item.C) + len(item.B) + len(item.J) + len(item.Jb) + len(item.E) + len(item.Ia) + len(item.Ta) + len(item.Iv)
 		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err

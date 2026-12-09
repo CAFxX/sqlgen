@@ -614,7 +614,7 @@ func (q *Queries) FzInsertAscStream(ctx context.Context, seq iter.Seq2[FzNew, er
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		chunkBytes += 13*genrt.ArgBytes + len(item.Tag) + len(item.Tag2)
+		chunkBytes += 12*genrt.ArgBytes + len(item.Tag) + len(item.Tag2) + genrt.ValueBytes(item.Note)
 		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err
@@ -833,7 +833,7 @@ func (q *Queries) FzInsertDescStream(ctx context.Context, seq iter.Seq2[FzNew, e
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		chunkBytes += 13*genrt.ArgBytes + len(item.Tag) + len(item.Tag2)
+		chunkBytes += 12*genrt.ArgBytes + len(item.Tag) + len(item.Tag2) + genrt.ValueBytes(item.Note)
 		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err
@@ -1005,7 +1005,7 @@ func (q *Queries) FzInsertRawStream(ctx context.Context, seq iter.Seq2[FzNew, er
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		chunkBytes += 13*genrt.ArgBytes + len(item.Tag) + len(item.Tag2)
+		chunkBytes += 12*genrt.ArgBytes + len(item.Tag) + len(item.Tag2) + genrt.ValueBytes(item.Note)
 		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err
@@ -4850,7 +4850,7 @@ func (q *Queries) FzTypedInsertStream(ctx context.Context, seq iter.Seq2[FzTyped
 			return nil, err
 		}
 		chunk = append(chunk, item)
-		chunkBytes += 6*genrt.ArgBytes + len(item.Bin)
+		chunkBytes += 5*genrt.ArgBytes + len(item.Bin) + genrt.ValueBytes(item.Ni)
 		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 			if err := flushChunk(); err != nil {
 				return nil, err
@@ -5819,7 +5819,7 @@ func (q *Queries) FzInsertRetStreamSeq(ctx context.Context, seq iter.Seq2[FzNew,
 				return
 			}
 			chunk = append(chunk, item)
-			chunkBytes += 13*genrt.ArgBytes + len(item.Tag) + len(item.Tag2)
+			chunkBytes += 12*genrt.ArgBytes + len(item.Tag) + len(item.Tag2) + genrt.ValueBytes(item.Note)
 			if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
 				if !flushChunk() {
 					return
