@@ -260,13 +260,19 @@ type PipelineOp struct {
 	label string // set by the future's Label (AssertionError.Label)
 	// argsRewritten is set when renderPipelineBatch replaced Args for the wire (condition arguments appended,
 	// forwarded values removed); origArgs are the operation's own arguments, restored by dropCondArgs.
-	argsRewritten bool
 	origArgs      []any
-	// nRefs is the number of forwarded values among Args (BindForwarded); countRows is set on a producer
-	// whose value is forwarded (RowFuture.Arg): the sequential path then counts every row it returns, so
-	// that "more than one row" is detected as on the single-round-trip paths.
-	nRefs     int
+	argsRewritten bool
+	// countRows is set on a producer whose value is forwarded (RowFuture.Arg): the sequential path then counts
+	// every row it returns, so that "more than one row" is detected as on the single-round-trip paths.
 	countRows bool
+	// unprepared is set on an operation of a pipeline whose view asked for no prepared statements
+	// (WithPrepared(false)): it is never hot.
+	unprepared bool
+	// counted is set once touch counted a use of the statement for the cache's policy: a batch rendered again,
+	// or run on the sequential path after a driver declined it, is the same use (peek).
+	counted bool
+	// nRefs is the number of forwarded values among Args (BindForwarded).
+	nRefs int
 	// described is the cached description of the parameter types the operation was last rendered with, nil
 	// when it needed none or they were described for that very batch.
 	described  *paramShape
@@ -279,6 +285,10 @@ type PipelineOp struct {
 	fastSlot   *atomic.Pointer[ManagedStmt]
 	SQL        string
 	Args       []any
+	// Prepare, set by renderPipelineBatch on a driver marked with MarkInbandPreparer, is 0 for a statement
+	// to run unprepared and, for a hot one, the number of statements a connection may keep prepared: the
+	// driver prepares SQL in the batch that runs it and keeps at most that many.
+	Prepare int
 	// CheckSQL, set by renderPipelineBatch (PostgreSQL flavor) on an operation that uses forwarded values,
 	// is a statement the driver must send right before SQL, inside the same batch: it fails with a marked
 	// error (TranslateWireError makes an *ArgError of it) when the operation would run and a forwarded value

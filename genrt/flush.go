@@ -34,6 +34,16 @@ func (p *Pipeline) wireOps() (ops []PipelineOp, restore func()) {
 	}
 }
 
+// keepCounted carries the counted marks of ops, the batch of a flush a driver declined (wireOps: a copy when the
+// pipeline has NoOps), to the pipeline's operations, which run on the sequential path: a use is counted once.
+func (p *Pipeline) keepCounted(ops []PipelineOp) {
+	for i := range ops {
+		if ops[i].counted {
+			p.ops[ops[i].opIdx].counted = true
+		}
+	}
+}
+
 // prepareNoOps decides how a pipeline with NoOp operations runs. done is true when nothing is left to
 // send, so the operations are resolved without touching the database (no connection, no transaction).
 //
@@ -181,7 +191,7 @@ func RefuseViewFlush(p *Pipeline) error {
 // WrapConnector, otherwise one statement at a time.
 func (p *Pipeline) flushInTx() error {
 	if p.db != nil {
-		if _, isWrapped := p.db.Driver().(*wrappedDriver); isWrapped && !p.noWire {
+		if marksOf(p.db.Driver()).wrapped && !p.noWire {
 			ops, restore := p.wireOps()
 			payload := &pipelineCtxPayload{
 				dialect: p.dialect,
@@ -212,6 +222,7 @@ func (p *Pipeline) flushInTx() error {
 			}
 			if payload.declined != nil {
 				p.noteNoWire(payload.declined)
+				p.keepCounted(ops)
 			}
 		}
 	}
@@ -289,7 +300,7 @@ func (p *Pipeline) refuseSequential() error {
 		return nil
 	}
 	if p.db != nil {
-		if _, wrapped := p.db.Driver().(*wrappedDriver); wrapped && !p.noWire {
+		if marksOf(p.db.Driver()).wrapped && !p.noWire {
 			return nil
 		}
 	}
@@ -316,7 +327,7 @@ func (p *Pipeline) runSequential() error {
 // opened through a wire driver, or it is and the pipeline runs in a transaction the caller began.
 func (p *Pipeline) unwiredReason() FallbackReason {
 	if p.db != nil {
-		if _, ok := p.db.Driver().(markedDriver); ok {
+		if marksOf(p.db.Driver()).wire {
 			return FallbackUserTx
 		}
 	}
@@ -369,6 +380,7 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 			restore()
 		} else {
 			dropCondArgs(ops)
+			p.keepCounted(ops)
 		}
 	}
 	rawErr := conn.Raw(func(driverConn any) error {
