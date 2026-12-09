@@ -105,10 +105,12 @@ item, or backorder it when it is short, and flag what is left, in one transactio
     kind: exec
     sql: UPDATE items SET status = :status:string WHERE id = :id:int64
 
-  - name: GetItem               # the statement above, with two conditions on its row
+  - name: GetItem               # one row, with two conditions on it
     kind: one
     result_type: Item
-    sql: SELECT id:int64, name:string, score:int64 FROM items WHERE id = :id:int64
+    sql: |
+      SELECT id:int64, org_id:int64, name:string, score:int64, status:string
+      FROM items WHERE id = :id:int64
     conds:
       - name: SoldOut
         sql: score = 0

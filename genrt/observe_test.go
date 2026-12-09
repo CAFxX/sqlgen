@@ -333,12 +333,13 @@ func TestObserveBranchesAndRolledBackBlocks(t *testing.T) {
 				Else(func(p *Pipeline) { q(p) /* 8 */ })
 		}).Else(func(p *Pipeline) { q(p) /* 9 */ })
 		try(p, func(p *Pipeline) {
-			q(p).AssertRows(2) // 10: fails, and the block is rolled back
-			try(p, func(p *Pipeline) { q(p) /* 11 */ })
-			q(p) // 12
+			q(p)               // 10: succeeds, and is undone with the block
+			q(p).AssertRows(2) // 11: fails, and the block is rolled back
+			try(p, func(p *Pipeline) { q(p) /* 12 */ })
+			q(p) // 13
 		}).Else(func(p *Pipeline) {
-			f := q(p) // 13
-			ifThen(p, f.RowsEq(1), func(p *Pipeline) { q(p) /* 14 */ })
+			f := q(p) // 14
+			ifThen(p, f.RowsEq(1), func(p *Pipeline) { q(p) /* 15 */ })
 		})
 		return nil
 	}
@@ -350,21 +351,22 @@ func TestObserveBranchesAndRolledBackBlocks(t *testing.T) {
 		branch  string
 		skipped bool
 		rolled  bool
+		failed  bool // the statement the block caught
 	}
 	wants := []want{
-		{"", false, false}, {"Try", false, false}, {"Try > If", true, false}, {"Try > ElseIf > Try", false, false},
-		{"Try > ElseIf", false, false}, {"Try > ElseIf > If", true, false}, {"Try > ElseIf > Else", false, false},
-		{"Try > ElseIf 2", true, false}, {"Try > Else", true, false}, {"Try Else", true, false},
-		{"Try", false, true}, {"Try > Try", true, false}, {"Try", true, false}, {"Try Else", false, false},
-		{"Try Else > If", false, false},
+		{"", false, false, false}, {"Try", false, false, false}, {"Try > If", true, false, false}, {"Try > ElseIf > Try", false, false, false},
+		{"Try > ElseIf", false, false, false}, {"Try > ElseIf > If", true, false, false}, {"Try > ElseIf > Else", false, false, false},
+		{"Try > ElseIf 2", true, false, false}, {"Try > Else", true, false, false}, {"Try Else", true, false, false},
+		{"Try", false, true, false}, {"Try", false, true, true}, {"Try > Try", true, false, false},
+		{"Try", true, false, false}, {"Try Else", false, false, false}, {"Try Else > If", false, false, false},
 	}
 	if len(tr.Statements) != len(wants) {
 		t.Fatalf("%d statements, want %d:\n%s", len(tr.Statements), len(wants), tr)
 	}
 	for i, w := range wants {
 		st := tr.Statements[i]
-		got := want{st.Branch, st.Skipped, st.RolledBack}
-		if got != w || (st.Err != nil) != w.rolled {
+		got := want{st.Branch, st.Skipped, st.RolledBack, st.Err != nil}
+		if got != w {
 			t.Errorf("statement %d: branch %q skipped %v rolled back %v err %v; want %+v", i, st.Branch, st.Skipped,
 				st.RolledBack, st.Err, w)
 		}
