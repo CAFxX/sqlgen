@@ -220,9 +220,9 @@ func TestPostgres18JobsRunEverySuiteOnce(t *testing.T) {
 		t.Skip(err)
 	}
 	// the integration suite twice: on pgx's stdlib driver and on pgxwire pools (PG_POOL)
-	// and the marketplace's in two parts: its package internal/app, and every other package
-	wantSuites := []string{"cmd/sqlgen-verify", "examples/marketplace", "examples/marketplace", "internal/integration",
-		"internal/integration", "wire/pgxwire"}
+	// and the marketplace's in three parts (TestMarketplacePartsPartitionItsPackages checks that they are a partition)
+	wantSuites := []string{"cmd/sqlgen-verify", "examples/marketplace", "examples/marketplace", "examples/marketplace",
+		"internal/integration", "internal/integration", "wire/pgxwire"}
 	suitesOf := func(target string) (suites []string) {
 		// -n lists the commands of the sub-makes too, and runs none
 		cmd := exec.Command("make", "-n", target, "GOTESTFLAGS=-exec=probe")
@@ -251,22 +251,6 @@ func TestPostgres18JobsRunEverySuiteOnce(t *testing.T) {
 	var grouped []string
 	for _, suite := range job.Strategy.Matrix.Suite {
 		grouped = append(grouped, suitesOf("test-postgres18-"+suite)...)
-	}
-	// the two parts of the marketplace are complements: one lists internal/app, the other every package but it
-	var app, rest int
-	for _, part := range []string{"app", "rest"} {
-		out, err := exec.Command("make", "-n", "test-marketplace-"+part).CombinedOutput()
-		if err != nil {
-			t.Fatalf("make -n test-marketplace-%s: %v: %s", part, err, out)
-		}
-		if strings.Contains(string(out), `grep -v -x "$(go list -m)/internal/app"`) {
-			rest++
-		} else if strings.Contains(string(out), `grep -x "$(go list -m)/internal/app"`) {
-			app++
-		}
-	}
-	if app != 1 || rest != 1 {
-		t.Errorf("the marketplace parts: %d of internal/app, %d of the rest, want one of each", app, rest)
 	}
 	slices.Sort(grouped)
 	if !slices.Equal(grouped, wantSuites) {
@@ -505,5 +489,36 @@ func TestWireDriversAreGatedPerEngine(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The parts of the marketplace's tests that the jobs of postgres18 run (MARKETPLACE_PART) are a partition of its
+// packages: every package is in exactly one, and none is empty (rest is whatever the others are not, new packages
+// included).
+func TestMarketplacePartsPartitionItsPackages(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip(err)
+	}
+	list := func(part string) []string {
+		cmd := exec.Command("make", "-s", "marketplace-packages", "MARKETPLACE_PART="+part)
+		cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MFLAGS=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("make marketplace-packages MARKETPLACE_PART=%s: %v: %s", part, err, out)
+		}
+		return strings.Fields(string(out))
+	}
+	var union []string
+	for _, part := range []string{"app", "slow", "rest"} {
+		packages := list(part)
+		if len(packages) == 0 {
+			t.Errorf("the part %s lists no package", part)
+		}
+		union = append(union, packages...)
+	}
+	slices.Sort(union)
+	if all := list(""); !slices.Equal(union, slices.Sorted(slices.Values(all))) {
+		t.Errorf("the parts list %v, want every package once: %v", union, all)
 	}
 }

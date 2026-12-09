@@ -132,7 +132,7 @@ jobs:
 
   # Real engines: the same docker-compose.yml used locally (`make engines-up`), one job per engine (or per pair of
   # engines, below) so a failure names the engine/version (CockroachDB and YugabyteDB: and the shard). PostgreSQL 18,
-  # whose suites include the marketplace's, is the job engines-postgres18 below (three runners).
+  # whose suites include the marketplace's, is the job engines-postgres18 below (a runner per suite).
   # SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure, so this job can never go green by skipping. Every
   # engine runs the full suite per push, its tests in parallel, each in a database of its own;
   # .github/workflows/nightly.yml adds the larger-scale fuzz soak. Once the engines are up, every suite runs even if
@@ -218,9 +218,10 @@ jobs:
       fail-fast: false
       matrix:
         # integration: the integration suite (pgx's stdlib driver), sqlgen-verify's and pgxwire's own tests;
-        # integration-pgxwire: the integration suite on pgxwire pools; marketplace-app and marketplace-rest: the
-        # marketplace's tests, those of its package internal/app (the longest by far) and those of all the others
-        suite: [integration, integration-pgxwire, marketplace-app, marketplace-rest]
+        # integration-pgxwire: the integration suite on pgxwire pools; marketplace-app, -slow and -rest: the
+        # marketplace's tests in three parts (MARKETPLACE_PART in the Makefile): its package internal/app, the three
+        # packages that take longest after it, and every other
+        suite: [integration, integration-pgxwire, marketplace-app, marketplace-slow, marketplace-rest]
     steps:
       - uses: actions/checkout@v4
       - name: job clock
