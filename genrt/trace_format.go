@@ -105,6 +105,9 @@ func (s *TraceStatement) render(b *strings.Builder, indent string, unnamed bool)
 		b.WriteString(oneLine(s.SQL, maxTraceSQL))
 	}
 	var notes []string
+	if s.Branch != "" {
+		notes = append(notes, s.Branch)
+	}
 	switch {
 	case s.Skipped:
 		notes = append(notes, "skipped")
@@ -113,6 +116,9 @@ func (s *TraceStatement) render(b *strings.Builder, indent string, unnamed bool)
 	}
 	if s.Prepared {
 		notes = append(notes, "prepared")
+	}
+	if s.RolledBack {
+		notes = append(notes, "rolled back")
 	}
 	if len(s.Args) > 0 {
 		notes = append(notes, "args "+oneLine(argsText(s.Args), maxTraceSQL))

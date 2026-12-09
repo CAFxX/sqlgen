@@ -12,12 +12,16 @@ package genrt
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"log/slog"
 	"net"
 	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -81,6 +85,14 @@ type TraceStatement struct {
 	// Skipped is set for an operation of a pipeline that did not run: its If arm was not taken, its Try block
 	// was not reached, or the pipeline failed before it.
 	Skipped bool
+	// Branch is where the statement sits in the pipeline's control flow, outermost first: "Try" (its body),
+	// "Try Else", "If", "ElseIf" (with its position, from the second, as "ElseIf 2") and "Else", the nested ones
+	// joined by " > " ("Try > ElseIf"). Empty outside every If chain and Try block. Which arm ran is told by the
+	// statements of the others being Skipped.
+	Branch string
+	// RolledBack is set on a statement that ran in a Try block that was rolled back: its effects were undone.
+	// Its Err, if any, is the failure the block caught.
+	RolledBack bool
 	// Rows is the number of rows the statement returned or changed, -1 when not known.
 	Rows int64
 	// Err is the statement's own error, if it failed.
@@ -391,7 +403,9 @@ func (p *Pipeline) endTrace(err error) {
 			// literals and sqlgen's bookkeeping around them: the Trace has the statement with its placeholders.
 			st.SQL, st.Prepared, st.Skipped = op.SQL, op.Named, op.Skipped
 			if p.dialect == DialectQuestion && op.Desc != nil {
-				st.SQL = BuildComposedSQL(op.Desc, &op.Input, p.dialect)
+				in := op.Input
+				in.BranchGates = nil // the batch gates the statement with session variables, not what the text would show
+				st.SQL = BuildComposedSQL(op.Desc, &in, p.dialect)
 			}
 			if u.argsOn {
 				st.Args = copyArgs(op.Args)
@@ -402,6 +416,8 @@ func (p *Pipeline) endTrace(err error) {
 		default: // not reached, its If arm was not taken, or it failed before it was sent
 			st.Skipped = op.Err == nil
 		}
+		st.Branch = p.branchOf(i)
+		st.RolledBack = !st.Skipped && err == nil && p.placeOf(i).fate() != nil
 		// A failed batch tells nothing of what each of its statements did: its error is the Trace's.
 		if !st.Skipped && st.Err == nil && (!t.wire || err == nil) {
 			st.Rows = op.RowCount
@@ -431,6 +447,55 @@ func (p *Pipeline) endTrace(err error) {
 		u.t.Fallback = p.fbReason
 	}
 	u.end(err)
+}
+
+// branchOf names where operation i sits in the control flow of the pipeline (TraceStatement.Branch).
+func (p *Pipeline) branchOf(i int) string {
+	if len(p.ifResults) == 0 && p.tries == nil {
+		return ""
+	}
+	// Each enclosing part has the number of gates the code around it had when it began (level): a Try block the
+	// gates of the If arms around it, an arm those of its chain's scope, the gates of its own condition and of the
+	// arms before it too. The outermost part has the lowest level; an arm comes before a Try block queued in it.
+	type part struct {
+		level, order, depth int
+		text                string
+	}
+	var parts []part
+	for r := p.placeOf(i); r.b != nil; r = r.b.at {
+		text := "Try"
+		if r.alt {
+			text += " Else"
+		}
+		parts = append(parts, part{len(r.b.gates), 1, r.b.depth, text})
+	}
+	for _, c := range p.ifResults {
+		for j, a := range c.arms {
+			if i < a.begin || i >= a.end {
+				continue
+			}
+			text := "If"
+			switch {
+			case j == 0:
+			case len(a.gates) == len(c.base)+j: // an Else arm has no condition of its own
+				text = "Else"
+			case j == 1:
+				text = "ElseIf"
+			default:
+				text = "ElseIf " + strconv.Itoa(j)
+			}
+			parts = append(parts, part{len(a.gates), 0, 0, text})
+			break
+		}
+	}
+	slices.SortStableFunc(parts, func(a, b part) int {
+		return cmp.Or(cmp.Compare(a.level, b.level), cmp.Compare(a.order, b.order), cmp.Compare(a.depth, b.depth))
+	})
+	texts := make([]string, len(parts))
+	for k, pt := range parts {
+		texts[k] = pt.text
+	}
+	return strings.Join(texts, " > ")
 }
 
 // observeSentinel is the statement a transaction's unit "sends" through a wrapped connection before its COMMIT or

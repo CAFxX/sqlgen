@@ -745,7 +745,7 @@ Pipeline: one statement at a time (not-wire-connection), 3 statements, committed
   BEGIN
   a.Touch: UPDATE items SET name = ? WHERE id = ?  [1 row, args "n", 2]
   a.GetItem: SELECT id, name FROM items WHERE id = ?  [0 rows, args 99]
-  a.Touch  [skipped]
+  a.Touch  [If, skipped]
   COMMIT
 InTx: 1 unit, rolled back, D, error: stop here
   BEGIN
