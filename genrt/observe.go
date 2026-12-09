@@ -302,7 +302,8 @@ func sentAgain(ctx context.Context, desc *QueryDescriptor, text string, stale er
 		return
 	}
 	if u := unitOf(ctx); u != nil && (u.run == nil || u.run.trace.op < 0) {
-		if st := u.last(); st != nil {
+		// The failed send is the last statement unless the trace was full (it was omitted, as this one will be).
+		if st := u.last(); st != nil && u.t.Omitted == 0 {
 			st.Err = stale
 		}
 	}

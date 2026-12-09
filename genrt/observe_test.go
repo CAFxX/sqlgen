@@ -857,6 +857,38 @@ func TestObservedArgsAreOptInAndIsolated(t *testing.T) {
 	}
 }
 
+// A statement sent again after going stale: the failed send gets the error, unless the trace was full and it was
+// not recorded, where the error must not land on an unrelated earlier statement.
+func TestSentAgainBlamesTheFailedSend(t *testing.T) {
+	t.Parallel()
+	observing.Store(true) // as any observed cache sets it, for good
+	desc := &QueryDescriptor{Package: "p", Name: "N"}
+	stale := errors.New("stale")
+	for _, full := range []bool{false, true} {
+		u := newUnit(TraceCall, nil, nil)
+		ctx := u.in(context.Background())
+		n := 1
+		if full {
+			n = MaxTraceEntries + 1
+		}
+		for range n {
+			sent(ctx, desc, "SELECT 1", nil, 0, nil)
+		}
+		sentAgain(ctx, desc, "SELECT 2", stale, nil)
+		blamed := 0
+		for _, st := range u.t.Statements {
+			if st.Err != nil {
+				blamed++
+			}
+		}
+		last := u.t.Statements[len(u.t.Statements)-1]
+		if full && (blamed != 0 || u.t.Omitted != 2) ||
+			!full && (blamed != 1 || len(u.t.Statements) != 2 || last.SQL != "SELECT 2" || last.Prepared) {
+			t.Fatalf("full %v: %d blamed, %d omitted: %+v", full, blamed, u.t.Omitted, last)
+		}
+	}
+}
+
 // A named []byte type is copied too, keeping its type.
 func TestCopyArgsCopiesNamedByteSlices(t *testing.T) {
 	t.Parallel()
