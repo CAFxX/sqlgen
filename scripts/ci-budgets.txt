@@ -16,9 +16,9 @@
 #
 # engines-mysql*, engines-mariadb*: a job per engine, the floor. They were two jobs of a pair of engines each (budget
 # 130 from a recorded 81 s, 1.6 times the longest of four main runs): 77 to 165 s typical, 338 s once, so the first of
-# them failed once at 165 s with nothing wrong. Each engine on a runner of its own takes 42 to 68 s in 5 runs (integration tests
-# 18 to 31 s against 37 to 56 s for the pair; compiling the tests 11 to 15 s against 29 to 36 s, as one engine starts
-# beside it instead of two), for a little more runner time in all (about 30 s a run).
+# them failed once at 165 s with nothing wrong. Each engine on a runner of its own takes 42 to 68 s in 5 runs (the
+# integration tests 18 to 31 s against 37 to 56 s for the pair; compiling the tests 11 to 15 s against 29 to 36 s, as
+# one engine starts beside it instead of two), for a little more runner time in all (about 30 s a run).
 #
 # race and race-sqlite: the floor. Both were one job, 60 s on the first run of 2026-12-09 and 133 to 161 s on its last
 # ones (a 4-core runner, CPU bound; the SQLite fuzz and verify steps were a third of it), budget 150, until it was split in
