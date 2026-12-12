@@ -234,14 +234,21 @@ statements:
 
   # Confirms the holds among those LockPicked picked that have not run out (by the database's clock
   # when the statement runs): a confirmed reservation does not expire. Nothing moves: the units were
-  # promised and stay promised. The facade asserts how many it expects.
+  # promised and stay promised. One row when it confirmed exactly :expected of them (a value of
+  # another operation of the pipeline: the order's item count), from 1 to :most; none otherwise, and
+  # the facade asserts the row.
   - name: Confirm
-    kind: exec
+    kind: one
     sql: |
-      UPDATE inventory.reservations r SET status = 'confirmed'
-      WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
-        AND r.expires_at > statement_timestamp()
-        AND r.id = ANY(CAST(:picked:Arg[string] AS bigint[]))
+      WITH confirmed AS (
+        UPDATE inventory.reservations r SET status = 'confirmed'
+        WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'active'
+          AND r.expires_at > statement_timestamp()
+          AND r.id = ANY(CAST(:picked:Arg[string] AS bigint[]))
+        RETURNING 1
+      )
+      SELECT count(*) AS confirmed:int64 FROM confirmed
+      HAVING count(*) = :expected:Arg[int64] AND count(*) BETWEEN 1 AND :most:int64
 
   # Ends the reservations among those LockPicked picked, as :outcome (released, expired or
   # committed), writes the movement of each and changes the balance of its item, in one statement,

@@ -398,7 +398,8 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 		t.Fatal(err)
 	}
 	db, ran := a.d.PlatformRecording(t, platform.RoleApp)
-	pay := app.NewPayments(db, a.fake, func(platform.TenantID) []byte { return []byte(secret) })
+	pay := app.NewPayments(db, a.fake, func(platform.TenantID) []byte { return []byte(secret) },
+		items)
 	get(pay.PayOut(ctx, a.Tenant, 2, time.Minute))(t)
 	tx := get(a.super.Begin())(t)
 	defer tx.Rollback()
@@ -520,7 +521,7 @@ func TestARefundReturnedAndNotRecordedNeedsAPerson(t *testing.T) {
 				t.Error(err)
 			}
 			return r
-		}}, func(platform.TenantID) []byte { return []byte(secret) })
+		}}, func(platform.TenantID) []byte { return []byte(secret) }, items)
 	tally, found := a.pass(t, pay, 0)
 	if tally != (app.Tally{Open: 1}) || len(found) != 1 || found[0].Refund != id ||
 		!errors.Is(found[0].Err, app.ErrUnrecorded) || !found[0].NeedsPerson() {

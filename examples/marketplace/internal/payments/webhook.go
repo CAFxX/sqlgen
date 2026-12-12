@@ -48,9 +48,12 @@ func (n Notification) ID() string { return n.id }
 // Status is the state the provider says the payment reached: Authorized, Declined or Captured.
 func (n Notification) Status() Status { return n.status }
 
+// Amount is the money the provider says the payment's state is about.
+func (n Notification) Amount() orders.Money { return n.amount }
+
 // Change is the move of the payment the notification asks for.
 func (n Notification) Change(provider string) Change {
-	return Change{Payment: n.payment, To: n.status, Amount: n.amount, Provider: provider,
+	return Change{Payment: n.payment, To: n.status, Provider: provider,
 		ProviderPayment: n.providerPayment, Notification: n.id}
 }
 

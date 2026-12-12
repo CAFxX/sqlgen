@@ -385,12 +385,15 @@ func TestLinesAreValidatedAndMerged(t *testing.T) {
 		t.Errorf("a long holder: %v", err)
 	}
 	w := newWorld(t, 1)
-	w.write(func(o inventory.Ops) {
-		for _, n := range []int{0, -1, inventory.MaxLines + 1} {
-			if _, err := o.Confirm("h", n); !errors.Is(err, inventory.ErrBad) {
-				t.Errorf("a confirmation of %d reservations: %v", n, err)
-			}
+	for _, n := range []int64{0, -1, inventory.MaxLines + 1} {
+		err := w.write(func(o inventory.Ops) {
+			o.Confirm(inventory.Holder("h").Query(), sqlgen.Val(n))
+		})
+		if r, _ := inventory.AsRefusal(err); r != inventory.NothingToConfirm {
+			t.Errorf("a confirmation of %d reservations: %v", n, err)
 		}
+	}
+	w.write(func(o inventory.Ops) {
 		long := string(make([]rune, inventory.MaxReferenceLength+1))
 		for name, err := range map[string]error{
 			"a long receipt reference":    second(o.Receive(lines(t, w.line(0, 0, 1)), long)),
@@ -625,7 +628,9 @@ func TestTheLedgerReplaysToTheBalances(t *testing.T) {
 					n := max(1, len(holding)+r.IntN(4)/3)
 					name = fmt.Sprint("confirm ", h, " n=", n)
 					want := n == len(holding)
-					err := w.write(func(o inventory.Ops) { get(o.Confirm(holder(t, h), n))(t) })
+					err := w.write(func(o inventory.Ops) {
+						o.Confirm(holder(t, h).Query(), sqlgen.Val(int64(n)))
+					})
 					if want {
 						for _, x := range holding {
 							x.status = "confirmed"

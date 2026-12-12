@@ -84,7 +84,7 @@ func (a *App) Cart(ctx context.Context, tenant platform.TenantID, buyer int64,
 // earlier checkout of the same request (a retry, or a twin that ran at the same time) placed it.
 type Placed struct {
 	Order    orders.Order
-	Payment  platform.PublicID // what Payments.Advance and the provider's notifications name
+	Payment  platform.PublicID // what Payments.Attempt and the provider's notifications name
 	Replayed bool
 }
 
@@ -115,7 +115,7 @@ type Placed struct {
 //
 // Taking the money is not part of it (a provider cannot be called inside a transaction): the hold
 // lasts orders.PaymentWindow, and the workflow enqueued with the order (internal/payflow) calls
-// Payments.Advance until the payment this returns is final.
+// Payments.Attempt until the payment this returns is final.
 func (a *App) Checkout(ctx context.Context, tenant platform.TenantID, buyer int64,
 	r orders.Request) (Placed, error) {
 	var c checkout

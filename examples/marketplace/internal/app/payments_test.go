@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
@@ -40,6 +42,15 @@ import (
 //     commission; and no journal of any other.
 
 const secret = "a marketplace's notification secret"
+
+// items is the key the work items of the tests are sealed with.
+var items = func() payments.ItemKey {
+	k, err := payments.NewItemKey(1, []byte("the key of the tests' work items, 32+ bytes"))
+	if err != nil {
+		panic(err)
+	}
+	return k
+}()
 
 // stocked is the units the shop of a till has of each of its items.
 const stocked = 100
@@ -102,7 +113,8 @@ func tillIn(t *testing.T, s *shop) *till {
 
 // through is the payments of the till's shop with another provider.
 func (w *till) through(p payments.Provider) *app.Payments {
-	return app.NewPayments(w.db, p, func(platform.TenantID) []byte { return []byte(secret) })
+	return app.NewPayments(w.db, p, func(platform.TenantID) []byte { return []byte(secret) },
+		items)
 }
 
 // sell checks out units of the items (by index) for a new buyer.
@@ -1269,6 +1281,198 @@ func TestAnOverduePaymentIsVoidedWhateverTheProviderSays(t *testing.T) {
 	}
 }
 
+// A work item whose clock did not see the window end still asks to authorize: the database, whose
+// clock judges, gives up what that brings, as it gives up the payment once its window is over.
+func TestAnAuthorizationAskedForPastTheWindowIsGivenUp(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
+	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	w.overdue(t, s)
+	if item.CallAt(time.Now()) != payments.CallAuthorize {
+		t.Fatalf("the item asks to %s", item.CallAt(time.Now()))
+	}
+	got, err := w.pay.Attempt(ctx, item)
+	if err != nil || got.Status != payments.Expired || got.Call != payments.CallNone ||
+		w.fake.State(s.Payment) != payments.StateVoided {
+		t.Fatalf("%+v (%v), and the provider has it %s", got, err, w.fake.State(s.Payment))
+	}
+	w.check(t)
+}
+
+// The key of the work items is required where Payments are made, not found missing in a workflow's
+// step, and printing it, or what holds it, shows none of it.
+func TestTheKeyOfTheWorkItemsIsRequiredAndNotShown(t *testing.T) {
+	t.Parallel()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Payments were made without the key of their work items")
+			}
+		}()
+		app.NewPayments(nil, nil, nil, payments.ItemKey{})
+	}()
+	if _, err := (payments.ItemKey{}).Seal(payments.WorkItem{}); !errors.Is(err,
+		payments.ErrNoItemKey) {
+		t.Errorf("sealed with the zero key: %v", err)
+	}
+	if err := (payments.ItemKey{}).Verify(payments.WorkItem{}); !errors.Is(err,
+		payments.ErrForged) {
+		t.Errorf("verified with the zero key: %v", err)
+	}
+	for _, bad := range []struct {
+		version int
+		secret  string
+	}{{0, strings.Repeat("s", 32)}, {1, strings.Repeat("s", 31)}} {
+		if _, err := payments.NewItemKey(bad.version, []byte(bad.secret)); err == nil {
+			t.Errorf("a key of version %d and %d bytes", bad.version, len(bad.secret))
+		}
+	}
+	const secret = "a secret nobody prints, of 32 bytes or more"
+	k := get(payments.NewItemKey(1, []byte(secret)))(t)
+	var logged strings.Builder
+	slog.New(slog.NewTextHandler(&logged, nil)).Info("key", "key", k)
+	pay := app.NewPayments(nil, nil, nil, k)
+	for _, shown := range []string{fmt.Sprintf("%v %+v %#v %s", k, k, k, k),
+		fmt.Sprintf("%v %+v %#v", pay, pay, *pay), logged.String()} {
+		asBytes := fmt.Sprint([]byte(secret)[:4])[1:12]
+		if strings.Contains(shown, secret) || strings.Contains(shown, asBytes) {
+			t.Errorf("the secret is shown: %s", shown)
+		}
+	}
+	if got := fmt.Sprintf("%+v", k); got != "ItemKey(redacted)" {
+		t.Errorf("a key prints as %s", got)
+	}
+}
+
+// A work item the application did not seal asks the provider nothing: not one of a payment of
+// another marketplace, nor one whose amount, call or payment was changed, nor one sealed with
+// another key. Only the database says what is asked.
+func TestAForgedWorkItemAsksNothing(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s, other := w.sell(t, "", map[int]int64{0: 1}), w.sell(t, "", map[int]int64{0: 1})
+	calls := 0
+	w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		calls++ // under the fake's lock
+		return fakepay.OK
+	})
+	sealed := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	sealedWith := func(version int, secret string) func(payments.WorkItem) payments.WorkItem {
+		k := get(payments.NewItemKey(version, []byte(secret+strings.Repeat(".", 32))))(t)
+		return func(i payments.WorkItem) payments.WorkItem { return get(k.Seal(i))(t) }
+	}
+	for name, forge := range map[string]func(payments.WorkItem) payments.WorkItem{
+		"another amount": func(i payments.WorkItem) payments.WorkItem {
+			i.AmountMinor = 0
+			return i
+		},
+		"another call": func(i payments.WorkItem) payments.WorkItem {
+			i.Call = payments.CallCapture
+			return i
+		},
+		"another tenant": func(i payments.WorkItem) payments.WorkItem {
+			i.Tenant++
+			return i
+		},
+		"another payment": func(i payments.WorkItem) payments.WorkItem {
+			i.Payment = other.Payment
+			return i
+		},
+		"more time": func(i payments.WorkItem) payments.WorkItem {
+			i.LeftUs++
+			return i
+		},
+		"read later": func(i payments.WorkItem) payments.WorkItem {
+			i.At = i.At.Add(time.Nanosecond)
+			return i
+		},
+		"another version of the payment": func(i payments.WorkItem) payments.WorkItem {
+			i.Seq++
+			return i
+		},
+		"another state": func(i payments.WorkItem) payments.WorkItem {
+			i.Status = payments.Capturing
+			return i
+		},
+		"another currency": func(i payments.WorkItem) payments.WorkItem {
+			i.Currency = "USD"
+			return i
+		},
+		"no seal": func(i payments.WorkItem) payments.WorkItem {
+			i.Seal = nil
+			return i
+		},
+		"another key":              sealedWith(1, "another secret"),
+		"a key of another version": sealedWith(2, "another secret"),
+		"an item of another version": func(i payments.WorkItem) payments.WorkItem {
+			i.Version++
+			return get(items.Seal(i))(t)
+		},
+	} {
+		if _, err := w.pay.Attempt(ctx, forge(sealed)); !errors.Is(err, payments.ErrForged) {
+			t.Errorf("%s: %v, want ErrForged", name, err)
+		}
+	}
+	for _, id := range []platform.PublicID{s.Payment, other.Payment} {
+		if in, _ := w.intent(t, id); in.Status != payments.RequiresAuthorization {
+			t.Errorf("%v is %s", id, in.Status)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("%d calls", calls)
+	}
+	if _, err := w.pay.Attempt(ctx, sealed); err != nil || calls != 1 { // the item as sealed
+		t.Fatalf("%v, %d calls", err, calls)
+	}
+	w.check(t)
+}
+
+// A worker that wakes with the item of an authorization after its payment was given up (by
+// reconciliation, or another worker) asks for it again under the same key: the provider's void is
+// final, so nothing is held, and the answer is no news to a payment that has ended.
+func TestAStaleAuthorizationOfAnEndedPaymentHoldsNothing(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
+	old := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	w.overdue(t, s)
+	if got := w.advance(t, s); got != payments.Expired {
+		t.Fatalf("given up as %s", got)
+	}
+	got, err := w.pay.Attempt(ctx, old)
+	if err != nil || got.Status != payments.Expired || got.Call != payments.CallNone ||
+		w.fake.State(s.Payment) != payments.StateVoided || len(w.fake.Captures(s.Payment)) != 0 {
+		t.Fatalf("%+v (%v), and the provider has it %s", got, err, w.fake.State(s.Payment))
+	}
+	w.check(t)
+}
+
+// What is left of the window is what the database said less the time since, by the clock of the
+// worker: one ahead of the reader's retrieves before the window ends, which finds nothing and
+// moves nothing (the next item, read now, authorizes); one behind it authorizes after the window
+// ends, which the database gives up (TestAnAuthorizationAskedForPastTheWindowIsGivenUp).
+func TestAWorkItemReadByAClockBehindTheWorkersMovesNothing(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "", map[int]int64{0: 1})
+	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	item.At = item.At.Add(-time.Duration(item.LeftUs)*time.Microsecond - time.Second)
+	item = get(items.Seal(item))(t)
+	if item.CallAt(time.Now()) != payments.CallRetrieve {
+		t.Fatalf("the item asks to %s", item.CallAt(time.Now()))
+	}
+	got, err := w.pay.Attempt(ctx, item)
+	if !errors.Is(err, app.ErrUnconfirmed) || got.Status != payments.RequiresAuthorization ||
+		w.fake.State(s.Payment) != payments.StateNone {
+		t.Fatalf("%+v (%v), and the provider has it %s", got, err, w.fake.State(s.Payment))
+	}
+	if got := w.advance(t, s); got != payments.Authorized {
+		t.Fatalf("then %s", got)
+	}
+	w.check(t)
+}
+
 // An answer overtaken by another worker is judged against a state that is gone: it is no error, and
 // the payment says where it stands.
 func TestAnAnswerThatWasOvertakenIsNoError(t *testing.T) {
@@ -1429,7 +1633,7 @@ func TestNotificationsAreVerifiedBeforeAnythingIsStored(t *testing.T) {
 	pay := app.NewPayments(w.db, w.fake, func(tenant platform.TenantID) []byte {
 		return map[platform.TenantID][]byte{w.Tenant: []byte(secret),
 			other: []byte("the other's")}[tenant]
-	})
+	}, items)
 	good := map[string]any{"id": "1", "type": "declined", "payment": s.Payment,
 		"provider_payment": "p", "amount_minor": 700, "currency": "EUR"}
 	m := notification(t, secret, good)
@@ -1707,8 +1911,7 @@ func TestMoveAllowsWhatTheTableAllows(t *testing.T) {
 			w.superExec(t, `UPDATE payments.intents SET status = $3, version = $4
 				WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, s.Payment, from, version)
 			err := w.db.Write(ctx, w.Tenant, func(p *sqlgen.Pipeline) error {
-				payments.In(p, w.Tenant).Move(payments.Change{Payment: s.Payment, To: to,
-					Amount: s.shown})
+				payments.In(p, w.Tenant).Move(payments.Change{Payment: s.Payment, To: to})
 				return nil
 			})
 			refusal, _ := payments.AsRefusal(err)
