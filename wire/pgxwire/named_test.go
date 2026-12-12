@@ -41,18 +41,19 @@ type fakeStmtServer struct {
 	broken   map[string]bool   // texts whose Parse fails with 42P01, as after a DROP TABLE; "BREAK <text>" breaks one
 	unclosed map[string]bool   // names whose Close fails
 	limit    int               // the most names the session may hold
+	params   [][2]string       // the ParameterStatus it sends at startup beyond PostgreSQL's
 	problems []string          // what the client did wrong, as the server saw it
 	ln       net.Listener
 }
 
-func startFakeStmtServer(t testing.TB, limit int) *fakeStmtServer {
+func startFakeStmtServer(t testing.TB, limit int, params ...[2]string) *fakeStmtServer {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := &fakeStmtServer{held: map[string]string{}, stale: map[string]bool{}, broken: map[string]bool{},
-		unclosed: map[string]bool{}, limit: limit, ln: ln}
+		unclosed: map[string]bool{}, limit: limit, params: params, ln: ln}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -76,8 +77,8 @@ func (s *fakeStmtServer) serve(nc net.Conn) {
 		return
 	}
 	be.Send(&pgproto3.AuthenticationOk{})
-	for _, p := range [][2]string{{"server_version", "16.0"}, {"client_encoding", "UTF8"},
-		{"standard_conforming_strings", "on"}, {"DateStyle", "ISO, MDY"}} {
+	for _, p := range append([][2]string{{"server_version", "16.0"}, {"client_encoding", "UTF8"},
+		{"standard_conforming_strings", "on"}, {"DateStyle", "ISO, MDY"}}, s.params...) {
 		be.Send(&pgproto3.ParameterStatus{Name: p[0], Value: p[1]})
 	}
 	be.Send(&pgproto3.BackendKeyData{ProcessID: 1, SecretKey: []byte{0, 0, 0, 1}})
@@ -573,6 +574,30 @@ func TestNamedClosingNameTakenBack(t *testing.T) {
 	}
 	if got := s.takeClosing(); !slices.Equal(got, []string{s.nameOf(b)}) || s.closing != nil {
 		t.Fatalf("closing %v, left %v", got, s.closing)
+	}
+}
+
+// A connection prepares nothing on a server that announces itself as CockroachDB, and only there.
+func TestConnectionToCockroachDBPreparesNothing(t *testing.T) {
+	t.Parallel()
+	for _, crdb := range []bool{false, true} {
+		var params [][2]string
+		if crdb {
+			params = append(params, [2]string{"crdb_version", "CockroachDB CCL v25.2.0"})
+		}
+		s := startFakeStmtServer(t, 4, params...)
+		cfg, err := pgx.ParseConfig(fmt.Sprintf("postgres://sqlgen@%s/sqlgen?sslmode=disable", s.ln.Addr()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dc, err := (&connector{base: stdlib.GetConnector(*cfg), names: &typeNames{}}).Connect(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = dc.Close() }) // ahead of the server's, which waits for the connection to end
+		if c := dc.(*conn); c.named == nil || c.named.unnamed != crdb {
+			t.Fatalf("CockroachDB %v: named statements %+v", crdb, c.named)
+		}
 	}
 }
 

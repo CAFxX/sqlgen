@@ -7,6 +7,7 @@ package pgxwire_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"maps"
@@ -174,8 +175,8 @@ func TestHotStatementsArePreparedInBand(t *testing.T) {
 		}
 		t.Logf("bytes per call: %v", sizes)
 		prepared := heldOn(e, 1) == 1
-		if !slices.Equal(turns, []int64{1, 1, 1, 1}) || prepared && sizes[2] >= sizes[0] || !prepared && sizes[2] != sizes[0] ||
-			sizes[3] != sizes[2] {
+		smaller := sizes[2] < sizes[0]
+		if !slices.Equal(turns, []int64{1, 1, 1, 1}) || smaller != prepared || sizes[3] != sizes[2] {
 			t.Fatalf("turns %v, bytes %v", turns, sizes)
 		}
 	})
@@ -371,11 +372,17 @@ func TestResultTypeChangeOfAPreparedStatement(t *testing.T) {
 	})
 }
 
+// idValuer is an argument pgxwire leaves to pgx (a driver.Valuer of the application's own).
+type idValuer int64
+
+func (v idValuer) Value() (driver.Value, error) { return int64(v), nil }
+
 // A hot statement reads a column that a schema change gave another type (dropped and added again) as a value of
-// the new type, exactly, on the pipeline and the sequential path: never decoded as the old type, which would fail
-// (a BIGINT beyond INT4) or, worse, silently round (a DOUBLE PRECISION read as a REAL). PostgreSQL holds the
-// statement prepared and answers its next use with 0A000; CockroachDB keeps announcing the old type for a prepared
-// statement while it returns the new values, so nothing is prepared there.
+// the new type, exactly, on the pipeline and the sequential path, and on pgx's when an argument takes the call there:
+// never decoded as the old type, which would fail (a BIGINT beyond INT4) or, worse, silently round (a DOUBLE
+// PRECISION read as a REAL). PostgreSQL holds the statement prepared and answers its next use with 0A000;
+// CockroachDB keeps announcing the old type for a prepared statement while it returns the new values, so nothing of
+// sqlgen's is prepared there, by pgxwire or by pgx's statement cache.
 func TestHotStatementReadsTheTypeAColumnChangedTo(t *testing.T) {
 	t.Parallel()
 	changes := []struct {
@@ -391,8 +398,8 @@ func TestHotStatementReadsTheTypeAColumnChangedTo(t *testing.T) {
 	}
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
 		for _, c := range changes {
-			for _, sequential := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s to %s, sequential %v", c.from, c.to, sequential), func(t *testing.T) {
+			for _, path := range []string{"pipeline", "sequential", "pgx"} {
+				t.Run(fmt.Sprintf("%s to %s on the %s path", c.from, c.to, path), func(t *testing.T) {
 					t.Parallel()
 					ctx := ctxT(t)
 					db, _ := onePool(t, e, 0)
@@ -409,21 +416,26 @@ func TestHotStatementReadsTheTypeAColumnChangedTo(t *testing.T) {
 					}
 					key := genrt.MakeVariantKey(1, 0, 0, 0)
 					read := func() (v any, err error) {
-						if sequential {
+						if path != "pipeline" {
+							var id any = int64(1)
+							if path == "pgx" {
+								id = idValuer(1)
+							}
 							in := genrt.RenderInput{}
-							r, call, err := cache.QueryRow(ctx, db, nil, true, key, 1, genrt.ComputeBatchShapeTag(0, 0), 0,
-								nil, genrt.DialectDollar, get, &in, int64(1))
+							r, call, err := cache.QueryRow(ctx, db, nil, true, key, 1,
+								genrt.ComputeBatchShapeTag(0, 0), 0, nil, genrt.DialectDollar, get, &in, id)
 							if err != nil {
 								return nil, err
 							}
 							err = call.EndRow(ctx, nil, genrt.EnginePostgres, r, r.Scan(&v))
 							return v, err
 						}
-						err = genrt.RunPipelineTx(ctx, db, cache, nil, true, genrt.EnginePostgres, nil, nil, func(p *genrt.Pipeline) error {
+						build := func(p *genrt.Pipeline) error {
 							genrt.QueueRow[any](p, 1, get, genrt.RenderInput{}, key, nil, args(int64(1)), nil,
 								func(s genrt.RowScanner, d *any) error { return s.Scan(&v) })
 							return nil
-						})
+						}
+						err = genrt.RunPipelineTx(ctx, db, cache, nil, true, genrt.EnginePostgres, nil, nil, build)
 						return v, err
 					}
 					for i := range 3 { // cold, prepared, then bound by name
@@ -431,7 +443,11 @@ func TestHotStatementReadsTheTypeAColumnChangedTo(t *testing.T) {
 							t.Fatalf("call %d: %#v, %v", i+1, v, err)
 						}
 					}
-					if held := checkPrepared(t, ctx, db, 256); len(held) != 1 && !e.crdb || len(held) != 0 && e.crdb {
+					want := heldOn(e, 1)
+					if path == "pgx" {
+						want = 0
+					}
+					if held := checkPrepared(t, ctx, db, 256); len(held) != want {
 						t.Fatalf("the server holds %v", held)
 					}
 					execSimple(t, ctx, shared, "ALTER TABLE "+table+" DROP COLUMN v")

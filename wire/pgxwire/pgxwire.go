@@ -43,7 +43,8 @@
 // server connection. Nor do connections to CockroachDB, which describes a prepared statement with the result types
 // it had when it was prepared while it returns the values of the types a later schema change gave its columns,
 // without an error (an INT4 widened to BIGINT fails to decode, a REAL turned DOUBLE PRECISION decodes rounded): there
-// every statement is sent unnamed, and parsed by the server each time. The state is per connection (named.go):
+// every statement is sent unnamed, and parsed by the server each time, and a statement of sqlgen's that pgx runs
+// (sequential.go) is described each time. The state is per connection (named.go):
 //
 //   - The first use on a connection sends Close(name), Parse(name) and Describe(name) right before the
 //     statement's Bind (so that the statements ahead of it in the batch have run when the server resolves its
@@ -204,7 +205,7 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		// The only mode in which pgx itself names statements. The others are, per pgx, those of a
 		// statement-unaware proxy (a transaction-mode pooler), where a named statement may not be found on the
 		// next transaction's server connection: nothing is prepared there. CockroachDB runs sqlgen's statements
-		// in-band (pgx's own statement cache would keep stale result types alike) but prepares none (named.go).
+		// in-band but prepares none (named.go), nor lets pgx's statement cache prepare them (pgxArgs).
 		cn.named = newNamedStmts(cn.isCockroach())
 	}
 	return cn, nil
