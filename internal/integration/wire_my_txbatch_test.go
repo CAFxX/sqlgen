@@ -49,7 +49,7 @@ func TestRealEngineMySQLWireBatchNeverRunsOutsideAnEndedTransaction(t *testing.T
 		myReseed(t, db)
 		ctx := ctxT(t)
 		wdb := openMyWire(t, e.dsn, true)
-		q := myq.New(wdb)
+		q := myq.New(wdb, myWatchable(e)...)
 		defer q.Close()
 		for _, end := range []string{"COMMIT", "ROLLBACK"} {
 			tx, err := wdb.BeginTx(ctx, nil)
@@ -152,7 +152,7 @@ func TestRealEngineMySQLWireBatchLostInATransaction(t *testing.T) {
 		seedItems(t, db)
 		myReseed(t, db)
 		wdb := openMyWire(t, e.dsn, true)
-		q := myq.New(wdb)
+		q := myq.New(wdb, myWatchable(e)...)
 		defer q.Close()
 		for _, how := range []string{"KILL CONNECTION", "context canceled"} {
 			lockName, parked, release := myPark(t, e, db)

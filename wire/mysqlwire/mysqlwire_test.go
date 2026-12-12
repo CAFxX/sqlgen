@@ -56,6 +56,9 @@ func dsnFor(e testEngine) string {
 	return os.Getenv(e.env)
 }
 
+// forEachEngine runs fn on every engine configured, twice: on a pool as OpenDB opens it, and (as <engine>-prepared) on
+// one whose batches run every operation as a statement prepared on the connection (mysqlwire.OpenDBPreparing). The
+// tests expect the same of both: that is the differential test of prepared statements against literal ones.
 func forEachEngine(t *testing.T, fn func(t *testing.T, e testEngine, db *sql.DB, plain *sql.DB)) {
 	t.Helper()
 	ran := false
@@ -65,28 +68,42 @@ func forEachEngine(t *testing.T, fn func(t *testing.T, e testEngine, db *sql.DB,
 			continue
 		}
 		ran = true
-		t.Run(e.name, func(t *testing.T) {
-			db, err := mysqlwire.OpenDB(e.dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = db.Close() })
-			plain, err := sql.Open("mysql", e.dsn)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = plain.Close() })
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if err := db.PingContext(ctx); err != nil {
-				t.Fatalf("ping: %v", err)
-			}
-			fn(t, e, db, plain)
-		})
+		for _, prepared := range []bool{false, true} {
+			forEngine(t, e, prepared, fn)
+		}
 	}
 	if !ran {
 		t.Skip("no SQLGEN_MYSQL84_DSN / SQLGEN_MYSQL97_DSN / SQLGEN_MARIADB1011_DSN / SQLGEN_MARIADB123_DSN / SQLGEN_TIDB_DSN configured")
 	}
+}
+
+func forEngine(t *testing.T, e testEngine, prepared bool, fn func(t *testing.T, e testEngine, db, plain *sql.DB)) {
+	t.Helper()
+	name := e.name
+	if prepared {
+		name += "-prepared"
+	}
+	t.Run(name, func(t *testing.T) {
+		db, err := mysqlwire.OpenDB(e.dsn)
+		if prepared {
+			db, _, err = mysqlwire.OpenDBPreparing(e.dsn, 256)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		plain, err := sql.Open("mysql", e.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = plain.Close() })
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := db.PingContext(ctx); err != nil {
+			t.Fatalf("ping: %v", err)
+		}
+		fn(t, e, db, plain)
+	})
 }
 
 var tableSeq atomic.Int64

@@ -962,11 +962,11 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 		n := writePred(b, pr.SQL, func(j int) {
 			switch {
 			case cur.my != nil:
+				var v any // NULL
 				if j < len(lits) {
-					cur.my.st.fl.writeLiteral(b, lits[j])
-				} else {
-					b.WriteString("NULL")
+					v = lits[j]
 				}
+				cur.my.st.writeValue(b, v)
 			case cur.dialect == DialectQuestion:
 				b.WriteByte('?')
 			default:
@@ -1413,6 +1413,38 @@ func writeCheckSQL(b *strings.Builder, op *PipelineOp, tryRecord int) {
 	b.WriteString(" ELSE 1 END")
 }
 
+// plain reports whether op runs its statement's text as the cache holds it: no gate, predicate, guard or
+// forwarded value of the batch's makes the runtime render it for the batch.
+func (op *PipelineOp) plain() bool {
+	return !op.Decorators.IsAbort &&
+		!op.Decorators.guarded() &&
+		len(op.Input.BranchGates) == 0 &&
+		len(op.Input.ColPreds) == 0 &&
+		op.nRefs == 0
+}
+
+// hintPipelineOps sets PipelineOp.Prepare for a batch its driver renders itself (mysqlwire), as
+// renderPipelineBatch does for one the runtime renders, and leaves op.SQL alone. An operation whose input is its
+// statement's own counts towards making the statement hot (touch), guarded or not: a guard only adds statements
+// of its own around it, and touch caches the text of the input, which is the plain statement's. One whose input
+// carries the batch's gates, predicates or forwarded values only reads the cache (renderedHint).
+func hintPipelineOps(cache *StmtCache, dialect Dialect, ops []PipelineOp) {
+	if cache == nil || cache.mode.Load() != modeInband {
+		return
+	}
+	for i := range ops {
+		op := &ops[i]
+		switch {
+		case op.Decorators.IsAbort:
+			op.Prepare = 0
+		case len(op.Input.BranchGates) == 0 && len(op.Input.ColPreds) == 0 && op.nRefs == 0:
+			_, op.Prepare, _ = cache.touch(op, dialect)
+		default:
+			op.Prepare = cache.renderedHint(op)
+		}
+	}
+}
+
 // renderPipelineBatch renders all PipelineOp SQL strings for a batch using at most a single strings.Builder.
 // The operations that need the server's parameter types (needsParamTypes) get them from cache or from d
 // (describeParamTypes). An error (wrapping ErrWireNotApplicable) means the batch cannot be rendered for the
@@ -1451,12 +1483,7 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		if why := op.gatedNeedsSequential(len(op.Input.BranchGates) > 0); why != "" {
 			return NotApplicable(FallbackStatement, "%s: %s", opLabel(op), why)
 		}
-		plain := !op.Decorators.IsAbort &&
-			!op.Decorators.guarded() &&
-			len(op.Input.BranchGates) == 0 &&
-			len(op.Input.ColPreds) == 0 &&
-			op.nRefs == 0
-		if plain {
+		if op.plain() {
 			if text, prepare, ok := cache.touch(op, dialect); ok {
 				op.SQL, op.Prepare = text, prepare
 				continue

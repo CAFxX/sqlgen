@@ -141,9 +141,9 @@ type CacheStats struct {
 	// type, a prepared statement disappeared): each was evicted and given a new text.
 	Invalidations uint64
 
-	// InbandPrepares counts the statements a driver that prepares in-band (pgxwire, MarkInbandPreparer) prepared
-	// on a connection: each was sent with its Parse in the write that ran it, so it cost no round trip, and the
-	// server confirmed it. A hot statement is prepared once per connection that runs it, and again after the
+	// InbandPrepares counts the statements a driver that prepares in-band (pgxwire, mysqlwire: MarkInbandPreparer)
+	// prepared on the connection that ran it, never on the pool (pgxwire in the write that ran it), and the server
+	// confirmed it. A hot statement is prepared once per connection that runs it, and again after the
 	// connection let it go (more hot statements than WithMaxPreparedStmts), the server lost it or a schema change
 	// made it stale. It stays 0 on a driver that does not prepare in-band, and on a pool whose connections were
 	// told not to (a QueryExecMode other than pgx's default).

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 func opLabel(op *PipelineOp) string {
@@ -178,54 +179,9 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		r.batch.setExtraTrim(i, len(wcCols))
 	}
 
-	cur := r.cursor(i, failGate)
-	cur.my.keepResultSet = hasRes && desc.StmtVerb == VerbDelete
-	wrapped := isSelect && (rowRec != nil || len(wcCols) > 0)
-	if wrapped {
-		// The assignments run over the rows actually returned: a derived table fixes the evaluation order
-		// relative to ORDER BY / LIMIT (unspecified for a user variable in the select list otherwise).
-		r.b.WriteString("SELECT _sqlgen_op.*")
-		if rowRec != nil {
-			r.b.WriteString(",(@sqlgen_v")
-			r.num(rowRec.ID)
-			r.b.WriteString(":=_sqlgen_op.")
-			r.b.WriteString(rowRec.Col)
-			r.b.WriteByte(')')
-		}
-		for _, k := range wcCols {
-			r.b.WriteString(",(@sqlgen_w")
-			r.num(k)
-			r.b.WriteString(":=@sqlgen_w")
-			r.num(k)
-			r.b.WriteString(" AND _sqlgen_op._sqlgen_wc")
-			r.num(k)
-			r.b.WriteByte(')')
-		}
-		r.b.WriteString(" FROM (")
+	if err := r.statement(i, op, failGate, opStatement{counter: counter, rowRec: rowRec, wcCols: wcCols}); err != nil {
+		return err
 	}
-	streamCoreStatement(&r.b, cur, desc, &op.Input)
-	if counter {
-		r.b.WriteString(", (@sqlgen_k:=@sqlgen_k+1)")
-	}
-	if wrapped {
-		r.b.WriteString(") AS _sqlgen_op")
-	} else if rowRec != nil {
-		// MariaDB INSERT / DELETE ... RETURNING: one more item of the RETURNING list.
-		r.b.WriteString(", (@sqlgen_v")
-		r.num(rowRec.ID)
-		r.b.WriteString(":=")
-		r.b.WriteString(rowRec.Expr)
-		r.b.WriteByte(')')
-	}
-	if cur.my.st.err != nil {
-		return cur.my.st.err
-	}
-	if r.scope != "" && !cur.my.gated {
-		// Only a statement that generated code did not render lacks the slots for its gates. In a Try block it would
-		// run whatever the block's state says: in an Else, after the block committed.
-		return NotApplicable(FallbackStatement, "the statement has no place for the gates of the Try blocks around it")
-	}
-	r.b.WriteByte(';')
 
 	if op.mysqlNeedsCount() {
 		r.b.WriteString("SET @sqlgen_n")
@@ -285,6 +241,152 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 		}
 	}
 	return nil
+}
+
+// opStatement is how renderOp decided to write an operation's statement: with the counter of the rows a RETURNING
+// statement returned, assigning a forwarded value from its rows (rowRec), and folding condition columns (wcCols).
+type opStatement struct {
+	counter bool
+	rowRec  *ValRec
+	wcCols  []int
+}
+
+// mysqlMaxPlaceholders is the most placeholders a prepared statement may have (MySQL, MariaDB and TiDB).
+const mysqlMaxPlaceholders = 65535
+
+// statement writes operation i's statement, ';' included. A hot operation (PipelineOp.Prepare) runs as a
+// statement prepared on the connection, when the batch has a preparer that has room for it: its text, with a
+// placeholder for every value, is prepared under the name the preparer gives (PREPARE, unless the connection
+// holds it already), and executed with the values bound through session variables. That is the only
+// difference from the literal statement, which it replaces at the same place of the batch (StatementAt): what
+// runs before and after it, and what it does, are the same. Only a SELECT, INSERT, UPDATE or DELETE is prepared:
+// the server prepares any of them, and none can raise what the driver takes for its EXECUTE's failure (a statement
+// the session does not hold, too many prepared statements), as a CALL or other statement of the application's
+// could after doing some of its work.
+func (r *mysqlBatchRender) statement(i int, op *PipelineOp, failGate bool, s opStatement) error {
+	r.batch.stmtAt[i] = r.b.Len()
+	if op.Prepare > 0 && r.o.Preparer != nil && op.Desc.StmtVerb != VerbOther {
+		r.sb.Reset()
+		if err := r.writeStatement(&r.sb, i, op, failGate, s, true); err != nil {
+			return err
+		}
+		if r.named(i, op) {
+			return nil
+		}
+	}
+	if err := r.writeStatement(&r.b, i, op, failGate, s, false); err != nil {
+		return err
+	}
+	r.b.WriteByte(';')
+	return nil
+}
+
+// writeStatement writes operation i's statement to w, its values as literals or, with placeholders, as '?'
+// (collected in r.st.bind).
+func (r *mysqlBatchRender) writeStatement(w *strings.Builder, i int, op *PipelineOp, failGate bool, s opStatement, placeholders bool) error {
+	num := func(n int) { w.Write(strconv.AppendInt(r.numBuf[:0], int64(n), 10)) }
+	desc := op.Desc
+	isSelect := desc.StmtVerb == VerbSelect
+	cur := r.cursor(i, failGate)
+	cur.my.st.placeholders = placeholders
+	cur.my.keepResultSet = op.HasResultCols && desc.StmtVerb == VerbDelete
+	wrapped := isSelect && (s.rowRec != nil || len(s.wcCols) > 0)
+	if wrapped {
+		// The assignments run over the rows actually returned: a derived table fixes the evaluation order
+		// relative to ORDER BY / LIMIT (unspecified for a user variable in the select list otherwise).
+		w.WriteString("SELECT _sqlgen_op.*")
+		if s.rowRec != nil {
+			w.WriteString(",(@sqlgen_v")
+			num(s.rowRec.ID)
+			w.WriteString(":=_sqlgen_op.")
+			w.WriteString(s.rowRec.Col)
+			w.WriteByte(')')
+		}
+		for _, k := range s.wcCols {
+			w.WriteString(",(@sqlgen_w")
+			num(k)
+			w.WriteString(":=@sqlgen_w")
+			num(k)
+			w.WriteString(" AND _sqlgen_op._sqlgen_wc")
+			num(k)
+			w.WriteByte(')')
+		}
+		w.WriteString(" FROM (")
+	}
+	streamCoreStatement(w, cur, desc, &op.Input)
+	if s.counter {
+		w.WriteString(", (@sqlgen_k:=@sqlgen_k+1)")
+	}
+	if wrapped {
+		w.WriteString(") AS _sqlgen_op")
+	} else if s.rowRec != nil {
+		// MariaDB INSERT / DELETE ... RETURNING: one more item of the RETURNING list.
+		w.WriteString(", (@sqlgen_v")
+		num(s.rowRec.ID)
+		w.WriteString(":=")
+		w.WriteString(s.rowRec.Expr)
+		w.WriteByte(')')
+	}
+	if cur.my.st.err != nil {
+		return cur.my.st.err
+	}
+	if r.scope != "" && !cur.my.gated {
+		// Only a statement that generated code did not render lacks the slots for its gates. In a Try block it would
+		// run whatever the block's state says: in an Else, after the block committed.
+		return NotApplicable(FallbackStatement, "the statement has no place for the gates of the Try blocks around it")
+	}
+	return nil
+}
+
+// named writes operation i's statement, rendered with placeholders in r.sb (values in r.st.bind), as the
+// execution of a statement prepared on the connection, and reports whether it did: not when the text cannot be
+// quoted as it is (a backslash, whose meaning depends on sql_mode, or a character set where a quote may hide in a
+// multi-byte character), has too many placeholders, or the preparer has no room for it. Plain values are bound
+// through @sqlgen_a<k> (k: the placeholder's position), forwarded values through their own variables.
+func (r *mysqlBatchRender) named(i int, op *PipelineOp) bool {
+	text, bind := r.sb.String(), r.st.bind
+	if len(bind) > mysqlMaxPlaceholders || !r.o.Flavor.plainQuotable(text) {
+		return false
+	}
+	name, prepare, ok := r.o.Preparer.Plan(i, text, op.Prepare)
+	if !ok {
+		return false
+	}
+	if prepare {
+		r.b.WriteString("PREPARE " + name + " FROM ")
+		r.o.Flavor.writeString(&r.b, text)
+		r.b.WriteByte(';')
+	}
+	sep := "SET "
+	for k, v := range bind {
+		if _, ref := v.(*argRef); ref {
+			continue
+		}
+		r.b.WriteString(sep + "@sqlgen_a")
+		r.num(k + 1)
+		r.b.WriteByte('=')
+		r.o.Flavor.writeLiteral(&r.b, v)
+		sep = ","
+	}
+	if sep == "," {
+		r.b.WriteByte(';')
+	}
+	r.b.WriteString("EXECUTE " + name)
+	sep = " USING "
+	for k, v := range bind {
+		r.b.WriteString(sep)
+		sep = ","
+		if ref, ok := v.(*argRef); ok {
+			r.b.WriteString("@sqlgen_v")
+			r.num(ref.id)
+			continue
+		}
+		r.b.WriteString("@sqlgen_a")
+		r.num(k + 1)
+	}
+	r.b.WriteByte(';')
+	r.batch.flags[i] |= opNamed
+	return true
 }
 
 const (

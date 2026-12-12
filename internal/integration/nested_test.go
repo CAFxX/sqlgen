@@ -669,7 +669,7 @@ func TestRealEngineNestedTransactions(t *testing.T) {
 				base := 1000 * (i + 1)
 				db, turns := crossOpen(t, e, wire)
 				db.SetMaxOpenConns(1)
-				d := sqlgen.Open(db)
+				d := sqlgen.Open(db, myWatchable(e)...)
 				t.Cleanup(func() { _ = d.Close() })
 				ctx := ctxT(t)
 				// a transaction the caller began releases its savepoints at once, whatever the driver

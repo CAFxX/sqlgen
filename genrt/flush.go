@@ -386,6 +386,8 @@ func (p *Pipeline) flushWireConn(txOpts *sql.TxOptions, allowPlain bool) (handle
 			wireErr = nil
 			if prerenders(pipeliner) {
 				wireErr = renderPipelineBatch(p.ctx, paramDescriberOf(driverConn), p.dialect, p.cache, p.tries, ops)
+			} else {
+				hintPipelineOps(p.cache, p.dialect, ops)
 			}
 			if wireErr == nil {
 				p.trace.sent = true

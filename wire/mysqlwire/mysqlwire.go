@@ -26,6 +26,10 @@
 //     parameters of a multi-statement text), rendered by the sqlgen runtime according to rules that were
 //     verified against the prepared-statement path; see genrt.MySQLFlavor.writeLiteral. An argument that
 //     cannot be inlined (an unsupported Go type, NaN) makes the pipeline run on the sequential path.
+//   - The statements the runtime finds hot are prepared on the connection (prepared.go): a call through
+//     database/sql runs one as a binary-protocol prepared statement, and a batch on TiDB runs one as
+//     EXECUTE sqlgen_stmt<n> USING its arguments, preceded by its PREPARE the first time, still in the batch's
+//     one round trip. Both are bounded by the runtime's WithMaxPreparedStmts per connection.
 //   - Per connection, before its first pipeline, it reads max_allowed_packet and the character set (one round
 //     trip), and per connector it probes once that the server runs the statement sequences the pipelines are made
 //     of (a proxy in front of the server may not). A batch larger than max_allowed_packet or a failed probe makes
@@ -145,6 +149,10 @@ type connector struct {
 
 	// rewrite, set by tests only, changes the text of every round trip of a batch before it is sent.
 	rewrite func(string) string
+	// prepareAll, set by tests only, makes the batches prepare every operation, hot or not, on every server, at
+	// most prepareAll per connection; track, set by tests only, is called with every connection Connect opens.
+	prepareAll int
+	track      func(*conn)
 }
 
 // retryInterval is how long, after a probe or init that ended with no verdict, the pipelines of the connector run
@@ -226,11 +234,16 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		_ = dc.Close()
 		return nil, fmt.Errorf("mysqlwire: unexpected connection type %T", dc)
 	}
-	return &conn{Conn: dc, qc: qc, c: c}, nil
+	cn := &conn{Conn: dc, qc: qc, c: c}
+	if c.track != nil {
+		c.track(cn)
+	}
+	return cn, nil
 }
 
-// Driver is the pooled connections' driver.
-func (c *connector) Driver() driver.Driver { return c.base.Driver() }
+// Driver is the pooled connections' driver, marked as one that prepares hot statements itself (prepared.go): the
+// statement cache tells it which, and holds no *sql.Stmt of its own.
+func (c *connector) Driver() driver.Driver { return genrt.MarkInbandPreparer(c.base.Driver()) }
 
 // refuse remembers that the server cannot run pipelines, unless the probe already decided.
 func (c *connector) refuse() {
@@ -481,6 +494,9 @@ type conn struct {
 	ready     bool // init ran: what follows is known
 	maxPacket int  // statement size limit: the smaller of the server's and the driver's
 	charset   string
+
+	stmts stmts  // the hot statements of calls through database/sql, prepared on the connection (prepared.go)
+	slots *slots // the hot statements of batches, prepared in their text; nil where batches do not (prepares)
 }
 
 var (
@@ -630,9 +646,22 @@ type trackedTx struct {
 func (t *trackedTx) Commit() error   { t.c.inTx = false; return t.Tx.Commit() }
 func (t *trackedTx) Rollback() error { t.c.inTx = false; return t.Tx.Rollback() }
 
-// ExecContext runs a statement of the caller's; one that could stack statements is declined (driver.ErrSkip), so
-// that database/sql runs it as a prepared statement.
+// hot returns the statement prepared on the connection for query when the runtime found it hot (genrt.PrepareHint),
+// nil otherwise.
+func (c *conn) hot(ctx context.Context, query string) driver.Stmt {
+	limit, ours := genrt.PrepareHint(ctx)
+	if !ours || limit <= 0 {
+		return nil
+	}
+	return c.stmts.get(ctx, c.Conn, query, limit)
+}
+
+// ExecContext runs a statement; a hot one of sqlgen's as a statement prepared on the connection, and one that could
+// stack statements is declined (driver.ErrSkip), so that database/sql runs it as a prepared statement.
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if s, ok := c.hot(ctx, query).(driver.StmtExecContext); ok {
+		return s.ExecContext(ctx, args)
+	}
 	if c.c.stacks(query, args) {
 		c.declined = query
 		return nil, driver.ErrSkip
@@ -646,6 +675,9 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 
 // QueryContext is ExecContext for a query.
 func (c *conn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if s, ok := c.hot(ctx, query).(driver.StmtQueryContext); ok {
+		return s.QueryContext(ctx, args)
+	}
 	if c.c.stacks(query, args) {
 		c.declined = query
 		return nil, driver.ErrSkip
@@ -746,6 +778,120 @@ func (c *conn) text(q string) string {
 	return q
 }
 
+// render renders ops as a batch that fits in a packet (fits). On a server whose batches prepare their hot
+// statements (preparer) it renders them prepared, unless the batch then does not fit: it is rendered again with every
+// value as a literal, and nothing of the first rendering counts.
+func (c *conn) render(ops []genrt.PipelineOp, o genrt.MySQLRenderOptions) (*genrt.MySQLBatch, error) {
+	if n := c.c.prepareAll; n > 0 {
+		for i := range ops {
+			ops[i].Prepare = n
+		}
+	}
+	if s := c.preparer(); s != nil {
+		s.begin() // what an earlier batch planned and never settled stays unconfirmed
+		if !s.off {
+			o.Preparer = s
+		}
+	}
+	b, err := genrt.RenderMySQLBatch(ops, o)
+	if err == nil && o.Preparer != nil && c.fits(b) != nil {
+		c.slots.settle(0)
+		o.Preparer = nil
+		b, err = genrt.RenderMySQLBatch(ops, o)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := c.fits(b); err != nil {
+		return nil, err
+	}
+	for i := range ops {
+		ops[i].Named = b.Named(i)
+	}
+	return b, nil
+}
+
+// preparer is the connection's slots when its batches prepare their hot statements, nil otherwise: only on TiDB,
+// whose plan cache reuses the plan of a statement prepared that way. On MySQL 8.4 and MariaDB 12.3 the batches
+// run every statement correctly that way too (the tests run the whole suite so), but slower: measured with
+// BenchmarkMySQLPipelineTx on loopback, a batch took 1.3x to 2.9x the time of its literal form (a dozen reads:
+// 2.1 ms against 6.1 ms on MySQL), for at most 7% fewer bytes. On TiDB it took 0.65x to 1.04x.
+func (c *conn) preparer() *slots {
+	if _, _, tidb, _, _, _ := c.c.capable(); !tidb && c.c.prepareAll == 0 {
+		return nil
+	}
+	if c.slots == nil {
+		c.slots = newSlots()
+	}
+	return c.slots
+}
+
+// settle records that the operations of the batch sent last ran up to ran (prepared.go), and counts the statements
+// they prepared (CacheStats.InbandPrepares) through ctx, the pipeline's.
+func (c *conn) settle(ctx context.Context, ran int) {
+	if c.slots == nil {
+		return
+	}
+	for range c.slots.settle(ran) {
+		genrt.NoteInbandPrepare(ctx)
+	}
+}
+
+// resume decides whether a server error, number, that stopped batch b (rendered with o) was raised by the prepared
+// statement of an operation, which then did not run: its PREPARE was refused (1461, the server holds as many
+// prepared statements as it may), or its EXECUTE named a statement the session no longer holds (1243, TiDB 8111: the
+// application deallocated it). Only those statements raise those errors (a prepared statement is a SELECT, INSERT,
+// UPDATE or DELETE, none of which can run a PREPARE or EXECUTE of its own), and @sqlgen_p (read in one more round trip)
+// names the operation. If so, the connection prepares no more (1461) or forgets what it held (1243), and resume
+// returns the batch rendered with every value as a literal and where it goes on: at that operation's statement
+// (MySQLBatch.StatementAt), everything ahead of which has run.
+func (c *conn) resume(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.PipelineOp, o genrt.MySQLRenderOptions, number uint16) (*genrt.MySQLBatch, int, bool) {
+	if c.slots == nil {
+		return nil, 0, false
+	}
+	switch number {
+	case errTooManyPrepared:
+		c.slots.off = true
+	case errUnknownStmt, errTiDBStmtNotFound:
+		c.slots.forget()
+	default:
+		return nil, 0, false
+	}
+	p, ok := c.position(ctx, b)
+	if !ok || p < 0 || p >= len(ops) || !b.Named(p) {
+		return nil, 0, false
+	}
+	c.settle(ctx, p)
+	o.Preparer = nil
+	lit, err := genrt.RenderMySQLBatch(ops, o)
+	if err != nil || 1+len(lit.SQL)-lit.StatementAt(p) > c.maxPacket {
+		return nil, 0, false
+	}
+	for i := range ops {
+		ops[i].Named = i < p && b.Named(i)
+	}
+	return lit, lit.StatementAt(p), true
+}
+
+// position reads @sqlgen_p, the operation batch b was running when it stopped, without changing anything; in a
+// transaction of the caller's only when @sqlgen_b says the batch began to run.
+func (c *conn) position(ctx context.Context, b *genrt.MySQLBatch) (p int, ok bool) {
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	rows, err := c.qc.QueryContext(rctx, "SELECT @sqlgen_p,@sqlgen_b", nil)
+	if err != nil {
+		return 0, false
+	}
+	dest := make([]driver.Value, 2)
+	nerr := rows.Next(dest)
+	n, known := summaryInt(dest[0]) // before Close, which may reuse the memory the values point into
+	ran := b.OwnsTx() || b.RecoveryRan(dest[1])
+	if errors.Join(nerr, rows.Close()) != nil || !known || !ran {
+		return 0, false
+	}
+	return int(n), true
+}
+
 // ExecTxPipeline sends START TRANSACTION (with the isolation level and read-only mode of txOpts), ops and
 // COMMIT in one round-trip.
 func (c *conn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []genrt.PipelineOp) error {
@@ -758,14 +904,12 @@ func (c *conn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []
 	if err := c.prepare(ctx); err != nil {
 		return err
 	}
-	batch, err := genrt.RenderMySQLBatch(ops, genrt.MySQLRenderOptions{Flavor: c.flavor(), TxOpts: txOpts})
+	o := genrt.MySQLRenderOptions{Flavor: c.flavor(), TxOpts: txOpts}
+	batch, err := c.render(ops, o)
 	if err != nil {
 		return err
 	}
-	if err := c.fits(batch); err != nil {
-		return err
-	}
-	err = c.send(ctx, batch, ops)
+	err = c.send(ctx, batch, o, ops)
 	if errors.Is(err, driver.ErrBadConn) && !errors.As(err, new(*genrt.CommitError)) && !errors.Is(err, sqlgen.ErrCommittedResultUnreadable) {
 		// The driver found the connection closed (wait_timeout, a server restart) before it sent anything: the
 		// pipeline runs sequentially on another one, and database/sql discards this one.
@@ -776,8 +920,10 @@ func (c *conn) ExecTxPipeline(ctx context.Context, txOpts *sql.TxOptions, ops []
 
 // send runs the batch of a transaction of its own and delivers the answers. On MySQL a batch stops at the end of
 // each Try block that is to be undone, and goes on in one more round trip (genrt.MySQLBatch.TryResume); each goes on
-// past one more block, so there are at most as many as the batch has blocks, plus one.
-func (c *conn) send(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.PipelineOp) error {
+// past one more block, so there are at most as many as the batch has blocks, plus one. A batch stopped by the
+// prepared statement of an operation, which then did not run, goes on from that statement with every value as a
+// literal, in two more round trips (resume), at most once.
+func (c *conn) send(ctx context.Context, b *genrt.MySQLBatch, o genrt.MySQLRenderOptions, ops []genrt.PipelineOp) error {
 	var (
 		d      delivery
 		failed int
@@ -809,16 +955,21 @@ func (c *conn) send(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipeli
 		if errors.As(err, &se) || !errors.As(err, &me) {
 			break // what the batch answered, or how it ended, not the end of a block that stopped it
 		}
-		next, resume, ok := b.TryResume(me.Number, me.Message, d.sets, at)
+		if next, resume, ok := b.TryResume(me.Number, me.Message, d.sets, at); ok {
+			text, at = next, resume
+			continue
+		}
+		lit, from, ok := c.resume(ctx, b, ops, o, me.Number)
 		if !ok {
 			break
 		}
-		text, at = next, resume
+		b, text, at = lit, lit.SQL[from:], from
 	}
 	var se *answerError
 	if err != nil && !errors.As(err, &se) {
 		return c.fail(ctx, b, ops, err)
 	}
+	c.settle(ctx, len(ops)) // every statement ran: the summary was read
 	if failed >= 0 {
 		// A guard failed: the rest of the batch was gated off and the batch rolled itself back.
 		if se != nil {
@@ -872,15 +1023,11 @@ func (c *conn) ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops [
 	if pre != nil {
 		o.Preamble = pre.SQL
 	}
-	b, err := genrt.RenderMySQLBatch(ops, o)
+	b, err := c.render(ops, o)
 	if err != nil {
 		return err
 	}
-	if err := c.fits(b); err != nil {
-		return err
-	}
 	c.batches++
-	text := c.text(b.SQL)
 	if err := ctx.Err(); err != nil {
 		return err // nothing is sent
 	}
@@ -892,17 +1039,38 @@ func (c *conn) ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops [
 	if pre != nil {
 		pre.Sent = true
 	}
-	rows, err := c.qc.QueryContext(ctx, text, nil)
-	if errors.Is(err, driver.ErrBadConn) {
-		if pre != nil {
-			pre.Sent = false // the driver sent nothing; the connection is gone, and the transaction with it
-		}
-		return err
-	}
 	var d delivery
 	failed := -1
-	if err == nil {
-		failed, err = c.deliver(ctx, rows, b, ops, &d)
+	// One round trip, and two more when the prepared statement of an operation stopped the batch before it ran
+	// (resume): it goes on from there, at most once.
+	for text, at := b.SQL, 0; ; {
+		var rows driver.Rows
+		rows, err = c.qc.QueryContext(ctx, c.text(text), nil)
+		if errors.Is(err, driver.ErrBadConn) {
+			if at > 0 {
+				return c.lose(err) // what the first round trip left is in a transaction no longer usable
+			}
+			if pre != nil {
+				pre.Sent = false // the driver sent nothing; the connection is gone, and the transaction with it
+			}
+			return err
+		}
+		if err == nil {
+			failed, err = c.deliver(ctx, rows, b, ops, &d)
+		}
+		var me *mysql.MySQLError
+		if !errors.As(err, &me) || errors.As(err, new(*summaryError)) || errors.As(err, new(*answerError)) {
+			break
+		}
+		lit, from, ok := c.resume(ctx, b, ops, o, me.Number)
+		if !ok {
+			break
+		}
+		if err := ctx.Err(); err != nil {
+			// The batch stopped half-way, with savepoints and verdicts its end would have resolved.
+			return c.lose(err)
+		}
+		b, text, at = lit, lit.SQL[from:], from
 	}
 	var se *answerError
 	var me *mysql.MySQLError
@@ -911,6 +1079,7 @@ func (c *conn) ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops [
 		return c.lose(err)
 	case err == nil || errors.As(err, &se):
 		// The batch ran to its summary row.
+		c.settle(ctx, len(ops))
 		done(-1)
 		if se != nil {
 			// The rows of an operation did not scan; the sequential path stops there, the batch ran on (DOCS, Known
@@ -923,9 +1092,13 @@ func (c *conn) ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops [
 		return nil
 	case errors.As(err, &me):
 		if op, raised := b.GuardRaised(me.Number, me.Message); raised && d.sets == len(b.ResultSetOps()) {
+			c.settle(ctx, len(ops)) // the end of the batch raised it
 			return c.undoGuard(ctx, b, ops, op, d.firstErr, done)
 		}
 		p, known := c.recover(ctx, b)
+		if known {
+			c.settle(ctx, min(max(p, 0), len(ops))) // the operations ahead of p ran (nothing for a preamble or posNotRun)
+		}
 		switch {
 		case !known:
 			return c.lose(fmt.Errorf("the connection could not tell what the failed batch left: %w", err))
@@ -1151,6 +1324,9 @@ func (c *conn) fail(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipeli
 	// A statement failed (the server stopped the batch there). Roll the transaction back and ask which
 	// operation it was: the only extra round-trip, and only on this error path.
 	p, known := c.rollback(ctx, b)
+	if known {
+		c.settle(ctx, min(max(p, 0), len(ops))) // the operations ahead of p ran, their PREPAREs with them
+	}
 	switch {
 	case !known:
 		// Nothing says the failed statement was not the COMMIT, so the server's code decides.
