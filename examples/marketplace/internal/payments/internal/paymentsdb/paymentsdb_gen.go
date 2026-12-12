@@ -175,7 +175,6 @@ type Row struct {
 	ProviderPaymentID *string
 	LeftUs            int64
 	NextCall          string
-	Free              bool
 }
 
 // Event is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -220,7 +219,6 @@ type Unfinished struct {
 	Currency    string
 	LeftUs      int64
 	NextCall    string
-	Free        bool
 }
 
 // Dispute is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -813,8 +811,7 @@ const (
 	IntentOfColProviderPaymentID IntentOfCols = 1 << 8
 	IntentOfColLeftUs            IntentOfCols = 1 << 9
 	IntentOfColNextCall          IntentOfCols = 1 << 10
-	IntentOfColFree              IntentOfCols = 1 << 11
-	IntentOfColsAll              IntentOfCols = (1 << 12) - 1
+	IntentOfColsAll              IntentOfCols = (1 << 11) - 1
 )
 
 type paramsIntentOf struct {
@@ -827,7 +824,7 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "IntentOf",
 	Package:   "paymentsdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.refunded_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us, CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call, i.amount_minor = 0 AS free\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
+	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.refunded_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us, CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -836,8 +833,8 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call", "i.amount_minor = 0 AS free"},
-	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us", "next_call", "free"},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us", "next_call"},
 })
 
 func expandIntentOfParams(dst *[]any, dialect genrt.Dialect, p paramsIntentOf) error {
@@ -889,7 +886,7 @@ func IntentOfQuery(tenantID int64, payment platform.PublicID, selectCols ...Inte
 func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
 	_ = colMask
 	var item Row
-	var scanBuf [12]any
+	var scanBuf [11]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -937,10 +934,6 @@ func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask 
 	}
 	if (effMask & (1 << 10)) != 0 {
 		scanBuf[scanCount] = &item.NextCall
-		scanCount++
-	}
-	if (effMask & (1 << 11)) != 0 {
-		scanBuf[scanCount] = &item.Free
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -1022,8 +1015,7 @@ const (
 	PaymentAmongColProviderPaymentID PaymentAmongCols = 1 << 8
 	PaymentAmongColLeftUs            PaymentAmongCols = 1 << 9
 	PaymentAmongColNextCall          PaymentAmongCols = 1 << 10
-	PaymentAmongColFree              PaymentAmongCols = 1 << 11
-	PaymentAmongColsAll              PaymentAmongCols = (1 << 12) - 1
+	PaymentAmongColsAll              PaymentAmongCols = (1 << 11) - 1
 )
 
 type paramsPaymentAmong struct {
@@ -1046,8 +1038,8 @@ var descPaymentAmong = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call", "i.amount_minor = 0 AS free"},
-	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us", "next_call", "free"},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us", "next_call"},
 	NumSubs:        1,
 })
 
@@ -1109,7 +1101,7 @@ func PaymentAmongQuery(tenantID int64, payment platform.PublicID, orders sqlgen.
 func scanPaymentAmongRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
 	_ = colMask
 	var item Row
-	var scanBuf [12]any
+	var scanBuf [11]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -1157,10 +1149,6 @@ func scanPaymentAmongRow(scanner interface{ Scan(...any) error }, dst *Row, colM
 	}
 	if (effMask & (1 << 10)) != 0 {
 		scanBuf[scanCount] = &item.NextCall
-		scanCount++
-	}
-	if (effMask & (1 << 11)) != 0 {
-		scanBuf[scanCount] = &item.Free
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -1241,7 +1229,7 @@ var descHandOver = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "HandOver",
 	Package:  "paymentsdb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,\n           'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,\n           'currency', i.currency, 'free', i.amount_minor = 0,\n           'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())\n             * 1000000)::int8,\n           'at', statement_timestamp())],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id IN (SELECT o.order_id FROM (", ") AS o)", ""},
+	Segments: []string{"SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,\n           'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,\n           'currency', i.currency,\n           'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())\n             * 1000000)::int8,\n           'at', statement_timestamp())],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id IN (SELECT o.order_id FROM (", ") AS o)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1252,7 +1240,7 @@ var descHandOver = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"workflow_id"},
-	ResultExpr: "dbos.enqueue_workflow(\n         workflow_name => ,\n         queue_name => ,\n         positional_args => ARRAY[json_build_object('v', CAST( AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,\n           'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,\n           'currency', i.currency, 'free', i.amount_minor = 0,\n           'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())\n             * 1000000)::int8,\n           'at', statement_timestamp())],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id)",
+	ResultExpr: "dbos.enqueue_workflow(\n         workflow_name => ,\n         queue_name => ,\n         positional_args => ARRAY[json_build_object('v', CAST( AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,\n           'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,\n           'currency', i.currency,\n           'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())\n             * 1000000)::int8,\n           'at', statement_timestamp())],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id)",
 	NumSubs:    1,
 })
 
@@ -2532,8 +2520,7 @@ const (
 	UnfinishedColCurrency    UnfinishedCols = 1 << 8
 	UnfinishedColLeftUs      UnfinishedCols = 1 << 9
 	UnfinishedColNextCall    UnfinishedCols = 1 << 10
-	UnfinishedColFree        UnfinishedCols = 1 << 11
-	UnfinishedColsAll        UnfinishedCols = (1 << 12) - 1
+	UnfinishedColsAll        UnfinishedCols = (1 << 11) - 1
 )
 
 type UnfinishedParams struct {
@@ -2565,7 +2552,7 @@ var descUnfinished = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotSelectGuardHaving},
 		{Kind: genrt.SlotScalar},
 	},
-	SelectColExprs: []string{"i.tenant_id", "i.id", "i.public_id", "i.status", "i.version", "i.expires_at", "w.before", "i.amount_minor", "i.currency", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call", "i.amount_minor = 0 AS free"},
+	SelectColExprs: []string{"i.tenant_id", "i.id", "i.public_id", "i.status", "i.version", "i.expires_at", "w.before", "i.amount_minor", "i.currency", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call"},
 })
 
 func expandUnfinishedParams(dst *[]any, dialect genrt.Dialect, p UnfinishedParams) error {
@@ -2619,7 +2606,7 @@ func UnfinishedQuery(p UnfinishedParams) sqlgen.Query {
 func scanUnfinishedRow(scanner interface{ Scan(...any) error }, dst *Unfinished, colMask uint64) error {
 	_ = colMask
 	var item Unfinished
-	var scanBuf [12]any
+	var scanBuf [11]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -2667,10 +2654,6 @@ func scanUnfinishedRow(scanner interface{ Scan(...any) error }, dst *Unfinished,
 	}
 	if (effMask & (1 << 10)) != 0 {
 		scanBuf[scanCount] = &item.NextCall
-		scanCount++
-	}
-	if (effMask & (1 << 11)) != 0 {
-		scanBuf[scanCount] = &item.Free
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]

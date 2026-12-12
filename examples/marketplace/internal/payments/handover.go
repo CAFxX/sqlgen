@@ -30,7 +30,7 @@ const (
 // answer against the payment as it is then (Seen.Stale), and only the choice between authorizing
 // and retrieving depends on the time that passed (CallAt).
 type WorkItem struct {
-	Version     int               `json:"v"` // WorkflowInputVersion
+	Version     int               `json:"v"` // WorkItemVersion
 	Tenant      platform.TenantID `json:"tenant"`
 	Payment     platform.PublicID `json:"payment"`
 	Seq         int               `json:"seq"` // the payment's version (Intent.Version)
@@ -38,7 +38,6 @@ type WorkItem struct {
 	Call        Call              `json:"call"`
 	AmountMinor int64             `json:"amount_minor"`
 	Currency    string            `json:"currency"`
-	Free        bool              `json:"free"`
 	// LeftUs is what remained of the payment window at At, by the database's clock, in
 	// microseconds.
 	LeftUs int64     `json:"left_us"`
@@ -47,9 +46,9 @@ type WorkItem struct {
 
 // ItemOf is the work item of the payment as read at now.
 func ItemOf(tenant platform.TenantID, in Intent, now time.Time) WorkItem {
-	return WorkItem{Version: WorkflowInputVersion, Tenant: tenant, Payment: in.ID,
+	return WorkItem{Version: WorkItemVersion, Tenant: tenant, Payment: in.ID,
 		Seq: in.Version, Status: in.Status, Call: in.Next, AmountMinor: in.Amount.Minor(),
-		Currency: in.Amount.Currency(), Free: in.Free, LeftUs: in.Left.Microseconds(), At: now}
+		Currency: in.Amount.Currency(), LeftUs: in.Left.Microseconds(), At: now}
 }
 
 // Check refuses an item no attempt could have left: one of another version, or whose state, call,
@@ -57,9 +56,9 @@ func ItemOf(tenant platform.TenantID, in Intent, now time.Time) WorkItem {
 func (w WorkItem) Check() error {
 	_, known := successors[w.Status]
 	switch {
-	case w.Version != WorkflowInputVersion:
+	case w.Version != WorkItemVersion:
 		return fmt.Errorf("payments: work item of version %d, not %d", w.Version,
-			WorkflowInputVersion)
+			WorkItemVersion)
 	case !known || w.Seq < 1 || !slices.Contains(itemCalls, w.Call):
 		return fmt.Errorf("payments: work item of payment %v at %d, %q, asking %q", w.Payment,
 			w.Seq, w.Status, w.Call)
@@ -114,8 +113,11 @@ func RefundWorkflowID(tenant platform.TenantID, refund platform.PublicID) string
 	return fmt.Sprintf("refund:%d:%v", tenant, refund)
 }
 
-// WorkflowInputVersion is the Version of the inputs Ops.HandOver and Ops.OpenRefund write.
-const WorkflowInputVersion = 2
+// WorkflowInputVersion is the Version of the inputs of the workflows of refunds and payouts.
+const WorkflowInputVersion = 1
+
+// WorkItemVersion is the Version of a work item (2: the first was the payment's id alone).
+const WorkItemVersion = 2
 
 // WorkflowID is the id of the workflow of a payment: one per payment, so that enqueuing it again
 // enqueues nothing.

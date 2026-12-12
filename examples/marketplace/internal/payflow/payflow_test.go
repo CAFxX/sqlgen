@@ -221,8 +221,9 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 		payments.WorkflowInputVersion)
 	w := m.start(t, nil)
 	newer := fmt.Sprintf("input of version %d", payments.WorkflowInputVersion+1)
+	newerItem := fmt.Sprintf("input of version %d", payments.WorkItemVersion+1)
 	for workflow, why := range map[string]string{"another tenant's": "has no payment",
-		"another version":             newer,
+		"another version":             newerItem,
 		"a call no item asks":         `asking "void"`,
 		"money no payment has":        "work item of payment",
 		"a refund there is none of":   "has no refund",
@@ -300,7 +301,7 @@ func (a answering) Attempt(ctx context.Context, _ payments.WorkItem) (payments.W
 
 // Concurrency bounds the attempts under way, and the wait for a turn is none of an attempt's time.
 // firstItem is a work item as Ops.HandOver writes it.
-var firstItem = payments.WorkItem{Version: payments.WorkflowInputVersion, Seq: 1,
+var firstItem = payments.WorkItem{Version: payments.WorkItemVersion, Seq: 1,
 	Status: payments.RequiresAuthorization, Call: payments.CallAuthorize, AmountMinor: 100,
 	Currency: "EUR"}
 

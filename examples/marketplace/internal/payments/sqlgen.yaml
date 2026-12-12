@@ -160,8 +160,7 @@ statements:
                AS left_us:int64,
              CASE i.status WHEN 'requires_authorization' THEN 'authorize'
                WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'
-               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string,
-             i.amount_minor = 0 AS free:bool
+               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
 
@@ -178,8 +177,7 @@ statements:
                AS left_us:int64,
              CASE i.status WHEN 'requires_authorization' THEN 'authorize'
                WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'
-               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string,
-             i.amount_minor = 0 AS free:bool
+               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
         AND EXISTS (SELECT 1 FROM (:orders:sqlgen.Query) AS o WHERE o.order_id = i.order_id)
@@ -198,7 +196,7 @@ statements:
                positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
                  'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,
                  'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,
-                 'currency', i.currency, 'free', i.amount_minor = 0,
+                 'currency', i.currency,
                  'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())
                    * 1000000)::int8,
                  'at', statement_timestamp())],
@@ -387,8 +385,7 @@ statements:
                AS left_us:int64,
              CASE i.status WHEN 'requires_authorization' THEN 'authorize'
                WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'
-               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string,
-             i.amount_minor = 0 AS free:bool
+               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string
       FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz), statement_timestamp()
               - CAST(:grace_us:int64 AS bigint) * interval '1 microsecond') AS before) AS w
       JOIN payments.intents i ON i.expires_at <= w.before

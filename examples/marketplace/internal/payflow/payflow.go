@@ -359,21 +359,21 @@ type attempting func(ctx context.Context, last found) (found, error)
 
 // payment is the workflow of a payment, refund that of a refund, payout that of a payout.
 func (w *Worker) payment(ctx dbos.Context, in payments.WorkItem) (payments.Status, error) {
-	status, err := w.run(ctx, in.Version,
+	status, err := w.run(ctx, in.Version, payments.WorkItemVersion,
 		fmt.Sprintf("payment %v of tenant %d", in.Payment, in.Tenant), w.paying(in))
 	return payments.Status(status), err
 }
 
 func (w *Worker) refund(ctx dbos.Context,
 	in payments.RefundWorkflowInput) (payments.RefundStatus, error) {
-	status, err := w.run(ctx, in.Version,
+	status, err := w.run(ctx, in.Version, payments.WorkflowInputVersion,
 		fmt.Sprintf("refund %v of tenant %d", in.Refund, in.Tenant), w.refunding(in))
 	return payments.RefundStatus(status), err
 }
 
 func (w *Worker) payout(ctx dbos.Context,
 	in ledger.PayoutWorkflowInput) (ledger.PayoutStatus, error) {
-	status, err := w.run(ctx, in.Version,
+	status, err := w.run(ctx, in.Version, payments.WorkflowInputVersion,
 		fmt.Sprintf("payout %v of tenant %d", in.Payout, in.Tenant), w.payingOut(in))
 	return ledger.PayoutStatus(status), err
 }
@@ -382,11 +382,10 @@ func (w *Worker) payout(ctx dbos.Context,
 // is about, until that is final. It must be deterministic: it branches on what its steps recorded
 // only. A payment, a refund and a payout change state a bounded number of times, so the attempts
 // that wait are what Attempts bounds.
-func (w *Worker) run(ctx dbos.Context, input int, what string,
+func (w *Worker) run(ctx dbos.Context, input, want int, what string,
 	try attempting) (string, error) {
-	if input != payments.WorkflowInputVersion {
-		return "", fmt.Errorf("payflow: input of version %d, not %d", input,
-			payments.WorkflowInputVersion)
+	if input != want {
+		return "", fmt.Errorf("payflow: input of version %d, not %d", input, want)
 	}
 	version, idle := 1, 0 // a payment is opened at version 1; refunds and payouts stay there
 	var at found

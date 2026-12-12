@@ -16,11 +16,10 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 )
 
-// open is a pipeline of the module's generated package over the transaction, and its Flush.
-
 // one is the count of lines of a holder of one.
 var one = sqlgen.Val(int64(1))
 
+// open is a pipeline of the module's generated package over the transaction, and its Flush.
 func (w *world) open(tx *sql.Tx) (*sqlgen.Pipeline, func() error) {
 	pl := inventorydb.New(w.app.SQL()).WithTx(tx).Pipeline(context.Background())
 	return pl.Runtime(), pl.Flush

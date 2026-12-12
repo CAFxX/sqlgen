@@ -200,8 +200,6 @@ type Intent struct {
 	Left time.Duration
 	// Next is what the next attempt at the payment asks: CallNone once it is final.
 	Next Call
-	// Free is a payment of nothing, which no provider takes.
-	Free bool
 }
 
 // Overdue reports that the window had run out when the payment was read.
@@ -246,7 +244,7 @@ func (r Reading) Get() (Intent, error) {
 		Provider:        deref(row.Provider),
 		ProviderPayment: deref(row.ProviderPaymentID),
 		Left:            time.Duration(row.LeftUs) * time.Microsecond,
-		Next:            Call(row.NextCall), Free: row.Free}, nil
+		Next:            Call(row.NextCall)}, nil
 }
 
 func deref(s *string) string {
@@ -318,7 +316,7 @@ func (o Ops) Open(order sqlgen.Query, currency, reference string, life time.Dura
 // a column order_id) on its queue, as part of the transaction, with the work item of its first
 // attempt (WorkItem).
 func (o Ops) HandOver(order sqlgen.Query) {
-	o.pl.HandOver(WorkflowName, QueueName, WorkflowInputVersion, o.tenant,
+	o.pl.HandOver(WorkflowName, QueueName, WorkItemVersion, o.tenant,
 		order).AssertFound().Label(labelHandOver)
 }
 

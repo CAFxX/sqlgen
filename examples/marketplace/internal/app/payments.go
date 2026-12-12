@@ -99,7 +99,7 @@ func (s *Payments) attempt(ctx context.Context,
 		return payments.Intent{}, unconfirmed, err
 	}
 	var t taker = s.provider
-	if item.Free {
+	if amount.Minor() == 0 { // the database confirms the amount: an item cannot make it free
 		t = free{}
 	}
 	answer := payments.Answer{Call: item.CallAt(time.Now()), Provider: t.Name(), Asked: item.Seq}

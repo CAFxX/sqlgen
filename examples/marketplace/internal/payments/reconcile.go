@@ -24,9 +24,9 @@ type Unfinished = paymentsdb.Unfinished
 
 // UnfinishedItem is the work item of the unfinished payment as read at now (ItemOf).
 func UnfinishedItem(u Unfinished, now time.Time) WorkItem {
-	return WorkItem{Version: WorkflowInputVersion, Tenant: platform.TenantID(u.TenantID),
+	return WorkItem{Version: WorkItemVersion, Tenant: platform.TenantID(u.TenantID),
 		Payment: u.PublicID, Seq: int(u.Version), Status: Status(u.Status), Call: Call(u.NextCall),
-		AmountMinor: u.AmountMinor, Currency: u.Currency, Free: u.Free, LeftUs: u.LeftUs, At: now}
+		AmountMinor: u.AmountMinor, Currency: u.Currency, LeftUs: u.LeftUs, At: now}
 }
 
 // Unfinished reads at most limit payments that are not final and whose window ended grace ago,

@@ -441,11 +441,11 @@ func (b books) toldItem(t testing.TB, tenant platform.TenantID, s sale) {
 	}
 	left := item.Left(item.At)
 	item.LeftUs, item.At = 0, time.Time{}
-	want := payments.WorkItem{Version: payments.WorkflowInputVersion, Tenant: tenant,
+	want := payments.WorkItem{Version: payments.WorkItemVersion, Tenant: tenant,
 		Payment: s.Payment, Seq: 1, Status: payments.RequiresAuthorization,
 		Call: payments.CallAuthorize, AmountMinor: s.shown.Minor(), Currency: s.shown.Currency(),
-		Free: s.zero}
-	if len(args.Positional[0]) != 11 || item != want || left <= 0 {
+	}
+	if len(args.Positional[0]) != 10 || item != want || left <= 0 {
 		t.Fatalf("workflow %s was told %s, want %+v with what is left of the window", id, raw,
 			want)
 	}
@@ -564,7 +564,7 @@ func (w *till) refundsOf(t testing.TB, b books, i int, s sale, part suborder, ra
 	for _, r := range part.Refunds {
 		m.workflows++
 		b.told(t, payments.RefundWorkflowID(w.Tenant, r.ID),
-			fmt.Sprintf(`{"refund":"%v","tenant":%d,"v":2}`, r.ID, w.Tenant))
+			fmt.Sprintf(`{"refund":"%v","tenant":%d,"v":1}`, r.ID, w.Tenant))
 		if amount, ok := want[r.Reference]; !ok || r.Amount != amount {
 			t.Fatalf("sale %d: a refund %+v, want %v", i, r, want)
 		}
@@ -852,7 +852,7 @@ func (w *till) checkPayouts(t testing.TB, b books, m *money) {
 	for _, p := range b.Payouts {
 		m.workflows++
 		b.told(t, ledger.PayoutWorkflowID(w.Tenant, p.ID),
-			fmt.Sprintf(`{"payout":"%v","tenant":%d,"v":2}`, p.ID, w.Tenant))
+			fmt.Sprintf(`{"payout":"%v","tenant":%d,"v":1}`, p.ID, w.Tenant))
 		if number[p.Seller]++; p.Number != number[p.Seller] {
 			t.Fatalf("payout %+v: want number %d", p, number[p.Seller])
 		}
@@ -1315,6 +1315,24 @@ func TestAnAuthorizationAskedForPastTheWindowIsGivenUp(t *testing.T) {
 	if err != nil || got.Status != payments.Expired || got.Call != payments.CallNone ||
 		w.fake.State(s.Payment) != payments.StateVoided {
 		t.Fatalf("%+v (%v), and the provider has it %s", got, err, w.fake.State(s.Payment))
+	}
+	w.check(t)
+}
+
+// A work item that says the payment costs nothing, of one that does not, is asked of nobody: the
+// database confirms every answer's amount against the payment's, and nothing is recorded.
+func TestAWorkItemCannotMakeAPaymentFree(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "", map[int]int64{0: 1})
+	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	item.AmountMinor = 0
+	if _, err := w.pay.Attempt(ctx, item); !errors.Is(err, app.ErrUnconfirmed) {
+		t.Fatalf("%v, want ErrUnconfirmed", err)
+	}
+	if in, _ := w.intent(t, s.Payment); in.Status != payments.RequiresAuthorization ||
+		in.Provider != "" {
+		t.Fatalf("%s by %q", in.Status, in.Provider)
 	}
 	w.check(t)
 }
