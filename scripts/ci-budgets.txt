@@ -20,6 +20,10 @@
 # integration tests 18 to 31 s against 37 to 56 s for the pair; compiling the tests 11 to 15 s against 29 to 36 s, as
 # one engine starts beside it instead of two), for a little more runner time in all (about 30 s a run).
 #
+# engines-tidb: two shards (scripts/test-durations-tidb.txt), the floor. On one runner the integration step took 62 to
+# 69 s (TiDB and the race-built tests share 4 cores; MySQL's 18 to 31 s) and the job 105 to 121 s, over its 120 by 1 s
+# on main after #93 (nothing wrong). Now 72 and 62 s, the integration steps 34 and 30 s.
+#
 # race and race-sqlite: the floor. Both were one job, 60 s on the first run of 2026-12-09 and 133 to 161 s on its last
 # ones (a 4-core runner, CPU bound; the SQLite fuzz and verify steps were a third of it), budget 150, until it was split in
 # two and the single-goroutine SQLite loops ran smaller under -race (SQLGEN_RACE_FULL=1 runs them in full).
@@ -39,5 +43,5 @@ engines-mysql84                    120  # recorded 68 (58 to 68)
 engines-mysql97                    120  # recorded 65 (50 to 65)
 engines-mariadb1011                120  # recorded 57 (46 to 57)
 engines-mariadb123                 120  # recorded 60 (42 to 60)
-engines-tidb                       120  # recorded 69
+engines-tidb                       120  # recorded 72 (the longer of its two shards; one runner took 105 to 121, 2026-12-12)
 engines-yugabyte                   200  # recorded 119 (the longest of its three shards)
