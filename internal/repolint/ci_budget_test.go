@@ -98,9 +98,11 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &compose); err != nil {
 		t.Fatal(err)
 	}
-	served := []string{"postgres18"} // and those of the engines job, a comma separated pair counted as two
+	served := append([]string{"postgres18"}, job.engines()...) // and those of the engines job
 	for _, e := range job.engines() {
-		served = append(served, strings.Split(e, ",")...)
+		if strings.Contains(e, ",") {
+			t.Errorf("engine job %q runs several engines: each gets a runner of its own (a pair took 77 to 338 s)", e)
+		}
 	}
 	slices.Sort(served)
 	if got, want := served, slices.Sorted(maps.Keys(compose.Services)); !slices.Equal(got, want) {
