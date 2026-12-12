@@ -226,10 +226,10 @@ func walk[T any](ctx context.Context, control *platform.DB, size int,
 // bounded number of times. It starts from the work item the list read, and reads nothing more.
 func (s *Payments) finish(ctx context.Context, u payments.Unfinished,
 	attempt time.Duration) (payments.WorkItem, error) {
-	item := payments.UnfinishedItem(u, time.Now())
+	item := s.items.Seal(payments.UnfinishedItem(u, time.Now()))
 	for {
 		bounded, cancel := context.WithTimeout(ctx, attempt)
-		next, err := s.Attempt(bounded, item)
+		next, err := s.attempts(bounded, item)
 		cancel()
 		if err != nil || next.Call == payments.CallNone || next.Seq <= item.Seq {
 			return next, err

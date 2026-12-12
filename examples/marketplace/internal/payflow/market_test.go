@@ -27,6 +27,15 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
+// items is the key the work items of the tests are sealed with.
+var items = func() payments.ItemKey {
+	k, err := payments.NewItemKey(1, []byte("the key of the tests' work items, 32+ bytes"))
+	if err != nil {
+		panic(err)
+	}
+	return k
+}()
+
 const (
 	secret = "a marketplace's notification secret"
 	coupon = "TENOFF"
@@ -92,7 +101,8 @@ func get[T any](v T, err error) func(testing.TB) T {
 }
 
 func (m *market) through(p payments.Provider) *app.Payments {
-	return app.NewPayments(m.db, p, func(platform.TenantID) []byte { return []byte(secret) })
+	return app.NewPayments(m.db, p, func(platform.TenantID) []byte { return []byte(secret) },
+		items)
 }
 
 func (m *market) write(t testing.TB, queue func(p *sqlgen.Pipeline) error) {
@@ -100,19 +110,6 @@ func (m *market) write(t testing.TB, queue func(p *sqlgen.Pipeline) error) {
 	if err := m.db.Write(ctx, m.Tenant, queue); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// item is the work item of the payment as it is now.
-func (m *market) item(t testing.TB, id platform.PublicID) payments.WorkItem {
-	t.Helper()
-	var reading payments.Reading
-	if err := m.db.Read(ctx, m.Tenant, func(p *sqlgen.Pipeline) error {
-		reading = payments.In(p, m.Tenant).Payment(id)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return payments.ItemOf(m.Tenant, get(reading.Get())(t), time.Now())
 }
 
 // refunding is a canceled order: its payment and the refund of its one suborder.
@@ -125,7 +122,7 @@ func (m *market) canceled(t testing.TB, n int) []refunding {
 	all := make([]refunding, n)
 	ful := app.NewFulfillment(m.db)
 	for i, id := range m.orders(t, n) {
-		for item := m.item(t, id); item.Status != payments.Captured; {
+		for item := get(m.pay.Begin(ctx, m.Tenant, id))(t); item.Status != payments.Captured; {
 			item = get(m.pay.Attempt(ctx, item))(t)
 		}
 		var suborder platform.PublicID
@@ -251,12 +248,6 @@ func (m *market) overdue(t testing.TB, id platform.PublicID) {
 	t.Helper()
 	m.exec(t, `UPDATE payments.intents SET expires_at = statement_timestamp()
 		WHERE tenant_id = $1 AND public_id = $2`, m.Tenant, id)
-	// for every clock: the work item a workflow still enqueued starts from
-	m.exec(t, `UPDATE dbos.workflow_input i
-		SET inputs = jsonb_set(i.inputs::jsonb, '{positionalArgs,0,left_us}', '0')::text
-		FROM dbos.workflow_status s
-		WHERE i.workflow_uuid = $1 AND s.workflow_uuid = i.workflow_uuid
-		AND s.status = 'ENQUEUED'`, payments.WorkflowID(m.Tenant, id))
 }
 
 // lapse lets the time of the order's hold pass.

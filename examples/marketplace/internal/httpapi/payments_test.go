@@ -89,7 +89,8 @@ func newTill(t *testing.T) *till {
 		return secretOf(tenant)
 	}
 	w.config = httpapi.Config{App: a, Tenant: httpapi.Hosts(hosts), Timeout: 30 * time.Second,
-		Notifications: app.NewPayments(db, fakepay.New(nil), secret), Buyer: signedIn}
+		Notifications: app.NewPayments(db, fakepay.New(nil), secret, payments.ItemKey{}),
+		Buyer:         signedIn}
 	w.handler = httpapi.New(w.config)
 	return w
 }

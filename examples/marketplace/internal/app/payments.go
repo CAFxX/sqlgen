@@ -30,14 +30,16 @@ type Payments struct {
 	db       *platform.DB
 	provider payments.Provider
 	secret   func(platform.TenantID) []byte
+	items    payments.ItemKey
 	runPages int // MaxRunPages, which a test lowers
 }
 
 // NewPayments returns the payments of the marketplaces on db. secret is the key each marketplace's
-// notifications are signed with (an empty one: the marketplace takes none).
+// notifications are signed with (an empty one: the marketplace takes none), items the key work
+// items are sealed with (the zero one: no payment is attempted, Begin and Attempt fail).
 func NewPayments(db *platform.DB, provider payments.Provider,
-	secret func(platform.TenantID) []byte) *Payments {
-	return &Payments{db, provider, secret, MaxRunPages}
+	secret func(platform.TenantID) []byte, items payments.ItemKey) *Payments {
+	return &Payments{db, provider, secret, items, MaxRunPages}
 }
 
 // ErrUnconfirmed is the error of an answer of the provider that confirms nothing the payment can
@@ -60,6 +62,36 @@ type taker interface {
 	Retrieve(ctx context.Context, payment platform.PublicID) (payments.Report, error)
 }
 
+// Begin is the first Attempt of a payment's workflow, which is told the payment's id alone: it
+// reads the payment in the tenant's scope, attempts its work item, and returns the sealed item of
+// the next attempt (the one read when nothing was recorded). ErrNotFound when the tenant has no
+// such payment.
+func (s *Payments) Begin(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.WorkItem, error) {
+	in, err := s.read(ctx, tenant, id)
+	if err != nil {
+		return payments.WorkItem{}, err
+	}
+	return s.attempts(ctx, s.items.Seal(payments.ItemOf(tenant, in, time.Now())))
+}
+
+// read reads the payment in the tenant's scope: ErrNotFound when it has none of that id.
+func (s *Payments) read(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.Intent, error) {
+	var reading payments.Reading
+	if err := s.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		reading = payments.In(p, tenant).Payment(id)
+		return nil
+	}); err != nil {
+		return payments.Intent{}, err
+	}
+	in, err := reading.Get()
+	if errors.Is(err, sql.ErrNoRows) {
+		return payments.Intent{}, ErrNotFound
+	}
+	return in, err
+}
+
 // Attempt takes the payment a work item is about one step further, by what the item says its state
 // asks, without reading it first: authorize it (or ask where the authorization stands, and give it
 // up once its window has run out), confirm the order's stock to it, or capture. The database judges
@@ -68,9 +100,19 @@ type taker interface {
 // returns the work item of the next attempt, the same one when nothing was recorded (the provider
 // has not decided, or a call went unanswered: an error). An item with nothing to ask is returned as
 // it is. Repeating it with the item it returns until there is nothing to ask is all a worker does;
-// any number of workers may do so at once. ErrNotFound when there is no such payment,
-// ErrUnconfirmed when the provider's answer makes no sense.
+// any number of workers may do so at once. payments.ErrForged, before anything is asked, for an
+// item this application did not seal (Begin and Attempt seal every item they return), ErrNotFound
+// when there is no such payment, ErrUnconfirmed when the provider's answer makes no sense.
 func (s *Payments) Attempt(ctx context.Context,
+	item payments.WorkItem) (payments.WorkItem, error) {
+	if err := s.items.Verify(item); err != nil {
+		return item, err
+	}
+	return s.attempts(ctx, item)
+}
+
+// attempts is Attempt of an item known to be sealed.
+func (s *Payments) attempts(ctx context.Context,
 	item payments.WorkItem) (payments.WorkItem, error) {
 	for range 2 {
 		if item.Call == payments.CallNone {
@@ -80,7 +122,7 @@ func (s *Payments) Attempt(ctx context.Context,
 		if after.Version == 0 {
 			return item, err
 		}
-		next := payments.ItemOf(item.Tenant, after, time.Now())
+		next := s.items.Seal(payments.ItemOf(item.Tenant, after, time.Now()))
 		if err != nil || v != stale {
 			return next, err
 		}

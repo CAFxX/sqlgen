@@ -313,10 +313,9 @@ func (o Ops) Open(order sqlgen.Query, currency, reference string, life time.Dura
 }
 
 // HandOver queues the durable workflow of the payment of the order that order names (a query with
-// a column order_id) on its queue, as part of the transaction, with the work item of its first
-// attempt (WorkItem).
+// a column order_id) on its queue, as part of the transaction (see WorkflowInput).
 func (o Ops) HandOver(order sqlgen.Query) {
-	o.pl.HandOver(WorkflowName, QueueName, WorkItemVersion, o.tenant,
+	o.pl.HandOver(WorkflowName, QueueName, WorkflowInputVersion, o.tenant,
 		order).AssertFound().Label(labelHandOver)
 }
 

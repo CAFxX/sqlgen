@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"time"
 
 	"github.com/CAFxX/sqlgen"
@@ -45,25 +43,9 @@ func (s *Payments) Advance(ctx context.Context, tenant platform.TenantID,
 	return after, err
 }
 
-// ItemOf is the work item of the payment as it is now.
+// ItemOf is the sealed work item of the payment as it is now.
 func (s *Payments) ItemOf(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (payments.WorkItem, error) {
 	in, err := s.read(ctx, tenant, id)
-	return payments.ItemOf(tenant, in, time.Now()), err
-}
-
-func (s *Payments) read(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (payments.Intent, error) {
-	var reading payments.Reading
-	if err := s.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
-		reading = payments.In(p, tenant).Payment(id)
-		return nil
-	}); err != nil {
-		return payments.Intent{}, err
-	}
-	in, err := reading.Get()
-	if errors.Is(err, sql.ErrNoRows) {
-		return payments.Intent{}, ErrNotFound
-	}
-	return in, err
+	return s.items.Seal(payments.ItemOf(tenant, in, time.Now())), err
 }

@@ -1229,7 +1229,7 @@ var descHandOver = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "HandOver",
 	Package:  "paymentsdb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,\n           'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,\n           'currency', i.currency,\n           'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())\n             * 1000000)::int8,\n           'at', statement_timestamp())],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id IN (SELECT o.order_id FROM (", ") AS o)", ""},
+	Segments: []string{"SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id)],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id IN (SELECT o.order_id FROM (", ") AS o)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1240,7 +1240,7 @@ var descHandOver = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	ResultCols: []string{"workflow_id"},
-	ResultExpr: "dbos.enqueue_workflow(\n         workflow_name => ,\n         queue_name => ,\n         positional_args => ARRAY[json_build_object('v', CAST( AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,\n           'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,\n           'currency', i.currency,\n           'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())\n             * 1000000)::int8,\n           'at', statement_timestamp())],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id)",
+	ResultExpr: "dbos.enqueue_workflow(\n         workflow_name => ,\n         queue_name => ,\n         positional_args => ARRAY[json_build_object('v', CAST( AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id)],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id)",
 	NumSubs:    1,
 })
 

@@ -131,7 +131,9 @@ var budgets = map[string]trips{
 	"Attempt: no answer":               {},
 	"Attempt: unconfirmed answer":      {app: 1},
 	"Attempt: final":                   {},
-	"Attempt: unknown payment":         {app: 1},
+	"Attempt: forged item":             {},
+	"Begin: unknown payment":           {app: 1},
+	"Begin: authorize":                 {app: 2},
 	"Attempt: moved meanwhile":         {app: 2},
 	"AdvanceRefund: refunded":          {app: 2},
 	"AdvanceRefund: declined":          {app: 2},
@@ -168,16 +170,16 @@ var budgets = map[string]trips{
 	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step,
 	// 4 to complete, and 4 to send a message
 	"DBOS: one poll of an idle queue":         {dbos: 4},
-	"workflow: checkout to captured":          {app: 4, dbos: 34},
-	"workflow: nothing to pay, to captured":   {app: 4, dbos: 34},
-	"workflow: checkout to waiting":           {app: 3, dbos: 35},
+	"workflow: checkout to captured":          {app: 5, dbos: 34},
+	"workflow: nothing to pay, to captured":   {app: 5, dbos: 34},
+	"workflow: checkout to waiting":           {app: 4, dbos: 35},
 	"workflow: notified to captured":          {app: 4, dbos: 34},
 	"workflow: notified again":                {app: 1, dbos: 4},
 	"workflow: notified without a workflow":   {app: 1, dbos: 3},
 	"workflow: canceled to refunded":          {app: 3, dbos: 18},
 	"workflow: 10 payouts":                    {app: 21, dbos: 126},
-	"workflow: no answer once, then captured": {app: 4, dbos: 64},
-	"workflow: gives up after 2 attempts":     {app: 1, dbos: 70},
+	"workflow: no answer once, then captured": {app: 5, dbos: 64},
+	"workflow: gives up after 2 attempts":     {app: 2, dbos: 70},
 }
 
 // measured are the rows of budgets a test held a count to.
@@ -658,10 +660,22 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 	advance("Attempt: confirm", s, payments.Capturing, nil)
 	advance("Attempt: capture", s, payments.Captured, nil)
 	advance("Attempt: final", s, payments.Captured, nil)
-	lost := get(m.pay.ItemOf(ctx, m.Tenant, sell().Payment))(t)
-	lost.Payment = unknown
-	m.fails(t, "Attempt: unknown payment", app.ErrNotFound, func() error {
-		_, err := m.pay.Attempt(ctx, lost)
+	forged := get(m.pay.ItemOf(ctx, m.Tenant, sell().Payment))(t)
+	forged.Payment = unknown
+	m.fails(t, "Attempt: forged item", payments.ErrForged, func() error {
+		_, err := m.pay.Attempt(ctx, forged)
+		return err
+	})
+	m.fails(t, "Begin: unknown payment", app.ErrNotFound, func() error {
+		_, err := m.pay.Begin(ctx, m.Tenant, unknown)
+		return err
+	})
+	begun := sell()
+	m.fails(t, "Begin: authorize", nil, func() error {
+		got, err := m.pay.Begin(ctx, m.Tenant, begun.Payment)
+		if got.Status != payments.Authorized {
+			t.Errorf("begun: %s", got.Status)
+		}
 		return err
 	})
 	// An item of a payment that moved since (a notification, another worker) is no news: the step

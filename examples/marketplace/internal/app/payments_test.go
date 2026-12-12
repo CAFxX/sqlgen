@@ -42,6 +42,15 @@ import (
 
 const secret = "a marketplace's notification secret"
 
+// items is the key the work items of the tests are sealed with.
+var items = func() payments.ItemKey {
+	k, err := payments.NewItemKey(1, []byte("the key of the tests' work items, 32+ bytes"))
+	if err != nil {
+		panic(err)
+	}
+	return k
+}()
+
 // stocked is the units the shop of a till has of each of its items.
 const stocked = 100
 
@@ -103,7 +112,8 @@ func tillIn(t *testing.T, s *shop) *till {
 
 // through is the payments of the till's shop with another provider.
 func (w *till) through(p payments.Provider) *app.Payments {
-	return app.NewPayments(w.db, p, func(platform.TenantID) []byte { return []byte(secret) })
+	return app.NewPayments(w.db, p, func(platform.TenantID) []byte { return []byte(secret) },
+		items)
 }
 
 // sell checks out units of the items (by index) for a new buyer.
@@ -421,36 +431,6 @@ func (b books) told(t testing.TB, workflow, args string) {
 	}
 }
 
-// toldItem checks that the workflow of the sale's payment was enqueued with the work item of its
-// first attempt, and nothing else.
-func (b books) toldItem(t testing.TB, tenant platform.TenantID, s sale) {
-	t.Helper()
-	id := payments.WorkflowID(tenant, s.Payment)
-	var args struct {
-		Named      map[string]any               `json:"namedArgs"`
-		Positional []map[string]json.RawMessage `json:"positionalArgs"`
-	}
-	if err := json.Unmarshal(b.Workflows[id], &args); err != nil || len(args.Named) != 0 ||
-		len(args.Positional) != 1 {
-		t.Fatalf("workflow %s was told %s (%v)", id, b.Workflows[id], err)
-	}
-	var item payments.WorkItem
-	raw := get(json.Marshal(args.Positional[0]))(t)
-	if err := json.Unmarshal(raw, &item); err != nil {
-		t.Fatal(err)
-	}
-	left := item.Left(item.At)
-	item.LeftUs, item.At = 0, time.Time{}
-	want := payments.WorkItem{Version: payments.WorkItemVersion, Tenant: tenant,
-		Payment: s.Payment, Seq: 1, Status: payments.RequiresAuthorization,
-		Call: payments.CallAuthorize, AmountMinor: s.shown.Minor(), Currency: s.shown.Currency(),
-	}
-	if len(args.Positional[0]) != 10 || item != want || left <= 0 {
-		t.Fatalf("workflow %s was told %s, want %+v with what is left of the window", id, raw,
-			want)
-	}
-}
-
 // fulfilled is what the state of a suborder's shipment means for it: the status of its
 // reservations, whether its units have left the shelf, and the order's events about it that are not
 // of its returns and refunds.
@@ -673,9 +653,9 @@ func (w *till) check(t testing.TB) {
 	m := &money{journals: map[string]string{}, available: map[int64]int64{},
 		workflows: len(w.sales)} // one per order, and one for every refund and payout
 	for i, s := range w.sales {
-		// Every order has one workflow, which was told the work item of its payment's first
-		// attempt: to authorize what the buyer agreed to pay, within the window.
-		b.toldItem(t, w.Tenant, s)
+		// Every order has one workflow, which was told whose payment and which.
+		b.told(t, payments.WorkflowID(w.Tenant, s.Payment),
+			fmt.Sprintf(`{"payment":"%v","tenant":%d,"v":1}`, s.Payment, w.Tenant))
 		in, ok := b.Sales[s.Payment.String()]
 		status := payments.Status(in.Status)
 		state, refunded, err := payments.Replay(in.Events)
@@ -1319,20 +1299,114 @@ func TestAnAuthorizationAskedForPastTheWindowIsGivenUp(t *testing.T) {
 	w.check(t)
 }
 
-// A work item that says the payment costs nothing, of one that does not, is asked of nobody: the
-// database confirms every answer's amount against the payment's, and nothing is recorded.
-func TestAWorkItemCannotMakeAPaymentFree(t *testing.T) {
+// A work item the application did not seal asks the provider nothing: not one of a payment of
+// another marketplace, nor one whose amount, call or payment was changed, nor one sealed with
+// another key. Only the database says what is asked.
+func TestAForgedWorkItemAsksNothing(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s, other := w.sell(t, "", map[int]int64{0: 1}), w.sell(t, "", map[int]int64{0: 1})
+	calls := 0
+	w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		calls++ // under the fake's lock
+		return fakepay.OK
+	})
+	sealed := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	sealedWith := func(version int, secret string) func(payments.WorkItem) payments.WorkItem {
+		k := get(payments.NewItemKey(version, []byte(secret+strings.Repeat(".", 32))))(t)
+		return k.Seal
+	}
+	for name, forge := range map[string]func(payments.WorkItem) payments.WorkItem{
+		"another amount": func(i payments.WorkItem) payments.WorkItem {
+			i.AmountMinor = 0
+			return i
+		},
+		"another call": func(i payments.WorkItem) payments.WorkItem {
+			i.Call = payments.CallCapture
+			return i
+		},
+		"another tenant": func(i payments.WorkItem) payments.WorkItem {
+			i.Tenant++
+			return i
+		},
+		"another payment": func(i payments.WorkItem) payments.WorkItem {
+			i.Payment = other.Payment
+			return i
+		},
+		"more time": func(i payments.WorkItem) payments.WorkItem {
+			i.LeftUs++
+			return i
+		},
+		"no seal": func(i payments.WorkItem) payments.WorkItem {
+			i.Seal = nil
+			return i
+		},
+		"another key":              sealedWith(1, "another secret"),
+		"a key of another version": sealedWith(2, "another secret"),
+		"an item of another version": func(i payments.WorkItem) payments.WorkItem {
+			i.Version++
+			return items.Seal(i)
+		},
+	} {
+		if _, err := w.pay.Attempt(ctx, forge(sealed)); !errors.Is(err, payments.ErrForged) {
+			t.Errorf("%s: %v, want ErrForged", name, err)
+		}
+	}
+	for _, id := range []platform.PublicID{s.Payment, other.Payment} {
+		if in, _ := w.intent(t, id); in.Status != payments.RequiresAuthorization {
+			t.Errorf("%v is %s", id, in.Status)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("%d calls", calls)
+	}
+	if _, err := w.pay.Attempt(ctx, sealed); err != nil || calls != 1 { // the item as sealed
+		t.Fatalf("%v, %d calls", err, calls)
+	}
+	w.check(t)
+}
+
+// A worker that wakes with the item of an authorization after its payment was given up (by
+// reconciliation, or another worker) asks for it again under the same key: the provider's void is
+// final, so nothing is held, and the answer is no news to a payment that has ended.
+func TestAStaleAuthorizationOfAnEndedPaymentHoldsNothing(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
+	old := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	w.overdue(t, s)
+	if got := w.advance(t, s); got != payments.Expired {
+		t.Fatalf("given up as %s", got)
+	}
+	got, err := w.pay.Attempt(ctx, old)
+	if err != nil || got.Status != payments.Expired || got.Call != payments.CallNone ||
+		w.fake.State(s.Payment) != payments.StateVoided || len(w.fake.Captures(s.Payment)) != 0 {
+		t.Fatalf("%+v (%v), and the provider has it %s", got, err, w.fake.State(s.Payment))
+	}
+	w.check(t)
+}
+
+// What is left of the window is what the database said less the time since, by the clock of the
+// worker: one ahead of the reader's retrieves before the window ends, which finds nothing and
+// moves nothing (the next item, read now, authorizes); one behind it authorizes after the window
+// ends, which the database gives up (TestAnAuthorizationAskedForPastTheWindowIsGivenUp).
+func TestAWorkItemReadByAClockBehindTheWorkersMovesNothing(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	s := w.sell(t, "", map[int]int64{0: 1})
 	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
-	item.AmountMinor = 0
-	if _, err := w.pay.Attempt(ctx, item); !errors.Is(err, app.ErrUnconfirmed) {
-		t.Fatalf("%v, want ErrUnconfirmed", err)
+	item.At = item.At.Add(-time.Duration(item.LeftUs)*time.Microsecond - time.Second)
+	item = items.Seal(item)
+	if item.CallAt(time.Now()) != payments.CallRetrieve {
+		t.Fatalf("the item asks to %s", item.CallAt(time.Now()))
 	}
-	if in, _ := w.intent(t, s.Payment); in.Status != payments.RequiresAuthorization ||
-		in.Provider != "" {
-		t.Fatalf("%s by %q", in.Status, in.Provider)
+	got, err := w.pay.Attempt(ctx, item)
+	if !errors.Is(err, app.ErrUnconfirmed) || got.Status != payments.RequiresAuthorization ||
+		w.fake.State(s.Payment) != payments.StateNone {
+		t.Fatalf("%+v (%v), and the provider has it %s", got, err, w.fake.State(s.Payment))
+	}
+	if got := w.advance(t, s); got != payments.Authorized {
+		t.Fatalf("then %s", got)
 	}
 	w.check(t)
 }
@@ -1497,7 +1571,7 @@ func TestNotificationsAreVerifiedBeforeAnythingIsStored(t *testing.T) {
 	pay := app.NewPayments(w.db, w.fake, func(tenant platform.TenantID) []byte {
 		return map[platform.TenantID][]byte{w.Tenant: []byte(secret),
 			other: []byte("the other's")}[tenant]
-	})
+	}, items)
 	good := map[string]any{"id": "1", "type": "declined", "payment": s.Payment,
 		"provider_payment": "p", "amount_minor": 700, "currency": "EUR"}
 	m := notification(t, secret, good)

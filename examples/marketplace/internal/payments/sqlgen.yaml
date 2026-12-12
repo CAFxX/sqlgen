@@ -194,12 +194,7 @@ statements:
                workflow_name => :workflow:string,
                queue_name => :queue:string,
                positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
-                 'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,
-                 'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,
-                 'currency', i.currency,
-                 'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())
-                   * 1000000)::int8,
-                 'at', statement_timestamp())],
+                 'tenant', i.tenant_id, 'payment', i.public_id)],
                workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id:string
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64

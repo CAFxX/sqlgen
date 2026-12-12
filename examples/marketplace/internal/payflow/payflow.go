@@ -55,6 +55,8 @@ const (
 
 // Payments is what a worker drives: app.Payments.
 type Payments interface {
+	Begin(ctx context.Context, tenant platform.TenantID,
+		id platform.PublicID) (payments.WorkItem, error)
 	Attempt(ctx context.Context, item payments.WorkItem) (payments.WorkItem, error)
 	Notify(ctx context.Context, tenant platform.TenantID, body []byte,
 		signature string) (payments.Delivery, error)
@@ -358,8 +360,8 @@ type found struct {
 type attempting func(ctx context.Context, last found) (found, error)
 
 // payment is the workflow of a payment, refund that of a refund, payout that of a payout.
-func (w *Worker) payment(ctx dbos.Context, in payments.WorkItem) (payments.Status, error) {
-	status, err := w.run(ctx, in.Version, payments.WorkItemVersion,
+func (w *Worker) payment(ctx dbos.Context, in payments.WorkflowInput) (payments.Status, error) {
+	status, err := w.run(ctx, in.Version, payments.WorkflowInputVersion,
 		fmt.Sprintf("payment %v of tenant %d", in.Payment, in.Tenant), w.paying(in))
 	return payments.Status(status), err
 }
@@ -429,23 +431,31 @@ func (w *Worker) attempt(ctx context.Context, try attempting, last found) (found
 }
 
 // paying is an attempt at a payment: app.Payments.Attempt, with the work item the last attempt
-// left (the workflow's input before the first).
-func (w *Worker) paying(in payments.WorkItem) attempting {
+// left, or app.Payments.Begin until there is one. An item the application did not seal ends the
+// workflow (payments.ErrForged): nothing it says is asked.
+func (w *Worker) paying(in payments.WorkflowInput) attempting {
 	return func(ctx context.Context, last found) (found, error) {
-		item := in
+		var (
+			next payments.WorkItem
+			err  error
+		)
 		if last.Item != nil {
-			item = *last.Item
-		} else if err := in.Check(); err != nil {
-			return found{}, fmt.Errorf("payflow: %w", err) // the input: no attempt can mend it
+			next, err = w.payments.Attempt(ctx, *last.Item)
+		} else {
+			next, err = w.payments.Begin(ctx, in.Tenant, in.Payment)
 		}
-		next, err := w.payments.Attempt(ctx, item)
-		if errors.Is(err, app.ErrNotFound) {
-			return found{}, fmt.Errorf("payflow: tenant %d has no payment %v: %w", item.Tenant,
-				item.Payment, err)
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, app.ErrNotFound):
+			return found{}, fmt.Errorf("payflow: tenant %d has no payment %v: %w", in.Tenant,
+				in.Payment, err)
+		case errors.Is(err, payments.ErrForged):
+			return found{}, fmt.Errorf("payflow: %w", err)
+		case err != nil:
 			w.cfg.Logger.WarnContext(ctx, "payflow: the payment was not advanced",
-				"tenant", item.Tenant, "payment", item.Payment, "error", err)
+				"tenant", in.Tenant, "payment", in.Payment, "error", err)
+		}
+		if next.Version == 0 { // not even read: the next attempt begins again
+			return found{}, nil
 		}
 		return found{Status: string(next.Status), Version: next.Seq, Final: next.Status.Final(),
 			Left: next.Left(time.Now()), Item: &next}, nil

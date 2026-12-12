@@ -882,8 +882,9 @@ requires_authorization -> authorization_pending -> authorized -> capturing -> ca
 other and themselves and are safe to repeat:
 
 - `app.Payments.Attempt`, a worker's step: the provider is called **outside any transaction** with what the work item
-  says (`payments.WorkItem`: the payment's state, call, amount and what is left of its window, which the hand-over
-  and each step write), and one round trip records the answer. That round trip locks the payment and binds the answer
+  says (`payments.WorkItem`: the payment's state, call, amount and what is left of its window, which each step
+  leaves for the next, sealed; `app.Payments.Begin`, the first, reads the payment), and one round trip records the
+  answer. That round trip locks the payment and binds the answer
   as parameters (`payments.Ops.Observe`); its conditions say, in SQL, what the answer means where the payment stands
   now, and every move is queued, each in a block that undoes itself unless its condition is the one that holds
   (`settle`). An answer to an item the payment has moved past is no news. An authorization is asked for or, once
@@ -951,8 +952,8 @@ transaction: `payments.Ops.HandOver` is one more statement of its block, `SELECT
 intent just opened, so the checkout is still one round trip, and an order that is not placed, or a replay of one that
 is, enqueues nothing. The workflow's id is the payment's (`payments.WorkflowID`).
 
-The workflow is a loop around one step, `app.Payments.Attempt`, from the work item the last step recorded (the
-workflow's input before the first): it returns when the payment is final; after a step
+The workflow is a loop around one step, `app.Payments.Attempt`, from the work item the last step recorded
+(`app.Payments.Begin` until there is one): it returns when the payment is final; after a step
 that moved the payment it takes the next at once; otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to
 15m, cut short when the payment window ends or when a notification arrives. `payflow.Worker.Notify` is
 `app.Payments.Notify` followed, for a notification that moved the payment, by a durable message to its workflow, best
@@ -988,13 +989,16 @@ listens). DBOS's rows are never deleted: retention is not set up. Only `Worker.C
 cancellation of the context it was made with for a cancellation of every workflow under way, for good, so it is given
 none of the caller's.
 
-**Tenancy**: DBOS's tables have no row-level security. A workflow is told the work item of the payment, taken from
-the row the checkout's transaction could see, and records of each attempt the next one: the payment's state, amount
-and window, nothing about the buyer or the order (the amount is the price of asking the provider without reading the
-payment first). The worker records in that tenant's scope, so an input that named another's payment changes nothing,
-though its call is made before the database refuses it (`TestAWorkflowToldTheWrongThingChangesNothing`). The
-application role can read and write every tenant's rows of `dbos`, as it can choose any tenant's scope: a compromised
-application is not contained by either.
+**Tenancy**: DBOS's tables have no row-level security, and the application's role may write them. A workflow is told
+the tenant and the payment's id, taken from the row the checkout's transaction could see; its first step reads the
+payment in that tenant's scope, so an input that named another's payment finds none and asks nothing
+(`TestAWorkflowToldTheWrongThingChangesNothing`). Each step records the work item of the next: the payment's state,
+amount and window, nothing about the buyer or the order (the amount is the price of asking the provider without
+reading the payment first). The item is sealed with HMAC-SHA256 under a key of the application's configuration
+(`payments.ItemKey`, versioned in the item), which nothing the database's roles can read derives; a step verifies it
+before it asks the provider anything, so an item written anywhere else, or changed, ends the workflow with nothing asked
+(`payments.ErrForged`, `TestAForgedWorkItemAsksNothing`). The application role can read and write every tenant's rows
+of `dbos`, as it can choose any tenant's scope: a compromised application is not contained by either.
 
 ### 7.10 Reconciliation: what no workflow finishes
 
