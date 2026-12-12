@@ -254,6 +254,16 @@ func (d *OpDecorators) guarded() bool {
 	return d.AssertRows >= 0 || d.ProduceCond != nil || len(d.LeafRecs) > 0 || len(d.ValRecs) > 0
 }
 
+// plain reports whether a batch sends the operation's statement as it is (its cached text, keyed by op.key):
+// otherwise renderPipelineBatch renders a text of its own for the batch.
+func (op *PipelineOp) plain() bool {
+	return !op.Decorators.IsAbort &&
+		!op.Decorators.guarded() &&
+		len(op.Input.BranchGates) == 0 &&
+		len(op.Input.ColPreds) == 0 &&
+		op.nRefs == 0
+}
+
 // PipelineOp represents a single queued operation inside a Pipeline or PipelineTx.
 type PipelineOp struct {
 	opIdx int    // position in the pipeline's queue (AssertionError.Op)
@@ -271,6 +281,9 @@ type PipelineOp struct {
 	// counted is set once touch counted a use of the statement for the cache's policy: a batch rendered again,
 	// or run on the sequential path after a driver declined it, is the same use (peek).
 	counted bool
+	// renderCounted is set once hintRendered counted the use of the text rendered for the batch: a batch rendered
+	// again for the same flush is the same use. (counted stays the plain statement's, for the sequential path.)
+	renderCounted bool
 	// nRefs is the number of forwarded values among Args (BindForwarded).
 	nRefs int
 	// described is the cached description of the parameter types the operation was last rendered with, nil
@@ -289,6 +302,9 @@ type PipelineOp struct {
 	// to run unprepared and, for a hot one, the number of statements a connection may keep prepared: the
 	// driver prepares SQL in the batch that runs it and keeps at most that many.
 	Prepare int
+	// renderedSQL is the text renderPipelineBatch rendered for an operation that is not plain when SQL is that
+	// text's replacement (it went stale, replaceStale); empty otherwise.
+	renderedSQL string
 	// Named is set by a driver that sent SQL as a statement prepared on the server, bound by name; the Trace of an
 	// observed pipeline reports it (TraceStatement.Prepared).
 	Named bool
