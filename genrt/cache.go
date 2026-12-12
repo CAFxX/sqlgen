@@ -347,23 +347,53 @@ func (c *StmtCache) touch(op *PipelineOp, dialect Dialect) (text string, prepare
 	return "", 0, false
 }
 
-// renderedHint is PipelineOp.Prepare for an operation whose text the runtime renders for the batch (gated, with
-// forwarded values, a gated multi-row INSERT): the bound when the statement the rendering starts from is hot, 0
-// otherwise. It only reads the cache: the operation's input carries the batch's own parts (gates, predicates),
-// so resolving it would cache the rendering's text for the plain statement's key, and the sequential path of a
-// batch that falls back counts the use itself. A rendered use therefore does not count towards making the
-// statement hot; its plain uses (sequential or pipelined) do.
-func (c *StmtCache) renderedHint(op *PipelineOp) int {
-	if c == nil || c.mode.Load() != modeInband || c.unprepared || op.unprepared || !op.key.isExact() {
-		return 0
+// renderedKey is the key of a text the runtime rendered for a batch (hintRendered): not exact, so the statement is
+// keyed by the text itself.
+var renderedKey = VariantKey{inexactKeyBit}
+
+// hintRendered sets SQL and Prepare of an operation whose text renderPipelineBatch rendered for the batch (gated,
+// with an assertion, a recorded condition or forwarded values, a gated multi-row INSERT, a Try block's record), on
+// a cache that prepares in-band. The rendering is a statement of its own, keyed by its text exactly as a statement
+// keyed by its rendered SQL is: each use counts, and it is hot, so prepared, from its promoteThreshold-th use on,
+// under the bounds of every statement (WithMaxSQLVariants and its bytes for the texts counted, WithMaxPreparedStmts
+// for the hot ones, and per connection in the driver). The text of an operation is the same on every call of the
+// same pipeline shape (its gates and records are numbered by their place in the pipeline, its values are bound);
+// a text that changes with the values (an assertion's count) is a new statement each time, which no single use
+// makes hot. A use is counted once (renderCounted): a batch rendered again for the same flush (sent once more
+// after a stale statement or a doubted parameter type) only looks its text up. One a driver declines after
+// rendering it was counted without being sent. The plain statement's own uses are counted apart (touch, and the
+// sequential path of a batch that falls back).
+//
+// A hot operation's SQL is the cache's own copy of the text, never a slice of the batch's, which a connection would
+// otherwise keep whole for as long as it holds the statement prepared. SQL is the text's replacement once it went
+// stale (replaceStaleWire), and the rendering itself is then kept in renderedSQL. Prepare is 0 and renderedSQL empty
+// on entry, and stay so on a cache that does not prepare.
+func (c *StmtCache) hintRendered(op *PipelineOp) {
+	if c == nil || c.mode.Load() != modeInband || c.unprepared || op.unprepared || c.closed.Load() {
+		return
 	}
-	sh := &c.shards[op.key.hash()&(numCacheShards-1)]
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	if e := sh.byKey[op.key]; e != nil && e.hot() {
-		return c.globalMaxPrep
+	rendered := op.SQL
+	h := hashString(rendered)
+	var text string
+	var prepare int
+	var err error
+	if op.renderCounted {
+		text, prepare = c.peekHashed(true, false, renderedKey, rendered, h, 0, nil, nil)
+	} else {
+		_, text, prepare, err = c.resolveHashed(context.Background(), nil, nil, true, true, false, renderedKey, rendered,
+			h, 0, 0, 0, nil, 0, nil, nil)
+		if err != nil { // the cache was closed meanwhile: as on a closed cache
+			return
+		}
+		op.renderCounted = true
 	}
-	return 0
+	op.Prepare = prepare
+	if prepare > 0 || text != rendered {
+		op.SQL = text
+	}
+	if text != rendered {
+		op.renderedSQL = rendered
+	}
 }
 
 // peek is resolve on a cache that prepares in-band, for a use of the statement that touch counted already: it
@@ -382,19 +412,27 @@ func (c *StmtCache) peek(usePrepared bool, key VariantKey, dialect Dialect, desc
 		sqlStr = BuildComposedSQL(desc, in, dialect)
 		h = hashString(sqlStr)
 	}
+	text, prepare := c.peekHashed(usePrepared, exact, key, sqlStr, h, dialect, desc, in)
+	return text, prepare, nil
+}
+
+// peekHashed is peek once the statement's shard is known (h, as for resolveHashed).
+func (c *StmtCache) peekHashed(usePrepared, exact bool, key VariantKey, sqlStr string, h uint64, dialect Dialect,
+	desc *QueryDescriptor, in *RenderInput,
+) (string, int) {
 	sh := &c.shards[h&(numCacheShards-1)]
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if e := sh.lookupLocked(exact, key, sqlStr); e != nil {
 		if usePrepared && !c.unprepared && e.hot() {
-			return e.text, c.globalMaxPrep, nil
+			return e.text, c.globalMaxPrep
 		}
-		return e.text, 0, nil
+		return e.text, 0
 	}
 	if exact {
 		sqlStr = BuildComposedSQL(desc, in, dialect)
 	}
-	return sh.textLocked(sqlStr), 0, nil
+	return sh.textLocked(sqlStr), 0
 }
 
 // resolveUse is resolve for a statement of a pipeline run on the sequential path: peek when touch counted the
@@ -464,7 +502,30 @@ func (c *StmtCache) resolve(
 		sqlStr = BuildComposedSQL(desc, in, dialect)
 		h = hashString(sqlStr)
 	}
+	return c.resolveHashed(ctx, db, txCache, usePrepared, inband, exact, key, sqlStr, h, stmtID, shapeTag, batchSize,
+		fastSlot, dialect, desc, in)
+}
 
+// resolveHashed is resolve once the statement's shard is known: h is the hash of key, or, when the statement is
+// keyed by its text (not exact), of sqlStr. An exact key's text is rendered from desc and in on a miss only.
+func (c *StmtCache) resolveHashed(
+	ctx context.Context,
+	db *sql.DB,
+	txCache *TxStmtCache,
+	usePrepared bool,
+	inband bool,
+	exact bool,
+	key VariantKey,
+	sqlStr string,
+	h uint64,
+	stmtID uint32,
+	shapeTag uint64,
+	batchSize int,
+	fastSlot *atomic.Pointer[ManagedStmt],
+	dialect Dialect,
+	desc *QueryDescriptor,
+	in *RenderInput,
+) (*ManagedStmt, string, int, error) {
 	shardIdx := int(h & (numCacheShards - 1))
 	sh := &c.shards[shardIdx]
 

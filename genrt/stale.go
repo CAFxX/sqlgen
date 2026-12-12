@@ -7,10 +7,12 @@ package genrt
 // statement is given a new text, which no connection holds anything for.
 
 import (
+	"cmp"
 	"errors"
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 )
 
@@ -61,7 +63,18 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 	if ms != nil {
 		text = ms.text
 	}
-	sql := BuildComposedSQL(desc, in, dialect)
+	next := c.replaceText(key, BuildComposedSQL(desc, in, dialect), ms, text)
+	if tc != nil {
+		tc.forget(ms)
+		return "", false
+	}
+	return next, unexecuted
+}
+
+// replaceText gives the statement sql, keyed by key (by sql itself when key is not exact), that went stale as text
+// (or as the prepared statement ms) a new text and returns it: its prepared statement is evicted and every cached
+// parameter description is dropped.
+func (c *StmtCache) replaceText(key VariantKey, sql string, ms *ManagedStmt, text string) string {
 	c.invalidations.Add(1)
 	c.forgetParamTypes()
 
@@ -100,20 +113,14 @@ func (c *StmtCache) replaceStale(tc *TxStmtCache, key VariantKey, ms *ManagedStm
 	}
 	sh.mu.Unlock()
 	_ = demoted.Release()
-
-	if tc != nil {
-		tc.forget(ms)
-		return "", false
-	}
-	return next, unexecuted
+	return next
 }
 
 // replaceStaleWire deals with err, the failure of a batch a wire driver ran: when the operation that failed was
 // sent prepared (PipelineOp.Prepare) and err says that its statement went stale, the statement gets a new text
-// (replaceStale), for which no connection holds anything, and it reports true. The driver has forgotten what it
-// held on that connection already, which is what a rendered operation relies on: its text, rendered from the
-// statement's, does not change. A batch that failed in a transaction of the driver's own, ahead of its COMMIT,
-// was rolled back as a whole (an outcome the COMMIT may have changed comes as a *CommitError or
+// (replaceStale; for a text rendered for the batch, that text's own, see hintRendered), for which no connection
+// holds anything, and it reports true. A batch that failed in a transaction of the driver's own, ahead of its
+// COMMIT, was rolled back as a whole (an outcome the COMMIT may have changed comes as a *CommitError or
 // ErrCommittedResultUnreadable, never here): it may be sent once more.
 func (c *StmtCache) replaceStaleWire(ops []PipelineOp, dialect Dialect, err error) bool {
 	var commit *CommitError
@@ -124,10 +131,17 @@ func (c *StmtCache) replaceStaleWire(ops []PipelineOp, dialect Dialect, err erro
 		return false
 	}
 	for i := range ops {
-		if op := &ops[i]; op.Err != nil && op.Prepare > 0 {
-			c.replaceStale(nil, op.key, nil, op.SQL, err, op.Desc, dialect, &op.Input)
-			return true
+		op := &ops[i]
+		if op.Err == nil || op.Prepare <= 0 {
+			continue
 		}
+		switch {
+		case op.plain():
+			c.replaceStale(nil, op.key, nil, op.SQL, err, op.Desc, dialect, &op.Input)
+		case !c.closed.Load(): // the rendering, a slice of its batch's text, is kept as a key of the shard's replacements
+			c.replaceText(renderedKey, strings.Clone(cmp.Or(op.renderedSQL, op.SQL)), nil, op.SQL)
+		}
+		return true
 	}
 	return false
 }

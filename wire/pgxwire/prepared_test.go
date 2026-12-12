@@ -195,33 +195,37 @@ func TestHotStatementsUnderABoundOfOne(t *testing.T) {
 	})
 }
 
-// Operations whose text is rendered for the batch (a condition read back, an If around another) are prepared
-// once the statements they start from are hot from plain uses.
+// Operations whose text is rendered for the batch (a condition read back, an If around another) are prepared from
+// their second use, with no plain use of the statements they start from; the values change, the texts do not. Once
+// the server dropped them (DEALLOCATE ALL), the batch is sent once more in two turns: the statement that failed under
+// a new text, sent unprepared that time (it is the same use), and prepared by the next call.
 func TestRenderedOperationsArePrepared(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
 		ctx := ctxT(t)
 		db, n := onePool(t, e, 0)
 		k := hotKV(t, shared, 256)
-		for range 2 {
-			plain := func(p *genrt.Pipeline) error { k.Upd(p, 1, 0); return nil }
-			if err := k.tx(ctx, db, nil, nil, plain); err != nil {
-				t.Fatal(err)
-			}
-		}
-		var held map[string]string
-		for i := range 3 {
-			turn, _, err := n.measure(func() error {
+		call := func(v int64) (turns, bytes int64, err error) {
+			return n.measure(func() error {
 				return k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
 					hit := k.Get(p, 1)
-					ifp(p, hit.Found(), func(p *genrt.Pipeline) { k.Upd(p, 1, 2) })
+					ifp(p, hit.Found(), func(p *genrt.Pipeline) { k.Upd(p, 1, v) })
 					return nil
 				})
 			})
-			if err != nil || turn != 1 {
-				t.Fatalf("call %d: %d turns, %v", i+1, turn, err)
+		}
+		var held map[string]string
+		var sizes []int64
+		for i := range 3 {
+			turns, size, err := call(int64(10 + i))
+			if err != nil || turns != 1 {
+				t.Fatalf("call %d: %d turns, %v", i+1, turns, err)
 			}
 			held = checkPrepared(t, ctx, db, 256)
+			if want := min(i, 1) * 2; len(held) != want {
+				t.Fatalf("call %d: the server holds %v", i+1, held)
+			}
+			sizes = append(sizes, size)
 		}
 		gated := 0
 		for _, text := range held {
@@ -229,8 +233,24 @@ func TestRenderedOperationsArePrepared(t *testing.T) {
 				gated++
 			}
 		}
-		if len(held) != 2 || gated != 1 {
-			t.Fatalf("the server holds %v", held)
+		if gated != 1 || sizes[2] >= sizes[0] {
+			t.Fatalf("the server holds %v; bytes per call %v", held, sizes)
+		}
+		execSimple(t, ctx, db, "DEALLOCATE ALL")
+		if turns, _, err := call(20); err != nil || turns != 2 {
+			t.Fatalf("after DEALLOCATE ALL: %d turns, %v", turns, err)
+		}
+		again := checkPrepared(t, ctx, db, 256)
+		for name := range again {
+			if _, ok := held[name]; len(again) != 1 || !ok {
+				t.Fatalf("after DEALLOCATE ALL the server holds %v, before %v", again, held)
+			}
+		}
+		if turns, _, err := call(21); err != nil || turns != 1 {
+			t.Fatalf("the next call: %d turns, %v", turns, err)
+		}
+		if again = checkPrepared(t, ctx, db, 256); len(again) != 2 || maps.Equal(again, held) {
+			t.Fatalf("the server holds %v, before DEALLOCATE ALL %v", again, held)
 		}
 	})
 }

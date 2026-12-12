@@ -225,9 +225,10 @@ func (d *DB) PlatformWithParam(tb testing.TB, role, name, value string) *platfor
 // PlatformWritten is Platform on a pool whose connections count the bytes they write, which
 // written reads, and that prepares no statement when prepared is false
 // (sqlgen.WithPrepared(false)): the two sides of the measurement of what pgxwire's in-band
-// prepared statements save (BenchmarkPreparedReadPages).
+// prepared statements save (BenchmarkPreparedReadPages). Its idle connection stays open, and opts
+// add to the options of its statement cache.
 func (d *DB) PlatformWritten(
-	tb testing.TB, role string, prepared bool,
+	tb testing.TB, role string, prepared bool, opts ...sqlgen.CacheOption,
 ) (p *platform.DB, written func() int64) {
 	tb.Helper()
 	var n atomic.Int64
@@ -238,7 +239,8 @@ func (d *DB) PlatformWritten(
 			return writeCounter{c, &n}, err
 		}
 	})
-	p = platform.New(db, sqlgen.WithWire(sqlgen.WireRequired), sqlgen.WithPrepared(prepared))
+	p = platform.New(db, append([]sqlgen.CacheOption{sqlgen.WithWire(sqlgen.WireRequired),
+		sqlgen.WithPrepared(prepared)}, opts...)...)
 	tb.Cleanup(func() { p.Close() })
 	return p, n.Load
 }

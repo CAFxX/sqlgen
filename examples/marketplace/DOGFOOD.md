@@ -121,24 +121,30 @@ slot, and a producer's contract test can compare its query's real columns agains
 Fixed: `pgxwire` prepares a statement the cache finds hot (its second use) on the connection that runs it, in the
 write that runs it: `Close`, `Parse` and `Describe` of a named statement ahead of its `Bind` the first time on a
 connection, `Bind` alone afterwards, at most `WithMaxPreparedStmts` per connection, so one turn whatever the state
-(DOCS 3.4, "Prepared statements on `pgxwire`"; `CacheStats.InbandPrepares` counts them). Measured with
-`BenchmarkPreparedReadPages` on this example (PostgreSQL 18 in the Lima VM, one `seed.Small()` marketplace, a load
-average of 10 to 17 on 16 cores): the same page on two pools, one that prepares and one that does not
-(`WithPrepared(false)`), called in turn, 400 calls each, medians of 5 runs; the bytes the pool wrote are exact.
+(DOCS 3.4, "Prepared statements on `pgxwire`"; `CacheStats.InbandPrepares` counts them), the statements rendered for
+the batch included (below). Measured with `BenchmarkPreparedReadPages` on this example (PostgreSQL 18 in the Lima VM,
+one `seed.Small()` marketplace, a load average of 4 to 9 on 16 cores): the same page on two pools, one that prepares
+and one that does not (`WithPrepared(false)`), called in turn, 400 calls each, medians of 5 runs (each within 12% of
+its median); the bytes the pool wrote are exact.
 
 | Page | Statements prepared | Bytes sent per call | Call, unprepared | Call, prepared |
 |---|---|---|---|---|
-| search, front page | 8 | 18484 -> 2718 (-85%) | 25.8 ms | 21.2 ms (-18%, runs of 15 to 36 ms: its time is the facets) |
-| search in a category, by price | 8 | 22962 -> 4820 (-79%) | 14.1 ms | 8.5 ms (-40%) |
-| search, category, two attributes, price | 10 | 39386 -> 6277 (-84%) | 21.4 ms | 8.2 ms (-62%) |
-| product page | 0 | 12655 -> 12655 | 5.5 ms | 5.6 ms |
+| search, front page | 10 | 18484 -> 1915 (-90%) | 17.7 ms | 14.3 ms (-19%: its time is the facets) |
+| search in a category, by price | 12 | 22962 -> 2875 (-87%) | 11.6 ms | 6.6 ms (-43%) |
+| search, category, two attributes, price | 14 | 39386 -> 4332 (-89%) | 18.2 ms | 6.6 ms (-64%) |
+| product page | 12 | 12655 -> 4016 (-68%) | 4.5 ms | 2.4 ms (-46%) |
 
-Planning was the cost, as reported: the filtered search, the page that gained least before, gains most. What is left
-of the report: the product page prepares nothing. Every one of its statements is rendered for the batch (an
-assertion, or a value forwarded from the statement before it), and a rendered use does not count towards making a
-statement hot, so a statement that only ever runs rendered is sent unnamed every time. Its plain uses elsewhere (the
-same contract read by itself) would make it hot. Wished: count a rendered use towards the hotness of the statement
-it starts from.
+Planning was the cost, as reported: the filtered search, the page that gained least before, gains most. The product
+page prepared nothing at first: every one of its statements is rendered for the batch (an assertion, or the product's
+id forwarded from the statement before it), and a rendered use did not count towards making a statement hot. Fixed: a
+rendering is a statement of its own, counted by its text, which is the same on every call of the page, so the page's
+statements are prepared on its second call (`TestProductPageStatementsArePrepared`; its row above), and so are the
+rendered statements of the search pages (the 2 to 4 more each, against the 8 to 10 prepared before: 1915, 2875 and
+4332 bytes a call where 2718, 4820 and 6277 were left). A rendered text that changes with the values stays unprepared
+and within the cache's bounds (DOCS 3.4, "Which operations"). Still sent unprepared: the check ahead of each statement
+that uses a forwarded value (9 of the page's 12), a 184-byte `SELECT CASE ...` sent unnamed, about 2 KB of the 4 KB
+left. Preparing it needs the driver to tell a check that went stale from its statement, so that the batch is sent once
+more (a failing check does not set the operation's error).
 Contract granularity (a lean variant-to-product query) still helps the cold calls and the plans themselves, as before.
 
 The text below is the report as it was written.
