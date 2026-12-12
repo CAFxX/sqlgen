@@ -144,11 +144,11 @@ skipped ones too: a batch sends them all and the server runs the ones whose gate
 
 <!-- trace:wire-short -->
 ```text
-/* PipelineTx: one batch, 6 statements, 1 network turn, committed, 4.28ms */
+/* PipelineTx: one batch, 6 statements, 1 network turn, committed, 3.048ms */
 BEGIN;
-  /* store.TakeStock: Try, rolled back, error: sqlgen: pipeline assertion failed on statement "store.TakeStock", operation 0: expected 1 rows affected, got 0 */
+  /* store.TakeStock: Try, prepared, rolled back, error: sqlgen: pipeline assertion failed on statement "store.TakeStock", operation 0: expected 1 rows affected, got 0 */
   WITH _sqlgen_op AS (UPDATE items SET score = score - $1 WHERE id = $2 AND score >= $3 RETURNING 1), _sqlgen_chk AS (SELECT CASE WHEN COUNT(*) = 1 THEN 1 ELSE length(set_config('sqlgen.t0', 'f' || (COUNT(*))::text, true)) END AS _ok FROM _sqlgen_op) SELECT (SELECT COUNT(*) FROM _sqlgen_op) AS _cnt, (SELECT _ok FROM _sqlgen_chk) AS _a;
-  /* store.GetItem: Try, skipped (gate false) */
+  /* store.GetItem: Try, skipped (gate false), prepared */
   WITH _sqlgen_op AS (SELECT id, org_id, name, score, status
   , CASE WHEN (score = 0) THEN 1 ELSE 0 END AS _sqlgen_wc1, CASE WHEN (score < $2) THEN 1 ELSE 0 END AS _sqlgen_wc2 FROM items
   WHERE id = $1), _sqlgen_chk AS (SELECT CASE WHEN LEAST(COUNT(*),1) = 1 THEN 1 ELSE length(set_config('sqlgen.t0', 'f' || (LEAST(COUNT(*),1))::text, true)) END AS _ok FROM _sqlgen_op), _sqlgen_cond AS (SELECT COUNT(*) AS _cnt, set_config('sqlgen.c1', CASE WHEN (COUNT(*) > 0 AND MIN(_sqlgen_wc1) = 1) THEN 'true' ELSE 'false' END, true) = 'true' AS _ok FROM _sqlgen_op), _sqlgen_x2 AS (SELECT COUNT(*) AS _cnt, set_config('sqlgen.c2', CASE WHEN (COUNT(*) > 0 AND MIN(_sqlgen_wc2) = 1) THEN 'true' ELSE 'false' END, true) = 'true' AS _ok FROM _sqlgen_op) SELECT _r.* FROM (SELECT 1 AS _o, (SELECT _ok FROM _sqlgen_chk) AS _a, (SELECT _ok FROM _sqlgen_cond) AS _c, (SELECT _ok FROM _sqlgen_x2) AS _x2) AS _f CROSS JOIN LATERAL (SELECT * FROM _sqlgen_op WHERE _f._o IS NOT NULL AND _f._a IS NOT NULL AND _f._c IS NOT NULL AND _f._x2 IS NOT NULL) AS _r;
@@ -169,10 +169,10 @@ the `ElseIf` statement ran, and the `Try Else` one is skipped:
 
 <!-- trace:wire-low -->
 ```diff
--  /* store.TakeStock: Try, rolled back, error: sqlgen: pipeline assertion failed on statement "store.TakeStock", operation 0: expected 1 rows affected, got 0 */
-+  /* store.TakeStock: Try, 1 row */
--  /* store.GetItem: Try, skipped (gate false) */
-+  /* store.GetItem: Try, 1 row */
+-  /* store.TakeStock: Try, prepared, rolled back, error: sqlgen: pipeline assertion failed on statement "store.TakeStock", operation 0: expected 1 rows affected, got 0 */
++  /* store.TakeStock: Try, 1 row, prepared */
+-  /* store.GetItem: Try, skipped (gate false), prepared */
++  /* store.GetItem: Try, 1 row, prepared */
 -  /* store.SetStatus: Try > ElseIf, skipped (gate false), prepared */
 +  /* store.SetStatus: Try > ElseIf, 1 row, prepared */
 -  /* store.SetStatus: Try Else, 1 row, prepared */

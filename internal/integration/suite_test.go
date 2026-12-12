@@ -155,7 +155,8 @@ func sameItems(t *testing.T, what string, got, want []item) {
 // ---- tests ----
 
 // The suite's pools are what SQLGEN_PG_POOL says: on pgxwire pools a hot statement of a sequential call is
-// prepared in-band, under its sqlgen_ name, and on pgx's stdlib driver pgx prepares it under its own.
+// prepared in-band, under its sqlgen_ name (but on CockroachDB, where pgxwire prepares nothing), and on pgx's stdlib
+// driver pgx prepares it under its own.
 func TestRealEngineSequentialCallsOnThePoolsKind(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
@@ -178,7 +179,7 @@ func TestRealEngineSequentialCallsOnThePoolsKind(t *testing.T) {
 		if err := db.QueryRowContext(ctx, held, pgx.QueryExecModeSimpleProtocol).Scan(&inband); err != nil {
 			t.Fatal(err)
 		}
-		if want := map[bool]int{true: 1, false: 0}[pgxwirePools]; inband != want {
+		if want := map[bool]int{true: 1, false: 0}[pgxwirePools && e.name != "cockroach"]; inband != want {
 			t.Fatalf("pgxwire pools %v: %d statements prepared in-band", pgxwirePools, inband)
 		}
 	})

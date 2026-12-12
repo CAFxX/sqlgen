@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -331,6 +332,10 @@ func (s *cacheShard) demoteToPartialLocked(victim *cacheEntry, c *StmtCache) *Ma
 }
 
 func (s *cacheShard) initEntry(e *cacheEntry, exact bool, key VariantKey, sqlStr string, h uint64, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt]) {
+	if key == renderedKey {
+		// A text rendered for a batch (hintRendered) is a slice of the batch's: the entry must not keep all of it.
+		sqlStr = strings.Clone(sqlStr)
+	}
 	e.key = key
 	e.sqlStr = sqlStr
 	e.text = s.textLocked(sqlStr)

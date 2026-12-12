@@ -1485,13 +1485,11 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		}
 		if op.plain() {
 			if text, prepare, ok := cache.touch(op, dialect); ok {
-				op.SQL, op.Prepare = text, prepare
+				op.SQL, op.Prepare, op.renderedSQL = text, prepare, ""
 				continue
 			}
-			op.Prepare = 0
-		} else {
-			op.Prepare = cache.renderedHint(op)
 		}
+		op.Prepare, op.renderedSQL = 0, "" // until its text is final (hintRendered)
 		spans[i].render = true
 	}
 
@@ -1578,6 +1576,11 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 	}
 	if tr != nil {
 		lowerTries(tr, ops)
+	}
+	for i := range ops {
+		if spans[i].render { // its final text: lowerTries rewrites an Abort's
+			cache.hintRendered(&ops[i])
+		}
 	}
 	return nil
 }
