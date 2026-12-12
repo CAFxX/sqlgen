@@ -503,9 +503,11 @@ func TestMarketplacePartsPartitionItsPackages(t *testing.T) {
 	list := func(part string) []string {
 		cmd := exec.Command("make", "-s", "marketplace-packages", "MARKETPLACE_PART="+part)
 		cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MFLAGS=")
-		out, err := cmd.CombinedOutput()
+		var stderr strings.Builder
+		cmd.Stderr = &stderr // go list reports "go: downloading ..." there when the module cache is cold (nightly)
+		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("make marketplace-packages MARKETPLACE_PART=%s: %v: %s", part, err, out)
+			t.Fatalf("make marketplace-packages MARKETPLACE_PART=%s: %v: %s%s", part, err, out, stderr.String())
 		}
 		return strings.Fields(string(out))
 	}
