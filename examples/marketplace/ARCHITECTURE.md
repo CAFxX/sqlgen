@@ -881,10 +881,10 @@ requires_authorization -> authorization_pending -> authorized -> capturing -> ca
 (`requires_authorization` also moves to `authorized` directly.) A payment moves on in two ways, which may race each
 other and themselves and are safe to repeat:
 
-- `app.Payments.Attempt`, a worker's step: the provider is called **outside any transaction** with what the work item
-  says (`payments.WorkItem`: the payment's state, call, amount and what is left of its window, which each step
-  leaves for the next, sealed; `app.Payments.Begin`, the first, reads the payment), and one round trip records the
-  answer. That round trip locks the payment and binds the answer
+- `app.Payments.Attempt`, a worker's attempt: the provider is called **outside any transaction** with what the work
+  item says (`payments.WorkItem`: the payment's state, call, amount and what is left of its window, which each
+  attempt leaves for the next, sealed; `app.Payments.Begin` reads the payment for the first), and one round trip
+  records the answer. That round trip locks the payment and binds the answer
   as parameters (`payments.Ops.Observe`); its conditions say, in SQL, what the answer means where the payment stands
   now, and every move is queued, each in a block that undoes itself unless its condition is the one that holds
   (`settle`). An answer to an item the payment has moved past is no news. An authorization is asked for or, once
@@ -952,10 +952,15 @@ transaction: `payments.Ops.HandOver` is one more statement of its block, `SELECT
 intent just opened, so the checkout is still one round trip, and an order that is not placed, or a replay of one that
 is, enqueues nothing. The workflow's id is the payment's (`payments.WorkflowID`).
 
-The workflow is a loop around one step, `app.Payments.Attempt`, from the work item the last step recorded
-(`app.Payments.Begin` until there is one): it returns when the payment is final; after a step
-that moved the payment it takes the next at once; otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to
-15m, cut short when the payment window ends or when a notification arrives. `payflow.Worker.Notify` is
+The workflow is a loop of steps (`dbos.RunAsStep`) and waits. A step attempts the work item the last step recorded
+(`app.Payments.Begin`'s until there is one), and attempts again with the item each attempt returns while the payment
+moves to a call that is due at once (`authorized`: secure, `capturing`: capture): so a step ends with the payment
+final or waiting, for the provider (`authorization_pending`: retrieve), for time, or after an attempt that failed. A
+checkout is captured in one step, the read and three attempts (DBOS: 18 round trips, 34 when each attempt was a
+step), and a pending authorization goes to its wait without a step that asks at once what was just answered. The
+workflow returns when the payment is final; otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to 15m,
+from 1s again after a step that moved the payment, cut short when the payment window ends or when a notification
+arrives. `payflow.Worker.Notify` is
 `app.Payments.Notify` followed, for a notification that moved the payment, by a durable message to its workflow, best
 effort: a lost one delays the workflow to the end of its wait. What a state means stays in `queueChange`: the workflow
 writes nothing of its own to the application's tables. It is not DBOS's transactional step (`RunAsTransaction`, which
@@ -964,14 +969,17 @@ cannot run sqlgen's statements: DOGFOOD D1) that makes this safe, but that `Atte
 **Guaranteed**, given a provider that keeps its contract (idempotency keys, a final void):
 
 - an order placed has its workflow, committed with it;
-- a worker stopped anywhere (before or after a provider call, between a commit and DBOS's record of it, while
-  waiting) leaves the workflow pending; the next worker of the same executor id ends it in the state an uninterrupted
-  one would have, with at most one capture (`TestAPaymentSurvivesAWorkerStoppedAnywhere`, which stops workers at each
-  of those points of eight ways a payment goes, and `TestTwoWorkersOfOneExecutorTakeTheMoneyOnce`);
+- a worker stopped anywhere (before or after a provider call, between a commit and DBOS's record of the step, while
+  waiting) leaves the workflow pending; the next worker of the same executor id makes the step again from its start
+  and ends the payment in the state an uninterrupted one would have, with at most one capture and each call asked
+  under one key (`TestAPaymentSurvivesAWorkerStoppedAnywhere`, which stops workers at each of those points of eight
+  ways a payment goes, and `TestTwoWorkersOfOneExecutorTakeTheMoneyOnce`). DBOS records a step's last item only:
+  the step made again repeats its earlier calls under their keys, the provider answers them as before, the database
+  finds those moves made (no news), and the step goes on from where the payment stands;
 - so an unpaid order gives back its coupon and stock once its window has ended and the provider answers.
 
 **Not guaranteed**: exactly-once calls to the provider (an interrupted or unanswered one is made again, under the same
-key); and that every workflow finishes its payment. A workflow gives up after 500 attempts (about five days of
+key, and so are the calls of an interrupted step before it, at most two); and that every workflow finishes its payment. A workflow gives up after 500 attempts (about five days of
 waiting) and ends in `ERROR`, the payment where it was; DBOS also stops one it has recovered 100 times, and ends one
 in `ERROR` if its own bookkeeping fails for good. Reconciliation (7.10) takes those payments on; the cases of 7.8 that
 need a person still do.
@@ -995,8 +1003,8 @@ payment in that tenant's scope, so an input that named another's payment finds n
 (`TestAWorkflowToldTheWrongThingChangesNothing`). Each step records the work item of the next: the payment's state,
 amount and window, nothing about the buyer or the order (the amount is the price of asking the provider without
 reading the payment first). The item is sealed with HMAC-SHA256 under a key of the application's configuration
-(`payments.ItemKey`, versioned in the item), which nothing the database's roles can read derives; a step verifies it
-before it asks the provider anything, so an item written anywhere else, or changed, ends the workflow with nothing asked
+(`payments.ItemKey`, versioned in the item), which nothing the database's roles can read derives; every attempt
+verifies its item before it asks the provider anything, so an item written anywhere else, or changed, ends the workflow with nothing asked
 (`payments.ErrForged`, `TestAForgedWorkItemAsksNothing`); so does an item sealed for another payment than the
 workflow's. A sealed item can still be replayed: what it asks is asked again under the payment's idempotency key, so
 the provider must keep its keys longer than an item can be replayed (the workflow's life, at most `Attempts` waits).

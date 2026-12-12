@@ -1287,7 +1287,7 @@ func TestAnAuthorizationAskedForPastTheWindowIsGivenUp(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
-	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	item := get(w.pay.Begin(ctx, w.Tenant, s.Payment))(t)
 	w.overdue(t, s)
 	if item.CallAt(time.Now()) != payments.CallAuthorize {
 		t.Fatalf("the item asks to %s", item.CallAt(time.Now()))
@@ -1357,7 +1357,7 @@ func TestAForgedWorkItemAsksNothing(t *testing.T) {
 		calls++ // under the fake's lock
 		return fakepay.OK
 	})
-	sealed := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	sealed := get(w.pay.Begin(ctx, w.Tenant, s.Payment))(t)
 	sealedWith := func(version int, secret string) func(payments.WorkItem) payments.WorkItem {
 		k := get(payments.NewItemKey(version, []byte(secret+strings.Repeat(".", 32))))(t)
 		return func(i payments.WorkItem) payments.WorkItem { return get(k.Seal(i))(t) }
@@ -1435,7 +1435,7 @@ func TestAStaleAuthorizationOfAnEndedPaymentHoldsNothing(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
-	old := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	old := get(w.pay.Begin(ctx, w.Tenant, s.Payment))(t)
 	w.overdue(t, s)
 	if got := w.advance(t, s); got != payments.Expired {
 		t.Fatalf("given up as %s", got)
@@ -1456,7 +1456,7 @@ func TestAWorkItemReadByAClockBehindTheWorkersMovesNothing(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	s := w.sell(t, "", map[int]int64{0: 1})
-	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	item := get(w.pay.Begin(ctx, w.Tenant, s.Payment))(t)
 	item.At = item.At.Add(-time.Duration(item.LeftUs)*time.Microsecond - time.Second)
 	item = get(items.Seal(item))(t)
 	if item.CallAt(time.Now()) != payments.CallRetrieve {

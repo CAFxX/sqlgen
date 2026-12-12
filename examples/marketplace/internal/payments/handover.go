@@ -26,8 +26,8 @@ const (
 )
 
 // WorkflowInput is all a payment's workflow is told: whose payment and which. The workflow's first
-// attempt reads the rest in the tenant's scope (app.Payments.Begin); each attempt then leaves the
-// work item of the next (WorkItem).
+// step reads the rest in the tenant's scope (app.Payments.Begin); each attempt then leaves the
+// work item of the next (WorkItem), and each step that of the next step.
 type WorkflowInput struct {
 	Version int               `json:"v"`
 	Tenant  platform.TenantID `json:"tenant"`

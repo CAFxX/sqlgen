@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -106,7 +107,7 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 			t.Fatalf("%v left of a window of %v", of, orders.PaymentWindow)
 		}
 		got := slices.Sorted(maps.Keys(recorded))
-		if !slices.Equal(got, []string{"Final", "Item", "Left", "Status", "Version"}) {
+		if !slices.Equal(got, []string{"Final", "Item", "Left", "Moved", "Status"}) {
 			t.Fatalf("an attempt recorded %v", recorded)
 		}
 	}
@@ -147,7 +148,7 @@ func TestANotificationWithoutAWorkflowIsHandled(t *testing.T) {
 	m.exec(t, `DELETE FROM dbos.workflow_status`)
 	w := m.start(t, nil)
 	// authorizes, and notifies
-	amount := get(get(m.pay.Begin(ctx, m.Tenant, id))(t).Amount())(t)
+	amount := get(get(m.pay.Attempt(ctx, get(m.pay.Begin(ctx, m.Tenant, id))(t)))(t).Amount())(t)
 	mail := m.fake.Mail()
 	if _, err := w.Notify(ctx, m.Tenant, mail[0].Body, "forged"); err == nil {
 		t.Fatal("a forged signature was accepted")
@@ -230,8 +231,8 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	}
 }
 
-// forging is the market's Payments, whose first attempt leaves the item forge makes of the
-// payment's own, as a step output written into DBOS's tables would: it asks nothing itself.
+// forging is the market's Payments, whose Begin returns the item forge makes of the payment's own,
+// which the step attempts as it would one read back from DBOS's tables.
 type forging struct {
 	Payments
 	m     *market
@@ -343,14 +344,18 @@ func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 	}
 }
 
-// answering is a Payments of which only Begin is called.
+// answering is a Payments of which only Begin, which reads nothing, and Attempt are called.
 type answering struct {
 	Payments
 	attempt func(context.Context) (payments.WorkItem, error)
 }
 
-func (a answering) Begin(ctx context.Context, _ platform.TenantID,
-	_ platform.PublicID) (payments.WorkItem, error) {
+func (a answering) Begin(context.Context, platform.TenantID,
+	platform.PublicID) (payments.WorkItem, error) {
+	return payments.WorkItem{Version: payments.WorkItemVersion, Seq: 1}, nil
+}
+
+func (a answering) Attempt(ctx context.Context, _ payments.WorkItem) (payments.WorkItem, error) {
 	return a.attempt(ctx)
 }
 
@@ -414,6 +419,111 @@ func TestAttemptsTakeTurns(t *testing.T) {
 				t.Fatalf("stopped with %v, %d attempts", err, made)
 			}
 		})
+	}
+}
+
+// scripted is a Payments whose Begin and attempts answer what the test says, in turn.
+type scripted struct {
+	Payments
+	begun    error
+	answers  []answer
+	attempts int
+}
+
+type answer struct {
+	item payments.WorkItem
+	err  error
+}
+
+func (s *scripted) Begin(context.Context, platform.TenantID,
+	platform.PublicID) (payments.WorkItem, error) {
+	return s.item(1, payments.RequiresAuthorization, payments.CallAuthorize), s.begun
+}
+
+func (s *scripted) Attempt(context.Context, payments.WorkItem) (payments.WorkItem, error) {
+	a := s.answers[s.attempts]
+	s.attempts++
+	return a.item, a.err
+}
+
+// item is a work item of the payment of scriptedInput.
+func (*scripted) item(seq int, status payments.Status, call payments.Call) payments.WorkItem {
+	return payments.WorkItem{Version: payments.WorkItemVersion, Tenant: scriptedInput.Tenant,
+		Payment: scriptedInput.Payment, Seq: seq, Status: status, Call: call}
+}
+
+var scriptedInput = payments.WorkflowInput{Tenant: 3, Payment: platform.PublicID{3}}
+
+// A step of a payment attempts again while the payment moves to a call that is due at once, and
+// ends as soon as what comes next waits: the provider, time, a notification, or a failed attempt.
+// A workflow's own item of another payment, or no payment at all, ends the workflow.
+func TestAStepMakesTheMovesDueAtOnce(t *testing.T) {
+	t.Parallel()
+	var s scripted
+	authorized := s.item(2, payments.Authorized, payments.CallSecure)
+	capturing := s.item(3, payments.Capturing, payments.CallCapture)
+	captured := s.item(4, payments.Captured, payments.CallNone)
+	pending := s.item(2, payments.AuthorizationPending, payments.CallRetrieve)
+	unanswered := errors.New("no answer")
+	theirs := capturing
+	theirs.Payment = platform.PublicID{4}
+	for _, c := range []struct {
+		name     string
+		begun    error
+		answers  []answer
+		attempts int
+		want     found // without Left and Item, which are of the last item
+		err      error
+	}{
+		{name: "captured", answers: []answer{{authorized, nil}, {capturing, nil}, {captured, nil}},
+			attempts: 3, want: found{Status: "captured", Final: true, Moved: true}},
+		{name: "pending", answers: []answer{{pending, nil}}, attempts: 1,
+			want: found{Status: "authorization_pending", Moved: true}},
+		{name: "unanswered", answers: []answer{{s.item(1, payments.RequiresAuthorization,
+			payments.CallAuthorize), unanswered}}, attempts: 1,
+			want: found{Status: "requires_authorization"}},
+		{name: "moved, then unanswered", answers: []answer{{authorized, nil}, {capturing, nil},
+			{capturing, unanswered}}, attempts: 3, want: found{Status: "capturing", Moved: true}},
+		{name: "moved, and an error with it", answers: []answer{{capturing, app.ErrUnconfirmed}},
+			attempts: 1, want: found{Status: "capturing", Moved: true}},
+		{name: "a move too many", answers: []answer{{authorized, nil}, {capturing, nil},
+			{s.item(4, payments.Capturing, payments.CallCapture), nil}}, attempts: runOfMoves,
+			want: found{Status: "capturing", Moved: true}},
+		{name: "not read", begun: unanswered},
+		{name: "no payment", begun: app.ErrNotFound, err: app.ErrNotFound},
+		{name: "no longer a payment", answers: []answer{{authorized, app.ErrNotFound}},
+			attempts: 1, err: app.ErrNotFound},
+		{name: "forged", answers: []answer{{authorized, payments.ErrForged}}, attempts: 1,
+			err: payments.ErrForged},
+		{name: "the item of another payment", answers: []answer{{authorized, nil}, {theirs, nil}},
+			attempts: 2, err: payments.ErrForged},
+	} {
+		s := &scripted{begun: c.begun, answers: c.answers}
+		w := &Worker{cfg: Config{Logger: slog.New(slog.DiscardHandler)}, payments: s}
+		got, err := w.paying(scriptedInput)(t.Context(), found{})
+		if c.err != nil {
+			if !errors.Is(err, c.err) || got.Item != nil {
+				t.Errorf("%s: %+v, %v", c.name, got, err)
+			}
+			continue
+		}
+		if err != nil || s.attempts != c.attempts {
+			t.Errorf("%s: %d attempts, %v", c.name, s.attempts, err)
+		}
+		if c.attempts == 0 {
+			if got != (found{}) {
+				t.Errorf("%s: %+v", c.name, got)
+			}
+			continue
+		}
+		last := c.answers[c.attempts-1].item
+		if got.Item == nil || !reflect.DeepEqual(*got.Item, last) {
+			t.Errorf("%s: left %+v", c.name, got.Item)
+		}
+		got.Item, got.Left = nil, 0
+		if got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
 }
 
