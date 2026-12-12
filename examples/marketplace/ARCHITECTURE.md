@@ -988,14 +988,16 @@ Reconciliation (7.10) takes those payments on; the cases of 7.8 that need a pers
 name recovers what one left pending (a retired name's workflows wait until a worker takes it again, their payments
 being reconciled meanwhile; a StatefulSet's ordinal is such a name). The application version is fixed, so that a
 deployment recovers its predecessor's workflows: a change of the workflow's steps that cannot replay them needs a new
-workflow name (or `dbos.Patch`), and `Start` refuses `DBOS__APPVERSION`. `Concurrency` (1000) bounds the steps
-under way, not the workflows: DBOS's own limit counts waiting ones too, so that abandoned checkouts would hold it for
-their whole window and later orders would expire without being authorized. So a worker takes every workflow that is
-enqueued when it looks, and its memory grows with the open payments. Limiting how many a client can open belongs to
-checkout admission, which this example does not have. The pool given to `Start` needs two connections at least (one
-listens). DBOS's rows are never deleted: retention is not set up. Only `Worker.Close` stops a worker: DBOS takes the
-cancellation of the context it was made with for a cancellation of every workflow under way, for good, so it is given
-none of the caller's.
+workflow name (or `dbos.Patch`), and `Start` refuses `DBOS__APPVERSION`. So the payment's is `marketplace.payment.v2`
+since its steps make every move due at once: a worker runs no workflow of the first name, one left in flight stays
+`PENDING`, and reconciliation (7.10) ends its payment (`TestAWorkflowOfAnEarlierNameIsLeftToReconciliation`).
+`Concurrency` (1000) bounds the steps under way, not the workflows: DBOS's own limit counts waiting ones too, so that
+abandoned checkouts would hold it for their whole window and later orders would expire without being authorized. So a
+worker takes every workflow that is enqueued when it looks, and its memory grows with the open payments. Limiting how
+many a client can open belongs to checkout admission, which this example does not have. The pool given to `Start`
+needs two connections at least (one listens). DBOS's rows are never deleted: retention is not set up. Only
+`Worker.Close` stops a worker: DBOS takes the cancellation of the context it was made with for a cancellation of every
+workflow under way, for good, so it is given none of the caller's.
 
 **Tenancy**: DBOS's tables have no row-level security, and the application's role may write them. A workflow is told
 the tenant and the payment's id, taken from the row the checkout's transaction could see; its first step reads the

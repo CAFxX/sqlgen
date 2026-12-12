@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
@@ -230,49 +231,52 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	}
 }
 
-// forging is the market's Payments, whose first attempt at each payment asks nothing and returns
-// the item forge makes of its own, unmoved: the step records it in DBOS's tables, and the next one
-// reads it back from there.
-type forging struct {
-	Payments
-	forge  func(t testing.TB, own payments.WorkItem) payments.WorkItem
-	t      testing.TB
-	forged sync.Map // of the payments whose item was forged
-}
-
-func (f *forging) Attempt(ctx context.Context, item payments.WorkItem) (payments.WorkItem, error) {
-	if _, done := f.forged.LoadOrStore(item.Payment, true); done {
-		return f.Payments.Attempt(ctx, item)
-	}
-	return f.forge(f.t, item), nil
-}
-
-// A work item a workflow did not leave itself, changed or sealed for another payment, ends the
-// workflow before anything is asked; reconciliation, which reads the payment, still ends it.
+// A work item read back from DBOS's tables that the application did not seal as it is there,
+// changed or sealed for another payment, ends the workflow before anything is asked;
+// reconciliation, which reads the payment, still ends it.
 func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
+	m.calls(fakepay.Authorize, fakepay.Pend)
 	ids := m.orders(t, 3)
 	changed, theirs, another := ids[0], ids[1], ids[2]
-	m.exec(t, `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`,
-		payments.WorkflowID(m.Tenant, another)) // only its item is used
-	asked := m.calls(fakepay.Authorize, fakepay.OK)
-	forge := func(t testing.TB, own payments.WorkItem) payments.WorkItem {
-		if own.Payment == changed {
-			own.AmountMinor++
-			return own
-		}
-		own.Payment = another
-		return get(items.Seal(own))(t) // sealed, but of another payment
+	workflow := func(id platform.PublicID) string { return payments.WorkflowID(m.Tenant, id) }
+	hour := func(c *Config) { c.RetryFirst, c.RetryMax = time.Hour, time.Hour }
+	w := m.start(t, nil, hour)
+	for _, id := range ids {
+		m.waits(t, workflow(id))
 	}
-	w := m.start(t, &forging{Payments: m.pay, t: t, forge: forge})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// As a writer of DBOS's tables would: the amount of one item, the item of another payment in
+	// place of the other's, whose own workflow is then gone.
+	m.exec(t, `UPDATE dbos.operation_outputs SET output = jsonb_set(output::jsonb,
+			'{Item,amount_minor}', to_jsonb((output::jsonb #>> '{Item,amount_minor}')::bigint + 1))
+		WHERE workflow_uuid = $1 AND function_name = 'advance'`, workflow(changed))
+	m.exec(t, `UPDATE dbos.operation_outputs o SET output = jsonb_set(o.output::jsonb, '{Item}',
+			a.output::jsonb -> 'Item')
+		FROM dbos.operation_outputs a WHERE o.workflow_uuid = $1 AND a.workflow_uuid = $2
+			AND o.function_name = 'advance' AND a.function_name = 'advance'`,
+		workflow(theirs), workflow(another))
+	m.exec(t, `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`, workflow(another))
+	var asked atomic.Int64 // calls of any method
+	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		asked.Add(1)
+		return fakepay.OK
+	})
+	// recovered from what DBOS recorded, and woken for its next step
+	w = m.start(t, nil, hour)
 	for _, id := range []platform.PublicID{changed, theirs} {
-		_, err := ended(w, payments.WorkflowID(m.Tenant, id))
+		if err := dbos.Send(w.dbos, workflow(id), "wake", payments.Topic); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ended(w, workflow(id))
 		if err == nil || !strings.Contains(err.Error(), payments.ErrForged.Error()) {
 			t.Errorf("%v: ended with %v", id, err)
 		}
 	}
-	if n := asked(); n != 0 {
+	if n := asked.Load(); n != 0 {
 		t.Fatalf("%d calls", n)
 	}
 	for _, id := range []platform.PublicID{changed, theirs} {
@@ -281,7 +285,7 @@ func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 	m.start(t, nil, m.reconciling(t))
 	m.becomes(t, changed, "expired")
 	m.becomes(t, theirs, "expired")
-	if got := m.state(t, another).payment; got != "requires_authorization" {
+	if got := m.state(t, another).payment; got != "authorization_pending" {
 		t.Fatalf("the other payment is %s", got)
 	}
 }

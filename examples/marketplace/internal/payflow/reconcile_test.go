@@ -2,6 +2,7 @@ package payflow
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -268,5 +270,39 @@ func TestAWorkerSweepsAndRefunds(t *testing.T) {
 	})
 	if a, b := len(m.fake.Refunds(late)), len(m.fake.Refunds(stranded.payment)); a != 1 || b != 1 {
 		t.Fatalf("%d and %d refunds", a, b)
+	}
+}
+
+// earlierPaymentWorkflow is the name of the payment workflow whose steps were one attempt each: the
+// steps of payments.WorkflowName record what it could not replay, nor it theirs.
+const earlierPaymentWorkflow = "marketplace.payment"
+
+// A worker runs the workflows of the names it registers only, none of an earlier version of the
+// payment's: one left in flight by an earlier deployment stays where it was, and reconciliation
+// ends its payment.
+func TestAWorkflowOfAnEarlierNameIsLeftToReconciliation(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	id := m.order(t)
+	workflow := payments.WorkflowID(m.Tenant, id)
+	m.exec(t, `UPDATE dbos.workflow_status SET name = $1 WHERE workflow_uuid = $2`,
+		earlierPaymentWorkflow, workflow)
+	m.overdue(t, id)
+	asked := m.calls(fakepay.Authorize, fakepay.OK)
+	w := m.start(t, nil, m.reconciling(t))
+	var names []string
+	for _, e := range dbos.ListRegisteredWorkflows(w.dbos) {
+		names = append(names, e.Name)
+	}
+	slices.Sort(names)
+	want := []string{ledger.PayoutWorkflowName, payments.WorkflowName,
+		payments.RefundWorkflowName}
+	if slices.Sort(want); !slices.Equal(names, want) || slices.Contains(names,
+		earlierPaymentWorkflow) {
+		t.Fatalf("registered %v, want %v", names, want)
+	}
+	m.becomes(t, id, "expired")
+	if n, status := asked(), m.workflowStatus(t, workflow); n != 0 || status == "SUCCESS" {
+		t.Fatalf("%d authorizations, the workflow %s", n, status)
 	}
 }

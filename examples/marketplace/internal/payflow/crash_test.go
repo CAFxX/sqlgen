@@ -2,6 +2,7 @@ package payflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -159,6 +160,9 @@ func (h *harness) at(ctx context.Context, id platform.PublicID, point string) er
 		return nil
 	}
 	<-ctx.Done()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) { // AttemptTimeout, not the worker's Close
+		h.t.Errorf("payment %v timed out at %q rather than being stopped", id, point)
+	}
 	return ctx.Err()
 }
 
@@ -369,7 +373,8 @@ func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) str
 				stopping = append(stopping, r)
 			}
 		}
-		w := m.start(t, advancing{harness: h})
+		// An attempt held at its stop outlasts patience: only Close ends it.
+		w := m.start(t, advancing{harness: h}, func(c *Config) { c.AttemptTimeout = 2 * patience })
 		if len(stopping) == 0 {
 			for _, r := range runs {
 				got, err := end(w, r)
@@ -404,9 +409,9 @@ func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) str
 
 // Whatever step boundary or point inside a step a worker is stopped at, the next one takes the
 // payment to the state an uninterrupted one would: the same events, the same effects on the order,
-// its stock and coupon, at most one capture, and each method that acts asked under one key, again
-// when the worker was stopped after the provider authorized or captured. All orders share the
-// workers, so their workflows are also concurrent and interrupted at points no case names.
+// its stock and coupon, and at most one capture; a worker stopped after the provider authorized or
+// captured makes the call again, under the same key. All orders share the workers, so their
+// workflows are also concurrent and interrupted at points no case names.
 func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
@@ -451,11 +456,6 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 		}
 		if n := len(m.fake.Captures(r.id)); n > 1 || captured != (n == 1) {
 			t.Errorf("%s: %d captures", r.name, n)
-		}
-		for op, keys := range h.keyed[r.id] {
-			if len(keys) > 1 {
-				t.Errorf("%s: %s under the keys %v", r.name, op, keys)
-			}
 		}
 		// A worker stopped once the provider authorized or captured makes the call again, under
 		// the same key: nothing else tells what came of it. (A void that was not recorded may be
