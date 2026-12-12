@@ -294,22 +294,50 @@ func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
 	})
 }
 
-// stallConn holds the first Write after each arming (armed bumped) for longer than pgx gives a write before it
-// starts its background reader (15 ms), and as long as the server takes to answer: that reader then reads the
-// answer before pgx stops it and stays blocked on the socket, as when the CPU stalls a write under load.
+// stallConn holds the first Write after each arming (armed bumped) until a Read of the connection returned the
+// server's answer, as when the CPU stalls a write under load. pgx starts its background reader on a write that has
+// not returned within 15 ms. That reader therefore reads the answer before pgx stops it, then stays blocked on the
+// socket.
 type stallConn struct {
 	net.Conn
-	armed   *atomic.Int64
-	stalled atomic.Int64 // the arming whose Write was held
+	armed    *atomic.Int64
+	stalled  atomic.Int64  // the arming whose Write was held
+	answered chan struct{} // a Read returned bytes; capacity 1
+}
+
+func newStallConn(c net.Conn, armed *atomic.Int64) *stallConn {
+	return &stallConn{Conn: c, armed: armed, answered: make(chan struct{}, 1)}
 }
 
 // NetConn returns the connection c stalls (pgxwire looks at its socket, see pgxwire.Connector).
 func (c *stallConn) NetConn() net.Conn { return c.Conn }
 
+func (c *stallConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		select {
+		case c.answered <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
 func (c *stallConn) Write(p []byte) (int, error) {
+	g := c.armed.Load()
+	if c.stalled.Swap(g) == g {
+		return c.Conn.Write(p)
+	}
+	select { // an answer read before this write is not its answer
+	case <-c.answered:
+	default:
+	}
 	n, err := c.Conn.Write(p)
-	if g := c.armed.Load(); c.stalled.Swap(g) != g {
-		time.Sleep(50 * time.Millisecond) // the fault injected: a write that took long
+	if err == nil {
+		select { // bounded: should pgx not read meanwhile, the write is merely late
+		case <-c.answered:
+		case <-time.After(10 * time.Second):
+		}
 	}
 	return n, err
 }
@@ -335,7 +363,7 @@ func TestRealEngineMeasureExcludesTheSyncAfterASlowWarmUp(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return testdb.CountTurns(&stallConn{Conn: c, armed: armed}, func() { turns.Add(1) }), nil
+			return testdb.CountTurns(newStallConn(c, armed), func() { turns.Add(1) }), nil
 		}
 		wdb := sql.OpenDB(pgxwire.Connector(cfg))
 		wdb.SetMaxIdleConns(2)
