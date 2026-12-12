@@ -4,13 +4,14 @@
 // A checkout enqueues one workflow per order in its own transaction (payments.Ops.HandOver), a
 // cancellation or a return's receipt one per refund in its own (payments.Ops.OpenRefund), and a
 // payout run one per payout (ledger.Ops.OpenPayouts). A workflow calls app.Payments.Attempt,
-// AdvanceRefund or AdvancePayout until what it is about is final, waiting between attempts
-// that do not move it, a notification of the provider ending a payment's wait (Worker.Notify). All
-// it concludes is in the application's tables: DBOS records which attempts were made and what state
-// each found (of a payment, the work item of the next attempt, so that no attempt reads the payment
-// before it calls the provider), so that a workflow interrupted anywhere continues in the next
-// worker of the same executor id. An attempt that was under way is made again: that the attempt is
-// safe to repeat, with the provider's idempotency keys, is what makes the workflow safe.
+// AdvanceRefund or AdvancePayout until what it is about is final: in steps, each of which goes as
+// far as it can without waiting, and a wait after each, which a notification of the provider ends
+// for a payment (Worker.Notify). All it concludes is in the application's tables: DBOS records
+// which steps were made and what state each found (of a payment, the work item of the next step, so
+// that no attempt reads the payment before it calls the provider), so that a workflow interrupted
+// anywhere continues in the next worker of the same executor id. A step that was under way is made
+// again from its start: that its attempts are safe to repeat, with the provider's idempotency keys,
+// is what makes the workflow safe.
 //
 // A workflow may never finish: it gives up, DBOS marks it failed, or its executor id is retired. So
 // a worker given the control plane's database also reconciles (Config.Control), on a timer of its
@@ -83,17 +84,19 @@ type Config struct {
 	ExecutorID string
 	// Poll is how often the queue is looked at for new workflows (1s).
 	Poll time.Duration
-	// RetryFirst and RetryMax are the wait after an attempt that did not move the payment, or end
-	// the refund or payout: it doubles from the first (1s) to at most the second (15m), and ends
-	// early when the payment window does, or when a notification arrives.
+	// RetryFirst and RetryMax are the wait after a step that did not end the payment, refund or
+	// payout: it doubles from the first (1s) to at most the second (15m), starting again from the
+	// first after a step that moved the payment, and ends early when the payment window does, or
+	// when a notification arrives.
 	RetryFirst, RetryMax time.Duration
-	// Attempts bounds a workflow (500, about five days of waits): past it the workflow ends in
-	// error and the payment, refund or payout stays where it is, for reconciliation.
+	// Attempts bounds the steps of a workflow (500, about five days of waits): past it the
+	// workflow ends in error and the payment, refund or payout stays where it is, for
+	// reconciliation.
 	Attempts int
 	// AttemptTimeout bounds one attempt, the provider's calls included, one step of the sweep and
-	// one round trip of a payout run (30s), not the wait for its turn.
+	// one round trip of a payout run (30s), not the wait for its step's turn.
 	AttemptTimeout time.Duration
-	// Concurrency bounds the attempts under way at a time (1000). A waiting workflow takes none of
+	// Concurrency bounds the steps under way at a time (1000). A waiting workflow takes none of
 	// it, and nothing here bounds how many wait: each open payment, refund and payout is held in
 	// memory.
 	Concurrency int
@@ -341,23 +344,29 @@ func (w *Worker) Notify(ctx context.Context, tenant platform.TenantID, body []by
 	return d, nil
 }
 
-// found is what an attempt found, as DBOS records it: the state and, of a payment, the work item
-// of the next attempt (payments.WorkItem says what of the payment that puts in DBOS's tables, which
-// have no row-level security).
+// found is what a step found, as DBOS records it: the state (none when it could not be read),
+// whether the step moved it, and, of a payment, the work item of the next step (payments.WorkItem
+// says what of the payment that puts in DBOS's tables, which have no row-level security).
 type found struct {
-	Status  string
-	Version int // 0: it could not be read
-	Final   bool
-	// Left is of the payment window, as of the attempt's last read of the payment: a wait cut
-	// short for it ends late by at most that attempt's duration.
+	Status string
+	Final  bool
+	Moved  bool
+	// Left is of the payment window, as of the step's last read of the payment: a wait cut short
+	// for it ends late by at most that step's duration.
 	Left time.Duration
 	Item *payments.WorkItem `json:",omitempty"`
 }
 
-// attempting is one attempt at what a workflow is about, after the one that found last (the zero
-// found before the first). An attempt that fails is a result like any other (the next one repeats
+// attempting is one step at what a workflow is about, after the one that found last (the zero
+// found before the first). A step that fails is a result like any other (the next one repeats
 // it): an error ends the workflow, for what does not exist.
 type attempting func(ctx context.Context, last found) (found, error)
+
+// runOfMoves bounds the attempts of a payment's step. A step makes the next attempt only after one
+// that moved the payment to a state whose call is due at once (authorized: secure, capturing:
+// capture), and each state is entered once, so no step needs more than three; were one to, the
+// workflow would go on after its shortest wait.
+const runOfMoves = 3
 
 // payment is the workflow of a payment, refund that of a refund, payout that of a payout.
 func (w *Worker) payment(ctx dbos.Context, in payments.WorkflowInput) (payments.Status, error) {
@@ -380,16 +389,17 @@ func (w *Worker) payout(ctx dbos.Context,
 	return ledger.PayoutStatus(status), err
 }
 
-// run is the loop of a workflow: attempts, with a durable wait after each that did not move what it
-// is about, until that is final. It must be deterministic: it branches on what its steps recorded
-// only. A payment, a refund and a payout change state a bounded number of times, so the attempts
-// that wait are what Attempts bounds.
+// run is the loop of a workflow: steps, each of which goes as far as it can without waiting, and a
+// durable wait after each, until what the workflow is about is final. It must be deterministic: it
+// branches on what its steps recorded only. The waits after a step that moved it start again from
+// the shortest. A payment, a refund and a payout change state a bounded number of times, so the
+// steps that wait are what Attempts bounds.
 func (w *Worker) run(ctx dbos.Context, input, want int, what string,
 	try attempting) (string, error) {
 	if input != want {
 		return "", fmt.Errorf("payflow: input of version %d, not %d", input, want)
 	}
-	version, idle := 1, 0 // a payment is opened at version 1; refunds and payouts stay there
+	idle := 0
 	var at found
 	for range w.cfg.Attempts {
 		last := at
@@ -402,9 +412,8 @@ func (w *Worker) run(ctx dbos.Context, input, want int, what string,
 			return "", err
 		case at.Final:
 			return at.Status, nil
-		case at.Version > version: // it moved: what comes next is due now
-			version, idle = at.Version, 0
-			continue
+		case at.Moved:
+			idle = 0
 		}
 		_, err = dbos.Recv[string](ctx, payments.Topic, w.cfg.wait(idle, at.Left))
 		if err != nil && !errors.Is(err, dbos.ErrTimeout) {
@@ -415,7 +424,7 @@ func (w *Worker) run(ctx dbos.Context, input, want int, what string,
 	return "", fmt.Errorf("payflow: %s is not final after %d attempts", what, w.cfg.Attempts)
 }
 
-// attempt is the one step of a workflow: try, in its turn and within its time.
+// attempt is a step of a workflow: try, in its turn.
 func (w *Worker) attempt(ctx context.Context, try attempting, last found) (found, error) {
 	// A shutdown ends the wait for a turn: DBOS records nothing of a step so interrupted, and the
 	// next worker makes it.
@@ -425,52 +434,86 @@ func (w *Worker) attempt(ctx context.Context, try attempting, last found) (found
 	case <-ctx.Done():
 		return found{}, ctx.Err()
 	}
-	ctx, cancel := context.WithTimeout(ctx, w.cfg.AttemptTimeout)
-	defer cancel()
 	return try(ctx, last)
 }
 
-// paying is an attempt at a payment: app.Payments.Attempt, with the work item the last attempt
-// left, or app.Payments.Begin until there is one. An item the application did not seal ends the
+// within is ctx bounded for one attempt.
+func (w *Worker) within(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, w.cfg.AttemptTimeout)
+}
+
+// paying is a step of a payment: app.Payments.Attempt, from the work item the last step left (or
+// app.Payments.Begin's until there is one), and again from the item each attempt returns while the
+// payment moves to a call that is due at once (secure, capture), so that a step ends final or
+// waiting. DBOS records the last item only: a step interrupted anywhere is made again from its
+// start, the first step by reading the payment again (Begin), any other from the item the step
+// before recorded, whose calls are asked again (under their keys, but for retrieve, which asks
+// nothing) and whose moves the database finds made (no news), so the step goes on from where the
+// payment stands. An item the application did not seal ends the
 // workflow (payments.ErrForged): nothing it says is asked.
 func (w *Worker) paying(in payments.WorkflowInput) attempting {
 	return func(ctx context.Context, last found) (found, error) {
-		var (
-			next payments.WorkItem
-			err  error
-		)
-		switch item := last.Item; {
-		case item != nil && (item.Tenant != in.Tenant || item.Payment != in.Payment):
-			// sealed, and of another payment than the workflow's: not this workflow's own
-			err = fmt.Errorf("%w: the workflow of payment %v of tenant %d has the item of %v of %d",
-				payments.ErrForged, in.Payment, in.Tenant, item.Payment, item.Tenant)
-		case item != nil:
-			next, err = w.payments.Attempt(ctx, *item)
-		default:
-			next, err = w.payments.Begin(ctx, in.Tenant, in.Payment)
+		item := last.Item
+		if item == nil {
+			bounded, cancel := w.within(ctx)
+			begun, err := w.payments.Begin(bounded, in.Tenant, in.Payment)
+			cancel()
+			if err != nil {
+				return found{}, w.unadvanced(ctx, in, err) // not read: the next step begins again
+			}
+			item = &begun
 		}
-		switch {
-		case errors.Is(err, app.ErrNotFound):
-			return found{}, fmt.Errorf("payflow: tenant %d has no payment %v: %w", in.Tenant,
-				in.Payment, err)
-		case errors.Is(err, payments.ErrForged):
-			return found{}, fmt.Errorf("payflow: %w", err)
-		case err != nil:
-			w.cfg.Logger.WarnContext(ctx, "payflow: the payment was not advanced",
-				"tenant", in.Tenant, "payment", in.Payment, "error", err)
+		from := item.Seq
+		for range runOfMoves {
+			if item.Tenant != in.Tenant || item.Payment != in.Payment {
+				// sealed, and of another payment than the workflow's: not this workflow's own
+				return found{}, fmt.Errorf("payflow: %w: the workflow of payment %v of tenant %d "+
+					"has the item of %v of %d", payments.ErrForged, in.Payment, in.Tenant,
+					item.Payment, item.Tenant)
+			}
+			bounded, cancel := w.within(ctx)
+			next, err := w.payments.Attempt(bounded, *item)
+			cancel()
+			if err := w.unadvanced(ctx, in, err); err != nil {
+				return found{}, err
+			}
+			moved := next.Seq > item.Seq
+			item = &next
+			// Anything else waits: for the provider (retrieve), for time or a notification, or
+			// is final (none).
+			due := next.Call == payments.CallSecure || next.Call == payments.CallCapture
+			if err != nil || !moved || !due {
+				break
+			}
 		}
-		if next.Version == 0 { // not even read: the next attempt begins again
-			return found{}, nil
-		}
-		return found{Status: string(next.Status), Version: next.Seq, Final: next.Status.Final(),
-			Left: next.Left(time.Now()), Item: &next}, nil
+		return found{Status: string(item.Status), Final: item.Status.Final(),
+			Moved: item.Seq > from, Left: item.Left(time.Now()), Item: item}, nil
 	}
+}
+
+// unadvanced is the error that ends the workflow of a payment an attempt failed with (there is no
+// such payment, or its item is forged), nil for any other, which it logs: the next attempt makes
+// that one again.
+func (w *Worker) unadvanced(ctx context.Context, in payments.WorkflowInput, err error) error {
+	switch {
+	case err == nil:
+	case errors.Is(err, app.ErrNotFound):
+		return fmt.Errorf("payflow: tenant %d has no payment %v: %w", in.Tenant, in.Payment, err)
+	case errors.Is(err, payments.ErrForged):
+		return fmt.Errorf("payflow: %w", err)
+	default:
+		w.cfg.Logger.WarnContext(ctx, "payflow: the payment was not advanced",
+			"tenant", in.Tenant, "payment", in.Payment, "error", err)
+	}
+	return nil
 }
 
 // refunding is an attempt at a refund: app.Payments.AdvanceRefund.
 func (w *Worker) refunding(in payments.RefundWorkflowInput) attempting {
 	return func(ctx context.Context, _ found) (found, error) {
-		r, err := w.payments.AdvanceRefund(ctx, in.Tenant, in.Refund)
+		bounded, cancel := w.within(ctx)
+		defer cancel()
+		r, err := w.payments.AdvanceRefund(bounded, in.Tenant, in.Refund)
 		if errors.Is(err, app.ErrNotFound) {
 			return found{}, fmt.Errorf("payflow: tenant %d has no refund %v: %w", in.Tenant,
 				in.Refund, err)
@@ -482,7 +525,7 @@ func (w *Worker) refunding(in payments.RefundWorkflowInput) attempting {
 		if r.Status == "" {
 			return found{}, nil
 		}
-		return found{Status: string(r.Status), Version: 1, Final: r.Status.Final()}, nil
+		return found{Status: string(r.Status), Final: r.Status.Final()}, nil
 	}
 }
 
@@ -491,7 +534,9 @@ func (w *Worker) refunding(in payments.RefundWorkflowInput) attempting {
 // failing needs a person.
 func (w *Worker) payingOut(in ledger.PayoutWorkflowInput) attempting {
 	return func(ctx context.Context, _ found) (found, error) {
-		out, err := w.payments.AdvancePayout(ctx, in.Tenant, in.Payout)
+		bounded, cancel := w.within(ctx)
+		defer cancel()
+		out, err := w.payments.AdvancePayout(bounded, in.Tenant, in.Payout)
 		if errors.Is(err, app.ErrNotFound) {
 			return found{}, fmt.Errorf("payflow: tenant %d has no payout %v: %w", in.Tenant,
 				in.Payout, err)
@@ -507,6 +552,6 @@ func (w *Worker) payingOut(in ledger.PayoutWorkflowInput) attempting {
 		if out.Status == "" {
 			return found{}, nil
 		}
-		return found{Status: string(out.Status), Version: 1, Final: out.Status.Final()}, nil
+		return found{Status: string(out.Status), Final: out.Status.Final()}, nil
 	}
 }

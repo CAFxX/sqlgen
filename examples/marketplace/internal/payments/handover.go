@@ -17,17 +17,19 @@ import (
 // The hand-over of a payment to the durable workflow that takes it (internal/payflow): the contract
 // between the checkout, which enqueues it (Ops.HandOver), and the worker, which runs it. Workflows
 // outlive deployments: a change of any of this, or of the workflow's steps, must still serve the
-// ones already enqueued (a new WorkflowName for an incompatible one).
+// ones already enqueued (a new WorkflowName for an incompatible one). The steps of v2 make every
+// move due at once, where those of the first made one: neither can replay what the other recorded,
+// so a workflow of the first name is no longer run, and reconciliation ends its payment.
 const (
-	WorkflowName = "marketplace.payment"
+	WorkflowName = "marketplace.payment.v2"
 	QueueName    = "payments"
 	// Topic is where a workflow is told that its payment moved.
 	Topic = "payment"
 )
 
 // WorkflowInput is all a payment's workflow is told: whose payment and which. The workflow's first
-// attempt reads the rest in the tenant's scope (app.Payments.Begin); each attempt then leaves the
-// work item of the next (WorkItem).
+// step reads the rest in the tenant's scope (app.Payments.Begin); each attempt then leaves the
+// work item of the next (WorkItem), and each step that of the next step.
 type WorkflowInput struct {
 	Version int               `json:"v"`
 	Tenant  platform.TenantID `json:"tenant"`

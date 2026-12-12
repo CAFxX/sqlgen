@@ -65,21 +65,16 @@ type taker interface {
 	Retrieve(ctx context.Context, payment platform.PublicID) (payments.Report, error)
 }
 
-// Begin is the first Attempt of a payment's workflow, which is told the payment's id alone: it
-// reads the payment in the tenant's scope, attempts its work item, and returns the sealed item of
-// the next attempt (the one read when nothing was recorded). ErrNotFound when the tenant has no
-// such payment.
+// Begin is the first work item of a payment's workflow, which is told the payment's id alone: the
+// payment as read in the tenant's scope, sealed for Attempt. It asks the provider nothing.
+// ErrNotFound when the tenant has no such payment.
 func (s *Payments) Begin(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (payments.WorkItem, error) {
 	in, err := s.read(ctx, tenant, id)
 	if err != nil {
 		return payments.WorkItem{}, err
 	}
-	item, err := s.items.Seal(payments.ItemOf(tenant, in, time.Now()))
-	if err != nil {
-		return payments.WorkItem{}, err
-	}
-	return s.attempts(ctx, item)
+	return s.items.Seal(payments.ItemOf(tenant, in, time.Now()))
 }
 
 // read reads the payment in the tenant's scope: ErrNotFound when it has none of that id.

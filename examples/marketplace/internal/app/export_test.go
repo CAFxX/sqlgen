@@ -42,13 +42,3 @@ func (s *Payments) Advance(ctx context.Context, tenant platform.TenantID,
 	}
 	return after, err
 }
-
-// ItemOf is the sealed work item of the payment as it is now.
-func (s *Payments) ItemOf(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (payments.WorkItem, error) {
-	in, err := s.read(ctx, tenant, id)
-	if err != nil {
-		return payments.WorkItem{}, err
-	}
-	return s.items.Seal(payments.ItemOf(tenant, in, time.Now()))
-}

@@ -133,7 +133,7 @@ var budgets = map[string]trips{
 	"Attempt: final":                   {},
 	"Attempt: forged item":             {},
 	"Begin: unknown payment":           {app: 1},
-	"Begin: authorize":                 {app: 2},
+	"Begin":                            {app: 1},
 	"Attempt: moved meanwhile":         {app: 2},
 	"AdvanceRefund: refunded":          {app: 2},
 	"AdvanceRefund: declined":          {app: 2},
@@ -167,18 +167,19 @@ var budgets = map[string]trips{
 	"Sweep: 10 shipments and 10 returns":      {app: 20, control: 2},
 	"PayOutAll: 5 marketplaces":               {app: 5, control: 1},
 
-	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step,
-	// 4 to complete, and 4 to send a message
+	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step
+	// (of a payment, a run of attempts that ends final or waiting), 4 to complete, and 4 to send a
+	// message
 	"DBOS: one poll of an idle queue":         {dbos: 4},
-	"workflow: checkout to captured":          {app: 5, dbos: 34},
-	"workflow: nothing to pay, to captured":   {app: 5, dbos: 34},
-	"workflow: checkout to waiting":           {app: 4, dbos: 35},
-	"workflow: notified to captured":          {app: 4, dbos: 34},
+	"workflow: checkout to captured":          {app: 5, dbos: 18},
+	"workflow: nothing to pay, to captured":   {app: 5, dbos: 18},
+	"workflow: checkout to waiting":           {app: 3, dbos: 27},
+	"workflow: notified to captured":          {app: 4, dbos: 26},
 	"workflow: notified again":                {app: 1, dbos: 4},
 	"workflow: notified without a workflow":   {app: 1, dbos: 3},
 	"workflow: canceled to refunded":          {app: 3, dbos: 18},
 	"workflow: 10 payouts":                    {app: 21, dbos: 126},
-	"workflow: no answer once, then captured": {app: 5, dbos: 64},
+	"workflow: no answer once, then captured": {app: 5, dbos: 48},
 	"workflow: gives up after 2 attempts":     {app: 2, dbos: 70},
 }
 
@@ -652,7 +653,7 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 	}
 	advance := func(row string, s sale, want payments.Status, fault error) {
 		t.Helper()
-		attempt(row, get(m.pay.ItemOf(ctx, m.Tenant, s.Payment))(t), want, fault)
+		attempt(row, get(m.pay.Begin(ctx, m.Tenant, s.Payment))(t), want, fault)
 	}
 
 	s := sell()
@@ -660,7 +661,7 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 	advance("Attempt: confirm", s, payments.Capturing, nil)
 	advance("Attempt: capture", s, payments.Captured, nil)
 	advance("Attempt: final", s, payments.Captured, nil)
-	forged := get(m.pay.ItemOf(ctx, m.Tenant, sell().Payment))(t)
+	forged := get(m.pay.Begin(ctx, m.Tenant, sell().Payment))(t)
 	forged.Payment = unknown
 	m.fails(t, "Attempt: forged item", payments.ErrForged, func() error {
 		_, err := m.pay.Attempt(ctx, forged)
@@ -671,23 +672,23 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 		return err
 	})
 	begun := sell()
-	m.fails(t, "Begin: authorize", nil, func() error {
+	m.fails(t, "Begin", nil, func() error {
 		got, err := m.pay.Begin(ctx, m.Tenant, begun.Payment)
-		if got.Status != payments.Authorized {
-			t.Errorf("begun: %s", got.Status)
+		if got.Status != payments.RequiresAuthorization || got.Call != payments.CallAuthorize {
+			t.Errorf("begun: %s, %s", got.Status, got.Call)
 		}
 		return err
 	})
 	// An item of a payment that moved since (a notification, another worker) is no news: the step
 	// goes on from the payment's own.
 	s = sell()
-	old := get(m.pay.ItemOf(ctx, m.Tenant, s.Payment))(t)
+	old := get(m.pay.Begin(ctx, m.Tenant, s.Payment))(t)
 	m.advance(t, s)
 	attempt("Attempt: moved meanwhile", old, payments.Capturing, nil)
 
 	// A provider that takes over a second to answer leaves the connection idle between the
 	// transactions that surround its call.
-	slow := get(m.pay.ItemOf(ctx, m.Tenant, sell().Payment))(t)
+	slow := get(m.pay.Begin(ctx, m.Tenant, sell().Payment))(t)
 	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
 		time.Sleep(pgxPingAfter + pgxPingAfter/10)
 		return fakepay.OK

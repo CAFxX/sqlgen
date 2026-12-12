@@ -2,6 +2,7 @@ package payflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"slices"
@@ -22,10 +23,12 @@ import (
 //	entering S   an attempt is about to begin, the payment being in state S
 //	calling O    the provider is about to be called (method O)
 //	answered O   the provider has done what it does, nothing of it recorded
-//	recorded S   the attempt committed state S, DBOS has not recorded the attempt
+//	recorded S   the attempt committed state S, DBOS has not recorded the step
 //
-// A worker can be stopped at any of them, which is every step boundary: what is before an attempt
-// and after the previous one's record is "entering".
+// A worker can be stopped at any of them, which is every step boundary and every point inside a
+// step: what is before a step and after the previous one's record is "entering", and a step that
+// makes several attempts passes "recorded S" and "entering S" between two of them, with nothing
+// of the first recorded by DBOS.
 type scenario struct {
 	name    string
 	path    []string
@@ -107,6 +110,7 @@ type run struct {
 	*scenario
 	id      platform.PublicID
 	stops   []string // not yet reached
+	stopped []string // all of them
 	reached chan struct{}
 	waiting bool // reached the first of stops, in this worker
 	faults  map[fakepay.Op][]fakepay.Fault
@@ -121,6 +125,24 @@ type harness struct {
 	// calls serialises the payouts' calls of the fake, calling being the one under way
 	calls   sync.Mutex
 	calling platform.PublicID
+	// keyed counts the calls of each method under each key, by payment
+	keyed map[platform.PublicID]map[fakepay.Op]map[string]int
+}
+
+// keying counts a call of the method under the key.
+func (h *harness) keying(id platform.PublicID, op fakepay.Op, key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.keyed == nil {
+		h.keyed = map[platform.PublicID]map[fakepay.Op]map[string]int{}
+	}
+	if h.keyed[id] == nil {
+		h.keyed[id] = map[fakepay.Op]map[string]int{}
+	}
+	if h.keyed[id][op] == nil {
+		h.keyed[id][op] = map[string]int{}
+	}
+	h.keyed[id][op][key]++
 }
 
 // at stops the calling attempt, when the payment's worker is to be stopped there, until the worker
@@ -138,6 +160,9 @@ func (h *harness) at(ctx context.Context, id platform.PublicID, point string) er
 		return nil
 	}
 	<-ctx.Done()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) { // AttemptTimeout, not the worker's Close
+		h.t.Errorf("payment %v timed out at %q rather than being stopped", id, point)
+	}
 	return ctx.Err()
 }
 
@@ -152,11 +177,10 @@ func (a advancing) Notify(ctx context.Context, tenant platform.TenantID, body []
 	return a.m.pay.Notify(ctx, tenant, body, signature)
 }
 
+// Begin has no points: it reads, and asks nothing.
 func (a advancing) Begin(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (payments.WorkItem, error) {
-	return a.step(ctx, id, payments.WorkItem{}, func(p *app.Payments) (payments.WorkItem, error) {
-		return p.Begin(ctx, tenant, id)
-	})
+	return a.m.pay.Begin(ctx, tenant, id)
 }
 
 func (a advancing) Attempt(ctx context.Context,
@@ -242,6 +266,7 @@ func (p provider) around(ctx context.Context, id platform.PublicID, op fakepay.O
 func (p provider) Authorize(ctx context.Context, key string, id platform.PublicID,
 	amount orders.Money) (payments.Report, error) {
 	return p.around(ctx, id, fakepay.Authorize, func() (payments.Report, error) {
+		p.keying(id, fakepay.Authorize, key)
 		return p.m.fake.Authorize(ctx, key, id, amount)
 	})
 }
@@ -249,6 +274,7 @@ func (p provider) Authorize(ctx context.Context, key string, id platform.PublicI
 func (p provider) Capture(ctx context.Context, key string, id platform.PublicID,
 	amount orders.Money) (payments.Report, error) {
 	return p.around(ctx, id, fakepay.Capture, func() (payments.Report, error) {
+		p.keying(id, fakepay.Capture, key)
 		return p.m.fake.Capture(ctx, key, id, amount)
 	})
 }
@@ -256,6 +282,7 @@ func (p provider) Capture(ctx context.Context, key string, id platform.PublicID,
 func (p provider) Void(ctx context.Context, key string,
 	id platform.PublicID) (payments.Report, error) {
 	return p.around(ctx, id, fakepay.Void, func() (payments.Report, error) {
+		p.keying(id, fakepay.Void, key)
 		return p.m.fake.Void(ctx, key, id)
 	})
 }
@@ -346,7 +373,8 @@ func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) str
 				stopping = append(stopping, r)
 			}
 		}
-		w := m.start(t, advancing{harness: h})
+		// An attempt held at its stop outlasts patience: only Close ends it.
+		w := m.start(t, advancing{harness: h}, func(c *Config) { c.AttemptTimeout = 2 * patience })
 		if len(stopping) == 0 {
 			for _, r := range runs {
 				got, err := end(w, r)
@@ -379,10 +407,11 @@ func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) str
 	}
 }
 
-// Whatever step boundary a worker is stopped at, the next one takes the payment to the state an
-// uninterrupted one would: the same events, the same effects on the order, its stock and coupon,
-// and at most one capture. All orders share the workers, so their workflows are also concurrent
-// and interrupted at points no case names.
+// Whatever step boundary or point inside a step a worker is stopped at, the next one takes the
+// payment to the state an uninterrupted one would: the same events, the same effects on the order,
+// its stock and coupon, and at most one capture; a worker stopped after the provider authorized or
+// captured makes the call again, under the same key. All orders share the workers, so their
+// workflows are also concurrent and interrupted at points no case names.
 func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
@@ -391,7 +420,7 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 	var runs []*run
 	for i := range scenarios {
 		for _, stops := range stopsOf(&scenarios[i], random) {
-			runs = append(runs, &run{scenario: &scenarios[i], stops: stops,
+			runs = append(runs, &run{scenario: &scenarios[i], stops: stops, stopped: stops,
 				faults: map[fakepay.Op][]fakepay.Fault{}})
 		}
 	}
@@ -427,6 +456,21 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 		}
 		if n := len(m.fake.Captures(r.id)); n > 1 || captured != (n == 1) {
 			t.Errorf("%s: %d captures", r.name, n)
+		}
+		// A worker stopped once the provider authorized or captured makes the call again, under
+		// the same key: nothing else tells what came of it. (A void that was not recorded may be
+		// learnt from a retrieve.)
+		for _, stop := range r.stopped {
+			op := fakepay.Op(strings.TrimPrefix(stop, "answered "))
+			keys := h.keyed[r.id][op]
+			if op != fakepay.Authorize && op != fakepay.Capture {
+				continue
+			}
+			for key, n := range keys {
+				if n < 2 {
+					t.Errorf("%s: %s asked %d times under %q", r.name, op, n, key)
+				}
+			}
 		}
 	}
 }

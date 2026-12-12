@@ -322,11 +322,11 @@ func (w *till) books(t testing.TB) (b books) {
 			FROM dbos.workflow_status w JOIN dbos.workflow_input n USING (workflow_uuid)
 			WHERE w.queue_name = 'payments' AND (
 				starts_with(w.workflow_uuid, 'pay:' || $1::bigint || ':')
-					AND w.name = 'marketplace.payment'
+					AND w.name = $3
 				OR starts_with(w.workflow_uuid, 'refund:' || $1::bigint || ':')
-					AND w.name = 'marketplace.refund'
+					AND w.name = $4
 				OR starts_with(w.workflow_uuid, 'payout:' || $1::bigint || ':')
-					AND w.name = 'marketplace.payout')),
+					AND w.name = $5)),
 		'payouts', (SELECT json_agg(json_build_object('id', p.public_id, 'seller', p.seller_id,
 				'number', p.number, 'amount', p.amount_minor, 'status', p.status) ORDER BY p.id)
 			FROM ledger.payouts p WHERE p.tenant_id = $1),
@@ -403,7 +403,8 @@ func (w *till) books(t testing.TB) (b books) {
 				(SELECT count(*) FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id
 					AND r.coupon_id = c.id AND r.returned_at IS NULL))
 			FROM pricing.coupons c WHERE c.tenant_id = $1 AND c.id = $2))`,
-		w.Tenant, w.coupon).Scan(&doc); err != nil {
+		w.Tenant, w.coupon, payments.WorkflowName, payments.RefundWorkflowName,
+		ledger.PayoutWorkflowName).Scan(&doc); err != nil {
 		t.Fatal(err)
 	}
 	if err := json.Unmarshal(doc, &b); err != nil {
@@ -1287,7 +1288,7 @@ func TestAnAuthorizationAskedForPastTheWindowIsGivenUp(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
-	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	item := get(w.pay.Begin(ctx, w.Tenant, s.Payment))(t)
 	w.overdue(t, s)
 	if item.CallAt(time.Now()) != payments.CallAuthorize {
 		t.Fatalf("the item asks to %s", item.CallAt(time.Now()))
@@ -1357,7 +1358,7 @@ func TestAForgedWorkItemAsksNothing(t *testing.T) {
 		calls++ // under the fake's lock
 		return fakepay.OK
 	})
-	sealed := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	sealed := get(w.pay.Begin(ctx, w.Tenant, s.Payment))(t)
 	sealedWith := func(version int, secret string) func(payments.WorkItem) payments.WorkItem {
 		k := get(payments.NewItemKey(version, []byte(secret+strings.Repeat(".", 32))))(t)
 		return func(i payments.WorkItem) payments.WorkItem { return get(k.Seal(i))(t) }
@@ -1435,7 +1436,7 @@ func TestAStaleAuthorizationOfAnEndedPaymentHoldsNothing(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
-	old := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	old := get(w.pay.Begin(ctx, w.Tenant, s.Payment))(t)
 	w.overdue(t, s)
 	if got := w.advance(t, s); got != payments.Expired {
 		t.Fatalf("given up as %s", got)
@@ -1456,7 +1457,7 @@ func TestAWorkItemReadByAClockBehindTheWorkersMovesNothing(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	s := w.sell(t, "", map[int]int64{0: 1})
-	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	item := get(w.pay.Begin(ctx, w.Tenant, s.Payment))(t)
 	item.At = item.At.Add(-time.Duration(item.LeftUs)*time.Microsecond - time.Second)
 	item = get(items.Seal(item))(t)
 	if item.CallAt(time.Now()) != payments.CallRetrieve {

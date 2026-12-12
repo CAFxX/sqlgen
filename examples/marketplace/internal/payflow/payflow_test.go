@@ -8,6 +8,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -16,9 +17,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dbos-inc/dbos-transact-golang/dbos"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
@@ -106,7 +107,7 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 			t.Fatalf("%v left of a window of %v", of, orders.PaymentWindow)
 		}
 		got := slices.Sorted(maps.Keys(recorded))
-		if !slices.Equal(got, []string{"Final", "Item", "Left", "Status", "Version"}) {
+		if !slices.Equal(got, []string{"Final", "Item", "Left", "Moved", "Status"}) {
 			t.Fatalf("an attempt recorded %v", recorded)
 		}
 	}
@@ -147,7 +148,7 @@ func TestANotificationWithoutAWorkflowIsHandled(t *testing.T) {
 	m.exec(t, `DELETE FROM dbos.workflow_status`)
 	w := m.start(t, nil)
 	// authorizes, and notifies
-	amount := get(get(m.pay.Begin(ctx, m.Tenant, id))(t).Amount())(t)
+	amount := get(get(m.pay.Attempt(ctx, get(m.pay.Begin(ctx, m.Tenant, id))(t)))(t).Amount())(t)
 	mail := m.fake.Mail()
 	if _, err := w.Notify(ctx, m.Tenant, mail[0].Body, "forged"); err == nil {
 		t.Fatal("a forged signature was accepted")
@@ -230,57 +231,52 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	}
 }
 
-// forging is the market's Payments, whose first attempt leaves the item forge makes of the
-// payment's own, as a step output written into DBOS's tables would: it asks nothing itself.
-type forging struct {
-	Payments
-	m     *market
-	forge func(t testing.TB, own payments.WorkItem) payments.WorkItem
-	t     testing.TB
-}
-
-func (f forging) Begin(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (payments.WorkItem, error) {
-	var reading payments.Reading
-	if err := f.m.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
-		reading = payments.In(p, tenant).Payment(id)
-		return nil
-	}); err != nil {
-		return payments.WorkItem{}, err
-	}
-	in, err := reading.Get()
-	if err != nil {
-		return payments.WorkItem{}, err
-	}
-	return f.forge(f.t, get(items.Seal(payments.ItemOf(tenant, in, time.Now())))(f.t)), nil
-}
-
-// A work item a workflow did not leave itself, changed or sealed for another payment, ends the
-// workflow before anything is asked; reconciliation, which reads the payment, still ends it.
+// A work item read back from DBOS's tables that the application did not seal as it is there,
+// changed or sealed for another payment, ends the workflow before anything is asked;
+// reconciliation, which reads the payment, still ends it.
 func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
+	m.calls(fakepay.Authorize, fakepay.Pend)
 	ids := m.orders(t, 3)
 	changed, theirs, another := ids[0], ids[1], ids[2]
-	m.exec(t, `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`,
-		payments.WorkflowID(m.Tenant, another)) // only its item is used
-	asked := m.calls(fakepay.Authorize, fakepay.OK)
-	forge := func(t testing.TB, own payments.WorkItem) payments.WorkItem {
-		if own.Payment == changed {
-			own.AmountMinor++
-			return own
-		}
-		own.Payment = another
-		return get(items.Seal(own))(t) // sealed, but of another payment
+	workflow := func(id platform.PublicID) string { return payments.WorkflowID(m.Tenant, id) }
+	hour := func(c *Config) { c.RetryFirst, c.RetryMax = time.Hour, time.Hour }
+	w := m.start(t, nil, hour)
+	for _, id := range ids {
+		m.waits(t, workflow(id))
 	}
-	w := m.start(t, forging{Payments: m.pay, m: m, t: t, forge: forge})
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// As a writer of DBOS's tables would: the amount of one item, the item of another payment in
+	// place of the other's, whose own workflow is then gone.
+	m.exec(t, `UPDATE dbos.operation_outputs SET output = jsonb_set(output::jsonb,
+			'{Item,amount_minor}', to_jsonb((output::jsonb #>> '{Item,amount_minor}')::bigint + 1))
+		WHERE workflow_uuid = $1 AND function_name = 'advance'`, workflow(changed))
+	m.exec(t, `UPDATE dbos.operation_outputs o SET output = jsonb_set(o.output::jsonb, '{Item}',
+			a.output::jsonb -> 'Item')
+		FROM dbos.operation_outputs a WHERE o.workflow_uuid = $1 AND a.workflow_uuid = $2
+			AND o.function_name = 'advance' AND a.function_name = 'advance'`,
+		workflow(theirs), workflow(another))
+	m.exec(t, `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`, workflow(another))
+	var asked atomic.Int64 // calls of any method
+	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		asked.Add(1)
+		return fakepay.OK
+	})
+	// recovered from what DBOS recorded, and woken for its next step
+	w = m.start(t, nil, hour)
 	for _, id := range []platform.PublicID{changed, theirs} {
-		_, err := ended(w, payments.WorkflowID(m.Tenant, id))
+		if err := dbos.Send(w.dbos, workflow(id), "wake", payments.Topic); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ended(w, workflow(id))
 		if err == nil || !strings.Contains(err.Error(), payments.ErrForged.Error()) {
 			t.Errorf("%v: ended with %v", id, err)
 		}
 	}
-	if n := asked(); n != 0 {
+	if n := asked.Load(); n != 0 {
 		t.Fatalf("%d calls", n)
 	}
 	for _, id := range []platform.PublicID{changed, theirs} {
@@ -289,7 +285,7 @@ func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 	m.start(t, nil, m.reconciling(t))
 	m.becomes(t, changed, "expired")
 	m.becomes(t, theirs, "expired")
-	if got := m.state(t, another).payment; got != "requires_authorization" {
+	if got := m.state(t, another).payment; got != "authorization_pending" {
 		t.Fatalf("the other payment is %s", got)
 	}
 }
@@ -343,14 +339,18 @@ func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 	}
 }
 
-// answering is a Payments of which only Begin is called.
+// answering is a Payments of which only Begin, which reads nothing, and Attempt are called.
 type answering struct {
 	Payments
 	attempt func(context.Context) (payments.WorkItem, error)
 }
 
-func (a answering) Begin(ctx context.Context, _ platform.TenantID,
-	_ platform.PublicID) (payments.WorkItem, error) {
+func (a answering) Begin(context.Context, platform.TenantID,
+	platform.PublicID) (payments.WorkItem, error) {
+	return payments.WorkItem{Version: payments.WorkItemVersion, Seq: 1}, nil
+}
+
+func (a answering) Attempt(ctx context.Context, _ payments.WorkItem) (payments.WorkItem, error) {
 	return a.attempt(ctx)
 }
 
@@ -414,6 +414,114 @@ func TestAttemptsTakeTurns(t *testing.T) {
 				t.Fatalf("stopped with %v, %d attempts", err, made)
 			}
 		})
+	}
+}
+
+// scripted is a Payments whose Begin and attempts answer what the test says, in turn.
+type scripted struct {
+	Payments
+	begun    error
+	answers  []answer
+	attempts int
+}
+
+type answer struct {
+	item payments.WorkItem
+	err  error
+}
+
+func (s *scripted) Begin(context.Context, platform.TenantID,
+	platform.PublicID) (payments.WorkItem, error) {
+	return s.item(1, payments.RequiresAuthorization, payments.CallAuthorize), s.begun
+}
+
+func (s *scripted) Attempt(context.Context, payments.WorkItem) (payments.WorkItem, error) {
+	a := s.answers[s.attempts]
+	s.attempts++
+	return a.item, a.err
+}
+
+// item is a work item of the payment of scriptedInput.
+func (*scripted) item(seq int, status payments.Status, call payments.Call) payments.WorkItem {
+	return payments.WorkItem{Version: payments.WorkItemVersion, Tenant: scriptedInput.Tenant,
+		Payment: scriptedInput.Payment, Seq: seq, Status: status, Call: call}
+}
+
+var scriptedInput = payments.WorkflowInput{Tenant: 3, Payment: platform.PublicID{3}}
+
+// A step of a payment attempts again while the payment moves to a call that is due at once, and
+// ends as soon as what comes next waits: the provider, time, a notification, or a failed attempt.
+// A workflow's own item of another payment, or no payment at all, ends the workflow.
+func TestAStepMakesTheMovesDueAtOnce(t *testing.T) {
+	t.Parallel()
+	var s scripted
+	authorized := s.item(2, payments.Authorized, payments.CallSecure)
+	capturing := s.item(3, payments.Capturing, payments.CallCapture)
+	captured := s.item(4, payments.Captured, payments.CallNone)
+	pending := s.item(2, payments.AuthorizationPending, payments.CallRetrieve)
+	unanswered := errors.New("no answer")
+	theirs := capturing
+	theirs.Payment = platform.PublicID{4}
+	for _, c := range []struct {
+		name     string
+		begun    error
+		answers  []answer
+		attempts int
+		want     found // without Left and Item, which are of the last item
+		err      error
+	}{
+		{name: "captured", answers: []answer{{authorized, nil}, {capturing, nil}, {captured, nil}},
+			attempts: 3, want: found{Status: "captured", Final: true, Moved: true}},
+		{name: "pending", answers: []answer{{pending, nil}}, attempts: 1,
+			want: found{Status: "authorization_pending", Moved: true}},
+		{name: "unanswered", answers: []answer{{s.item(1, payments.RequiresAuthorization,
+			payments.CallAuthorize), unanswered}}, attempts: 1,
+			want: found{Status: "requires_authorization"}},
+		{name: "moved, then unanswered", answers: []answer{{authorized, nil}, {capturing, nil},
+			{capturing, unanswered}}, attempts: 3, want: found{Status: "capturing", Moved: true}},
+		{name: "moved, and an error with it", answers: []answer{{capturing, app.ErrUnconfirmed}},
+			attempts: 1, want: found{Status: "capturing", Moved: true}},
+		{name: "a move too many", answers: []answer{{authorized, nil}, {capturing, nil},
+			{s.item(4, payments.Capturing, payments.CallCapture), nil}}, attempts: runOfMoves,
+			want: found{Status: "capturing", Moved: true}},
+		{name: "not read", begun: unanswered},
+		{name: "no payment", begun: app.ErrNotFound, err: app.ErrNotFound},
+		{name: "no longer a payment", answers: []answer{{authorized, app.ErrNotFound}},
+			attempts: 1, err: app.ErrNotFound},
+		{name: "forged", answers: []answer{{authorized, payments.ErrForged}}, attempts: 1,
+			err: payments.ErrForged},
+		{name: "the item of another payment", answers: []answer{{authorized, nil}, {theirs, nil}},
+			attempts: 2, err: payments.ErrForged},
+	} {
+		s := &scripted{begun: c.begun, answers: c.answers}
+		w := &Worker{cfg: Config{Logger: slog.New(slog.DiscardHandler)}, payments: s}
+		got, err := w.paying(scriptedInput)(t.Context(), found{})
+		if s.attempts != c.attempts {
+			t.Errorf("%s: %d attempts", c.name, s.attempts)
+		}
+		if c.err != nil {
+			if !errors.Is(err, c.err) || got.Item != nil {
+				t.Errorf("%s: %+v, %v", c.name, got, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if c.attempts == 0 {
+			if got != (found{}) {
+				t.Errorf("%s: %+v", c.name, got)
+			}
+			continue
+		}
+		last := c.answers[c.attempts-1].item
+		if got.Item == nil || !reflect.DeepEqual(*got.Item, last) {
+			t.Errorf("%s: left %+v", c.name, got.Item)
+		}
+		got.Item, got.Left = nil, 0
+		if got != c.want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
 }
 
