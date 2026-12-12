@@ -19,7 +19,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
@@ -231,29 +230,21 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	}
 }
 
-// forging is the market's Payments, whose Begin returns the item forge makes of the payment's own,
-// which the step attempts as it would one read back from DBOS's tables.
+// forging is the market's Payments, whose first attempt at each payment asks nothing and returns
+// the item forge makes of its own, unmoved: the step records it in DBOS's tables, and the next one
+// reads it back from there.
 type forging struct {
 	Payments
-	m     *market
-	forge func(t testing.TB, own payments.WorkItem) payments.WorkItem
-	t     testing.TB
+	forge  func(t testing.TB, own payments.WorkItem) payments.WorkItem
+	t      testing.TB
+	forged sync.Map // of the payments whose item was forged
 }
 
-func (f forging) Begin(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (payments.WorkItem, error) {
-	var reading payments.Reading
-	if err := f.m.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
-		reading = payments.In(p, tenant).Payment(id)
-		return nil
-	}); err != nil {
-		return payments.WorkItem{}, err
+func (f *forging) Attempt(ctx context.Context, item payments.WorkItem) (payments.WorkItem, error) {
+	if _, done := f.forged.LoadOrStore(item.Payment, true); done {
+		return f.Payments.Attempt(ctx, item)
 	}
-	in, err := reading.Get()
-	if err != nil {
-		return payments.WorkItem{}, err
-	}
-	return f.forge(f.t, get(items.Seal(payments.ItemOf(tenant, in, time.Now())))(f.t)), nil
+	return f.forge(f.t, item), nil
 }
 
 // A work item a workflow did not leave itself, changed or sealed for another payment, ends the
@@ -274,7 +265,7 @@ func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 		own.Payment = another
 		return get(items.Seal(own))(t) // sealed, but of another payment
 	}
-	w := m.start(t, forging{Payments: m.pay, m: m, t: t, forge: forge})
+	w := m.start(t, &forging{Payments: m.pay, t: t, forge: forge})
 	for _, id := range []platform.PublicID{changed, theirs} {
 		_, err := ended(w, payments.WorkflowID(m.Tenant, id))
 		if err == nil || !strings.Contains(err.Error(), payments.ErrForged.Error()) {
@@ -501,14 +492,17 @@ func TestAStepMakesTheMovesDueAtOnce(t *testing.T) {
 		s := &scripted{begun: c.begun, answers: c.answers}
 		w := &Worker{cfg: Config{Logger: slog.New(slog.DiscardHandler)}, payments: s}
 		got, err := w.paying(scriptedInput)(t.Context(), found{})
+		if s.attempts != c.attempts {
+			t.Errorf("%s: %d attempts", c.name, s.attempts)
+		}
 		if c.err != nil {
 			if !errors.Is(err, c.err) || got.Item != nil {
 				t.Errorf("%s: %+v, %v", c.name, got, err)
 			}
 			continue
 		}
-		if err != nil || s.attempts != c.attempts {
-			t.Errorf("%s: %d attempts, %v", c.name, s.attempts, err)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
 		}
 		if c.attempts == 0 {
 			if got != (found{}) {

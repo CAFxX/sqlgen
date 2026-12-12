@@ -956,11 +956,10 @@ The workflow is a loop of steps (`dbos.RunAsStep`) and waits. A step attempts th
 (`app.Payments.Begin`'s until there is one), and attempts again with the item each attempt returns while the payment
 moves to a call that is due at once (`authorized`: secure, `capturing`: capture): so a step ends with the payment
 final or waiting, for the provider (`authorization_pending`: retrieve), for time, or after an attempt that failed. A
-checkout is captured in one step, the read and three attempts (DBOS: 18 round trips, 34 when each attempt was a
-step), and a pending authorization goes to its wait without a step that asks at once what was just answered. The
-workflow returns when the payment is final; otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to 15m,
-from 1s again after a step that moved the payment, cut short when the payment window ends or when a notification
-arrives. `payflow.Worker.Notify` is
+checkout is captured in one step, the read and three attempts (DBOS: 18 round trips), and a pending authorization goes
+to its wait without a step that asks at once what was just answered. The workflow returns when the payment is final;
+otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to 15m, from 1s again after a step that moved the
+payment, cut short when the payment window ends or when a notification arrives. `payflow.Worker.Notify` is
 `app.Payments.Notify` followed, for a notification that moved the payment, by a durable message to its workflow, best
 effort: a lost one delays the workflow to the end of its wait. What a state means stays in `queueChange`: the workflow
 writes nothing of its own to the application's tables. It is not DBOS's transactional step (`RunAsTransaction`, which
@@ -974,21 +973,22 @@ cannot run sqlgen's statements: DOGFOOD D1) that makes this safe, but that `Atte
   and ends the payment in the state an uninterrupted one would have, with at most one capture and each call asked
   under one key (`TestAPaymentSurvivesAWorkerStoppedAnywhere`, which stops workers at each of those points of eight
   ways a payment goes, and `TestTwoWorkersOfOneExecutorTakeTheMoneyOnce`). DBOS records a step's last item only:
-  the step made again repeats its earlier calls under their keys, the provider answers them as before, the database
-  finds those moves made (no news), and the step goes on from where the payment stands;
+  the first step made again reads the payment again; any other repeats, from the item the step before recorded, its
+  earlier calls (under their keys, but for retrieve, which asks nothing), which the provider answers as before and
+  whose moves the database finds made (no news), and goes on from where the payment stands;
 - so an unpaid order gives back its coupon and stock once its window has ended and the provider answers.
 
 **Not guaranteed**: exactly-once calls to the provider (an interrupted or unanswered one is made again, under the same
-key, and so are the calls of an interrupted step before it, at most two); and that every workflow finishes its payment. A workflow gives up after 500 attempts (about five days of
-waiting) and ends in `ERROR`, the payment where it was; DBOS also stops one it has recovered 100 times, and ends one
-in `ERROR` if its own bookkeeping fails for good. Reconciliation (7.10) takes those payments on; the cases of 7.8 that
-need a person still do.
+key, and so are the calls of an interrupted step before it, at most two); and that every workflow finishes its
+payment. A workflow gives up after 500 steps (about five days of waiting) and ends in `ERROR`, the payment where it
+was; DBOS also stops one it has recovered 100 times, and ends one in `ERROR` if its own bookkeeping fails for good.
+Reconciliation (7.10) takes those payments on; the cases of 7.8 that need a person still do.
 
 **Operating it** (`payflow.Config`): the executor id must be stable across restarts, because only a worker of the same
 name recovers what one left pending (a retired name's workflows wait until a worker takes it again, their payments
 being reconciled meanwhile; a StatefulSet's ordinal is such a name). The application version is fixed, so that a
 deployment recovers its predecessor's workflows: a change of the workflow's steps that cannot replay them needs a new
-workflow name (or `dbos.Patch`), and `Start` refuses `DBOS__APPVERSION`. `Concurrency` (1000) bounds the attempts
+workflow name (or `dbos.Patch`), and `Start` refuses `DBOS__APPVERSION`. `Concurrency` (1000) bounds the steps
 under way, not the workflows: DBOS's own limit counts waiting ones too, so that abandoned checkouts would hold it for
 their whole window and later orders would expire without being authorized. So a worker takes every workflow that is
 enqueued when it looks, and its memory grows with the open payments. Limiting how many a client can open belongs to
@@ -1004,14 +1004,14 @@ payment in that tenant's scope, so an input that named another's payment finds n
 amount and window, nothing about the buyer or the order (the amount is the price of asking the provider without
 reading the payment first). The item is sealed with HMAC-SHA256 under a key of the application's configuration
 (`payments.ItemKey`, versioned in the item), which nothing the database's roles can read derives; every attempt
-verifies its item before it asks the provider anything, so an item written anywhere else, or changed, ends the workflow with nothing asked
-(`payments.ErrForged`, `TestAForgedWorkItemAsksNothing`); so does an item sealed for another payment than the
-workflow's. A sealed item can still be replayed: what it asks is asked again under the payment's idempotency key, so
-the provider must keep its keys longer than an item can be replayed (the workflow's life, at most `Attempts` waits).
-There is one key at a time: rotating it strands the items of the old one (their workflows end in error) until
-reconciliation, which reads the payments, ends them; accepted, as a rotation is rare and costs only a delay. The
-application role can read and write every tenant's rows of `dbos`, as it can choose any tenant's scope: a compromised
-application is not contained by either.
+verifies its item before it asks the provider anything, so an item written anywhere else, or changed, ends the
+workflow with nothing asked (`payments.ErrForged`, `TestAForgedWorkItemAsksNothing`); so does an item sealed for
+another payment than the workflow's. A sealed item can still be replayed: what it asks is asked again under the
+payment's idempotency key, so the provider must keep its keys longer than an item can be replayed (the workflow's
+life, at most `Attempts` waits). There is one key at a time: rotating it strands the items of the old one (their
+workflows end in error) until reconciliation, which reads the payments, ends them; accepted, as a rotation is rare and
+costs only a delay. The application role can read and write every tenant's rows of `dbos`, as it can choose any
+tenant's scope: a compromised application is not contained by either.
 
 ### 7.10 Reconciliation: what no workflow finishes
 

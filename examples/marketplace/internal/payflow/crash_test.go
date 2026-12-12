@@ -109,6 +109,7 @@ type run struct {
 	*scenario
 	id      platform.PublicID
 	stops   []string // not yet reached
+	stopped []string // all of them
 	reached chan struct{}
 	waiting bool // reached the first of stops, in this worker
 	faults  map[fakepay.Op][]fakepay.Fault
@@ -403,8 +404,9 @@ func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) str
 
 // Whatever step boundary or point inside a step a worker is stopped at, the next one takes the
 // payment to the state an uninterrupted one would: the same events, the same effects on the order,
-// its stock and coupon, at most one capture, and each method that acts asked under one key. All
-// orders share the workers, so their workflows are also concurrent and interrupted at points no case names.
+// its stock and coupon, at most one capture, and each method that acts asked under one key, again
+// when the worker was stopped after the provider authorized or captured. All orders share the workers, so their
+// workflows are also concurrent and interrupted at points no case names.
 func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
@@ -413,7 +415,7 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 	var runs []*run
 	for i := range scenarios {
 		for _, stops := range stopsOf(&scenarios[i], random) {
-			runs = append(runs, &run{scenario: &scenarios[i], stops: stops,
+			runs = append(runs, &run{scenario: &scenarios[i], stops: stops, stopped: stops,
 				faults: map[fakepay.Op][]fakepay.Fault{}})
 		}
 	}
@@ -453,6 +455,21 @@ func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 		for op, keys := range h.keyed[r.id] {
 			if len(keys) > 1 {
 				t.Errorf("%s: %s under the keys %v", r.name, op, keys)
+			}
+		}
+		// A worker stopped once the provider authorized or captured makes the call again, under
+		// the same key: nothing else tells what came of it. (A void that was not recorded may be
+		// learnt from a retrieve.)
+		for _, stop := range r.stopped {
+			op := fakepay.Op(strings.TrimPrefix(stop, "answered "))
+			keys := h.keyed[r.id][op]
+			if op != fakepay.Authorize && op != fakepay.Capture {
+				continue
+			}
+			for key, n := range keys {
+				if n < 2 {
+					t.Errorf("%s: %s asked %d times under %q", r.name, op, n, key)
+				}
 			}
 		}
 	}
