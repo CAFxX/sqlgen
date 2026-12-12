@@ -405,8 +405,8 @@ func restart(t *testing.T, m *market, h *harness, runs []*run, id func(*run) str
 // Whatever step boundary or point inside a step a worker is stopped at, the next one takes the
 // payment to the state an uninterrupted one would: the same events, the same effects on the order,
 // its stock and coupon, at most one capture, and each method that acts asked under one key, again
-// when the worker was stopped after the provider authorized or captured. All orders share the workers, so their
-// workflows are also concurrent and interrupted at points no case names.
+// when the worker was stopped after the provider authorized or captured. All orders share the
+// workers, so their workflows are also concurrent and interrupted at points no case names.
 func TestAPaymentSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
