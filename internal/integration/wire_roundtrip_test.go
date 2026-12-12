@@ -102,6 +102,11 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, s
 // measure returns the number of turns fn costs on established connections. It first runs a statement on each of
 // the two a call may hold at once (its transaction's, and the one a statement is prepared on), counting what the
 // test holds already, so that no measurement includes connection establishment (startup, authentication).
+//
+// It then takes those connections again without using them: when the statement's write was slow (a stalled CPU),
+// pgx left its background reader blocked on the socket, and pgxwire's check of a reused connection pings to end it
+// (pgconn.SyncConn, liveness.go). That check returns only once the reader stopped, so the ping, which belongs to
+// the warm-up, is paid here rather than by fn.
 func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -112,22 +117,28 @@ func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
 		warm = 1
 	}
 	conns := make([]*sql.Conn, warm)
-	for i := range conns {
-		var err error
-		if conns[i], err = db.Conn(ctx); err != nil {
-			t.Fatal(err)
+	cycle := func(use func(c *sql.Conn)) {
+		for i := range conns {
+			var err error
+			if conns[i], err = db.Conn(ctx); err != nil {
+				t.Fatal(err)
+			}
+			use(conns[i])
 		}
+		// Returned in reverse: the next cycle, and then fn, get the connections the pool would have handed out anyway.
+		for _, c := range slices.Backward(conns) {
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cycle(func(c *sql.Conn) {
 		var one int
-		if err := conns[i].QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
+		if err := c.QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil {
 			t.Fatal(err)
 		}
-	}
-	// Returned in reverse: fn gets the connection the pool would have handed out anyway.
-	for _, c := range slices.Backward(conns) {
-		if err := c.Close(); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
+	cycle(func(*sql.Conn) {})
 	if db.Stats().MaxIdleClosed != st.MaxIdleClosed {
 		t.Fatal("measure: the pool does not keep the connections it warmed: SetMaxIdleConns(2)")
 	}
@@ -279,6 +290,67 @@ func TestRealEngineWirePipelineTxIsOneRoundTrip(t *testing.T) {
 			if r[0].warmed < w.seqMin || r[0].firstSeen < w.seqMin {
 				t.Errorf("%s: the sequential baseline should cost at least %d turns, got first-seen=%d warmed=%d", w.name, w.seqMin, r[0].firstSeen, r[0].warmed)
 			}
+		}
+	})
+}
+
+// stallConn holds the first Write after each arming (armed bumped) for longer than pgx gives a write before it
+// starts its background reader (15 ms), and as long as the server takes to answer: that reader then reads the
+// answer before pgx stops it and stays blocked on the socket, as when the CPU stalls a write under load.
+type stallConn struct {
+	net.Conn
+	armed   *atomic.Int64
+	stalled atomic.Int64 // the arming whose Write was held
+}
+
+// NetConn returns the connection c stalls (pgxwire looks at its socket, see pgxwire.Connector).
+func (c *stallConn) NetConn() net.Conn { return c.Conn }
+
+func (c *stallConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if g := c.armed.Load(); c.stalled.Swap(g) != g {
+		time.Sleep(50 * time.Millisecond) // the fault injected: a write that took long
+	}
+	return n, err
+}
+
+// A write that pgx found slow leaves its background reader blocked on the socket, which pgxwire's check of a
+// reused connection ends with a ping (liveness.go). When that write is measure's warm-up, the ping is not the
+// measured unit's: measure leaves it out.
+func TestRealEngineMeasureExcludesTheSyncAfterASlowWarmUp(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isPG() {
+			t.Skip("PostgreSQL protocol only")
+		}
+		seedItems(t, db)
+		ctx := ctxT(t)
+		cfg, err := pgx.ParseConfig(e.dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turns, armed := new(atomic.Int64), new(atomic.Int64)
+		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return testdb.CountTurns(&stallConn{Conn: c, armed: armed}, func() { turns.Add(1) }), nil
+		}
+		wdb := sql.OpenDB(pgxwire.Connector(cfg))
+		wdb.SetMaxIdleConns(2)
+		t.Cleanup(func() { _ = wdb.Close() })
+		q := pgq.New(wdb)
+		defer q.Close()
+		run := func() {
+			if err := transferN(3).fn(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		measure(t, wdb, turns, run) // first-seen: the connections are made
+		armed.Add(1)                // the warm-up's write on each of them is held
+		if n := measure(t, wdb, turns, run); n != 1 {
+			t.Fatalf("a PipelineTx measured after a slow warm-up: %d turns, want 1", n)
 		}
 	})
 }
