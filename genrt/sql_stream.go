@@ -1451,20 +1451,13 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 		if why := op.gatedNeedsSequential(len(op.Input.BranchGates) > 0); why != "" {
 			return NotApplicable(FallbackStatement, "%s: %s", opLabel(op), why)
 		}
-		plain := !op.Decorators.IsAbort &&
-			!op.Decorators.guarded() &&
-			len(op.Input.BranchGates) == 0 &&
-			len(op.Input.ColPreds) == 0 &&
-			op.nRefs == 0
-		if plain {
+		if op.plain() {
 			if text, prepare, ok := cache.touch(op, dialect); ok {
-				op.SQL, op.Prepare = text, prepare
+				op.SQL, op.Prepare, op.renderedSQL = text, prepare, ""
 				continue
 			}
-			op.Prepare = 0
-		} else {
-			op.Prepare = cache.renderedHint(op)
 		}
+		op.Prepare, op.renderedSQL = 0, "" // until its text is final (hintRendered)
 		spans[i].render = true
 	}
 
@@ -1551,6 +1544,11 @@ func renderPipelineBatch(ctx context.Context, d paramDescriber, dialect Dialect,
 	}
 	if tr != nil {
 		lowerTries(tr, ops)
+	}
+	for i := range ops {
+		if spans[i].render { // its final text: lowerTries rewrites an Abort's
+			cache.hintRendered(&ops[i])
+		}
 	}
 	return nil
 }

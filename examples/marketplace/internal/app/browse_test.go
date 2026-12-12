@@ -5,8 +5,11 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/CAFxX/sqlgen"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -137,6 +140,49 @@ func TestPagesStayInsideTheMarketplace(t *testing.T) {
 			foreignProduct); !errors.Is(err, app.ErrNotFound) {
 			t.Errorf("a marketplace that does not exist: %v", err)
 		}
+	}
+}
+
+// Every statement of the product page runs rendered for its batch (an assertion, or the product's
+// id forwarded from the statement before it), and each is prepared on the page's second call and
+// only bound from then on (DOGFOOD 6): the server confirms each prepare once on the pool's one
+// connection, and a warm call writes under half the bytes of the first.
+func TestProductPageStatementsArePrepared(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	tn := d.Seeded(t)[0]
+	product := d.PublicID(t, "catalog.products", tn.Products[tn.ByCategory["bundles"][1]])
+	var last atomic.Pointer[sqlgen.Trace]
+	db, written := d.PlatformWritten(t, platform.RoleApp, true,
+		sqlgen.WithObserver(func(tr *sqlgen.Trace) { last.Store(tr) }))
+	a := app.New(db)
+	var sizes []int64
+	for call := range 3 {
+		before := written()
+		if _, err := a.ProductPage(ctx, tn.ID, product); err != nil {
+			t.Fatal(err)
+		}
+		sizes = append(sizes, written()-before)
+		tr := last.Load()
+		texts := map[string]bool{}
+		for _, st := range tr.Statements {
+			texts[st.SQL] = true
+			if st.Prepared != (call > 0) || st.Skipped {
+				t.Fatalf("call %d: %s prepared %v, skipped %v", call+1, st.Name, st.Prepared,
+					st.Skipped)
+			}
+		}
+		prepares, want := db.Stats().InbandPrepares, uint64(len(texts))
+		if call == 0 {
+			want = 0
+		}
+		if !tr.Wire || len(tr.Statements) < 10 || prepares != want {
+			t.Fatalf("call %d: wire %v, %d statements, %d texts, %d prepares", call+1, tr.Wire,
+				len(tr.Statements), len(texts), prepares)
+		}
+	}
+	if sizes[2]*2 >= sizes[0] {
+		t.Fatalf("bytes written per call: %v", sizes)
 	}
 }
 
