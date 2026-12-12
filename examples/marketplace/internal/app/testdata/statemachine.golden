@@ -1,0 +1,1821 @@
+# What one Advance of a payment, or one notification, does today.
+# Written by TestPaymentStateMachineGolden (payments_golden_test.go). Each case:
+#   the state the payment was brought to: overdue: its window has run out; lapsed: the hold of
+#   its stock has, and was swept (one: of the second seller only; unswept: not swept); free: the
+#   order costs nothing; coupon: it has one; split: two sellers; same stock: two lines of one
+#   | the provider's answer to the first call (state, money: same/less/more/usd/zero, provider
+#   payment: recorded/other/none; lost: no answer), to a later void unless the honest one, and
+#   the provider's name unless "fake"; or the notification delivered (twice: delivered again)
+#   calls:   what the provider was asked (# is the payment), in order
+#   got:     the state Advance returned, and its error; or what the delivery says
+#   stored:  what the database then has (v+: events added) of the payment and its order
+#   next:    what the next Advance asks when no call is answered, and the state it returns
+#   after:   what the database has after it, when it moved the payment
+requires_authorization | first: pending same recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: authorization_pending ok
+	stored: authorization_pending v+1 events: authorization_pending provider: fake/fresh order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+requires_authorization | first: pending less recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: pending more recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: pending usd recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: pending same none
+	calls: authorize payment:#:authorize 700 EUR
+	got: authorization_pending ok
+	stored: authorization_pending v+1 events: authorization_pending provider: fake/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+requires_authorization | first: authorized same recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: fake/fresh order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/fresh order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+requires_authorization | first: authorized less recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: authorized more recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: authorized usd recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: authorized same none
+	calls: authorize payment:#:authorize 700 EUR
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: fake/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/none order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+requires_authorization | first: declined same recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+requires_authorization | first: declined less recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: declined more recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: declined usd recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: declined same none
+	calls: authorize payment:#:authorize 700 EUR
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+requires_authorization | first: captured same recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: captured less recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: captured more recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: captured usd recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: captured same none
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: refunded same recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: voided zero recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization | first: voided same recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization | first: voided less recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization | first: voided usd recorded
+	calls: authorize payment:#:authorize 700 EUR
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization | first: voided zero none
+	calls: authorize payment:#:authorize 700 EUR
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization | first: none zero none
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | first: lost
+	calls: authorize payment:#:authorize 700 EUR
+	got: requires_authorization unanswered
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+authorization_pending | first: pending same recorded
+	calls: retrieve
+	got: authorization_pending ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: pending less recorded
+	calls: retrieve
+	got: authorization_pending ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: pending more recorded
+	calls: retrieve
+	got: authorization_pending ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: pending usd recorded
+	calls: retrieve
+	got: authorization_pending ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: pending same other
+	calls: retrieve
+	got: authorization_pending ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: pending same none
+	calls: retrieve
+	got: authorization_pending ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: authorized same recorded
+	calls: retrieve
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorization_pending | first: authorized less recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: authorized more recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: authorized usd recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: authorized same other
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: authorized same none
+	calls: retrieve
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorization_pending | first: declined same recorded
+	calls: retrieve
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+authorization_pending | first: declined less recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: declined more recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: declined usd recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: declined same other
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: declined same none
+	calls: retrieve
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+authorization_pending | first: captured same recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: captured less recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: captured more recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: captured usd recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: captured same other
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: captured same none
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: refunded same recorded
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: refunded same other
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: voided zero recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending | first: voided same recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending | first: voided less recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending | first: voided usd recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending | first: voided zero other
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending | first: voided zero none
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending | first: none zero none
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | first: lost
+	calls: retrieve
+	got: authorization_pending unanswered
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+capturing | first: pending same recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: pending less recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: pending more recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: pending usd recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: pending same other
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: pending same none
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: authorized same recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: authorized less recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: authorized more recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: authorized usd recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: authorized same other
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: authorized same none
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: declined same recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: declined less recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: declined more recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: declined usd recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: declined same other
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: declined same none
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: captured same recorded
+	calls: capture payment:#:capture 700 EUR
+	got: captured ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+capturing | first: captured less recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: captured more recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: captured usd recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: captured same other
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: captured same none
+	calls: capture payment:#:capture 700 EUR
+	got: captured ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+capturing | first: refunded same recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: refunded same other
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: voided zero recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: voided same recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: voided less recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: voided usd recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: voided zero other
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: voided zero none
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: none zero none
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: lost
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unanswered
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+authorized | first: lost
+	calls: none
+	got: capturing ok
+	stored: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+authorized split | first: lost
+	calls: none
+	got: capturing ok
+	stored: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 1400 EUR -> capturing unanswered
+authorized same stock | first: lost
+	calls: none
+	got: capturing ok
+	stored: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 1100 EUR -> capturing unanswered
+authorized lapsed | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+authorized lapsed | first: voided zero other
+	calls: void payment:#:void
+	got: authorized unconfirmed
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized lapsed | first: voided zero none
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+authorized lapsed | first: captured same recorded
+	calls: void payment:#:void
+	got: authorized unconfirmed
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized lapsed | first: pending same recorded
+	calls: void payment:#:void
+	got: authorized unconfirmed
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized lapsed | first: none zero none
+	calls: void payment:#:void
+	got: authorized unconfirmed
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized lapsed | first: lost
+	calls: void payment:#:void
+	got: authorized unanswered
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized split lapsed one | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: released expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+authorized split lapsed | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+authorized same stock lapsed | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+capturing split | first: captured same recorded
+	calls: capture payment:#:capture 1400 EUR
+	got: captured ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed confirmed coupon: none journals: 1 shipments: 2
+	next: none -> captured ok
+authorized lapsed unswept | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+requires_authorization free | first: lost
+	calls: none
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: free/payment order: placed holds: active coupon: redeemed journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: free/payment order: placed holds: confirmed coupon: redeemed journals: 0 shipments: 0
+authorized free | first: lost
+	calls: none
+	got: capturing ok
+	stored: capturing v+1 events: capture_started provider: free/recorded order: placed holds: confirmed coupon: redeemed journals: 0 shipments: 0
+	next: none -> captured ok
+	after: captured v+2 events: capture_started captured provider: free/recorded order: paid holds: confirmed coupon: redeemed journals: 0 shipments: 1
+capturing free | first: lost
+	calls: none
+	got: captured ok
+	stored: captured v+1 events: captured provider: free/recorded order: paid holds: confirmed coupon: redeemed journals: 0 shipments: 1
+	next: none -> captured ok
+captured free | first: lost
+	calls: none
+	got: captured ok
+	stored: captured v+0 events: none provider: free/recorded order: paid holds: confirmed coupon: redeemed journals: 0 shipments: 1
+	next: none -> captured ok
+authorized free lapsed | first: lost
+	calls: none
+	got: voided ok
+	stored: voided v+1 events: voided provider: free/recorded order: canceled holds: expired coupon: returned journals: 0 shipments: 0
+	next: none -> voided ok
+requires_authorization overdue | first: pending same recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: pending less recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: pending more recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: pending usd recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: pending same none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: authorized same recorded
+	calls: retrieve
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: fake/fresh order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/fresh order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+requires_authorization overdue | first: authorized less recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: authorized more recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: authorized usd recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: authorized same none
+	calls: retrieve
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: fake/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/none order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+requires_authorization overdue | first: declined same recorded
+	calls: retrieve
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+requires_authorization overdue | first: declined less recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: declined more recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: declined usd recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: declined same none
+	calls: retrieve
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+requires_authorization overdue | first: captured same recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: captured less recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: captured more recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: captured usd recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: captured same none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: refunded same recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: voided zero recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: voided same recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: voided less recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: voided usd recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: voided zero none
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: none zero none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: lost
+	calls: retrieve
+	got: requires_authorization unanswered
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+authorization_pending overdue | first: pending same recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: pending less recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: pending more recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: pending usd recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: pending same other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: pending same none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: authorized same recorded
+	calls: retrieve
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorization_pending overdue | first: authorized less recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: authorized more recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: authorized usd recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: authorized same other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: authorized same none
+	calls: retrieve
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorization_pending overdue | first: declined same recorded
+	calls: retrieve
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+authorization_pending overdue | first: declined less recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: declined more recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: declined usd recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: declined same other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: declined same none
+	calls: retrieve
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+authorization_pending overdue | first: captured same recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: captured less recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: captured more recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: captured usd recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: captured same other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: captured same none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: refunded same recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: refunded same other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: voided zero recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: voided same recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: voided less recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: voided usd recorded
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: voided zero other
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: voided zero none
+	calls: retrieve
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: none zero none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: lost
+	calls: retrieve
+	got: authorization_pending unanswered
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+capturing overdue | first: pending same recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: pending less recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: pending more recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: pending usd recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: pending same other
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: pending same none
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: authorized same recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: authorized less recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: authorized more recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: authorized usd recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: authorized same other
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: authorized same none
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: declined same recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: declined less recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: declined more recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: declined usd recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: declined same other
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: declined same none
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: captured same recorded
+	calls: capture payment:#:capture 700 EUR
+	got: captured ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+capturing overdue | first: captured less recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: captured more recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: captured usd recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: captured same other
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: captured same none
+	calls: capture payment:#:capture 700 EUR
+	got: captured ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+capturing overdue | first: refunded same recorded
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: refunded same other
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: voided zero recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: voided same recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: voided less recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: voided usd recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: voided zero other
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: voided zero none
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing overdue | first: none zero none
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing overdue | first: lost
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unanswered
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+authorized overdue | first: lost
+	calls: none
+	got: capturing ok
+	stored: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+authorized split overdue | first: lost
+	calls: none
+	got: capturing ok
+	stored: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 1400 EUR -> capturing unanswered
+authorized same stock overdue | first: lost
+	calls: none
+	got: capturing ok
+	stored: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 1100 EUR -> capturing unanswered
+authorized overdue lapsed | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+authorized overdue lapsed | first: voided zero other
+	calls: void payment:#:void
+	got: authorized unconfirmed
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized overdue lapsed | first: voided zero none
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+authorized overdue lapsed | first: captured same recorded
+	calls: void payment:#:void
+	got: authorized unconfirmed
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized overdue lapsed | first: pending same recorded
+	calls: void payment:#:void
+	got: authorized unconfirmed
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized overdue lapsed | first: none zero none
+	calls: void payment:#:void
+	got: authorized unconfirmed
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized overdue lapsed | first: lost
+	calls: void payment:#:void
+	got: authorized unanswered
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: expired coupon: none journals: 0 shipments: 0
+	next: void payment:#:void -> authorized unanswered
+authorized split overdue lapsed one | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: released expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+authorized split overdue lapsed | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+authorized same stock overdue lapsed | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+capturing split overdue | first: captured same recorded
+	calls: capture payment:#:capture 1400 EUR
+	got: captured ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed confirmed coupon: none journals: 1 shipments: 2
+	next: none -> captured ok
+authorized overdue lapsed unswept | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> voided ok
+requires_authorization free overdue | first: lost
+	calls: none
+	got: expired ok
+	stored: expired v+1 events: expired provider: free/none order: canceled holds: released coupon: returned journals: 0 shipments: 0
+	next: none -> expired ok
+authorized free overdue | first: lost
+	calls: none
+	got: capturing ok
+	stored: capturing v+1 events: capture_started provider: free/recorded order: placed holds: confirmed coupon: redeemed journals: 0 shipments: 0
+	next: none -> captured ok
+	after: captured v+2 events: capture_started captured provider: free/recorded order: paid holds: confirmed coupon: redeemed journals: 0 shipments: 1
+capturing free overdue | first: lost
+	calls: none
+	got: captured ok
+	stored: captured v+1 events: captured provider: free/recorded order: paid holds: confirmed coupon: redeemed journals: 0 shipments: 1
+	next: none -> captured ok
+captured free overdue | first: lost
+	calls: none
+	got: captured ok
+	stored: captured v+0 events: none provider: free/recorded order: paid holds: confirmed coupon: redeemed journals: 0 shipments: 1
+	next: none -> captured ok
+authorized free overdue lapsed | first: lost
+	calls: none
+	got: voided ok
+	stored: voided v+1 events: voided provider: free/recorded order: canceled holds: expired coupon: returned journals: 0 shipments: 0
+	next: none -> voided ok
+requires_authorization overdue | first: pending same recorded, void: voided zero other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/other order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: pending same recorded, void: voided zero none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: pending same recorded, void: captured same recorded
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: pending same recorded, void: pending same recorded
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: pending same recorded, void: none zero none
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: pending same recorded, void: lost
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unanswered
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: none zero none, void: voided zero other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/other order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: none zero none, void: voided zero none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: none zero none, void: captured same recorded
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: none zero none, void: pending same recorded
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: none zero none, void: none zero none
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: none zero none, void: lost
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unanswered
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: authorized less recorded, void: voided zero other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/other order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: authorized less recorded, void: voided zero none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+requires_authorization overdue | first: authorized less recorded, void: captured same recorded
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: authorized less recorded, void: pending same recorded
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: authorized less recorded, void: none zero none
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unconfirmed
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+requires_authorization overdue | first: authorized less recorded, void: lost
+	calls: retrieve; void payment:#:void
+	got: requires_authorization unanswered
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> requires_authorization unanswered
+authorization_pending overdue | first: pending same recorded, void: voided zero other
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: pending same recorded, void: voided zero none
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+authorization_pending overdue | first: pending same recorded, void: captured same recorded
+	calls: retrieve; void payment:#:void
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending overdue | first: pending same recorded, void: pending same recorded
+	calls: retrieve; void payment:#:void
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending overdue | first: pending same recorded, void: none zero none
+	calls: retrieve; void payment:#:void
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending overdue | first: pending same recorded, void: lost
+	calls: retrieve; void payment:#:void
+	got: authorization_pending unanswered
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+capturing | first: declined same recorded, void: voided zero other
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: declined same recorded, void: voided zero none
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: declined same recorded, void: captured same recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: declined same recorded, void: pending same recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: declined same recorded, void: none zero none
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: declined same recorded, void: lost
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unanswered
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: voided zero recorded, void: voided zero other
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: voided zero recorded, void: voided zero none
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+capturing | first: voided zero recorded, void: captured same recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: voided zero recorded, void: pending same recorded
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: voided zero recorded, void: none zero none
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: voided zero recorded, void: lost
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unanswered
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+requires_authorization | first: authorized same recorded, by acme
+	calls: authorize payment:#:authorize 700 EUR
+	got: authorized ok
+	stored: authorized v+1 events: authorized provider: acme/fresh order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: acme/fresh order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorization_pending | first: authorized same recorded, by acme
+	calls: retrieve
+	got: authorization_pending unconfirmed
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+capturing | first: captured same recorded, by acme
+	calls: capture payment:#:capture 700 EUR
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | first: declined same recorded, by acme
+	calls: capture payment:#:capture 700 EUR; void payment:#:void
+	got: capturing unconfirmed
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+requires_authorization coupon | first: declined same recorded
+	calls: authorize payment:#:authorize 800 EUR
+	got: declined ok
+	stored: declined v+1 events: declined provider: fake/fresh order: canceled holds: released coupon: returned journals: 0 shipments: 0
+	next: none -> declined ok
+requires_authorization coupon overdue | first: pending same recorded
+	calls: retrieve; void payment:#:void
+	got: expired ok
+	stored: expired v+1 events: expired provider: fake/fresh order: canceled holds: released coupon: returned journals: 0 shipments: 0
+	next: none -> expired ok
+authorized coupon lapsed | first: voided zero recorded
+	calls: void payment:#:void
+	got: voided ok
+	stored: voided v+1 events: voided provider: fake/recorded order: canceled holds: expired coupon: returned journals: 0 shipments: 0
+	next: none -> voided ok
+capturing coupon | first: declined same recorded
+	calls: capture payment:#:capture 800 EUR; void payment:#:void
+	got: failed ok
+	stored: failed v+1 events: failed provider: fake/recorded order: canceled holds: released coupon: returned journals: 0 shipments: 0
+	next: none -> failed ok
+capturing coupon | first: captured same recorded
+	calls: capture payment:#:capture 800 EUR
+	got: captured ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed coupon: redeemed journals: 1 shipments: 1
+	next: none -> captured ok
+captured | first: lost
+	calls: none
+	got: captured ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+expired | first: lost
+	calls: none
+	got: expired ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+declined | first: lost
+	calls: none
+	got: declined ok
+	stored: declined v+0 events: none provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+failed | first: lost
+	calls: none
+	got: failed ok
+	stored: failed v+0 events: none provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> failed ok
+requires_authorization | notified authorized same recorded
+	got: applied "" duplicate=false ok
+	stored: authorized v+1 events: authorized provider: fake/fresh order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/fresh order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+requires_authorization | notified authorized less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified authorized more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified authorized usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified authorized same other
+	got: applied "" duplicate=false ok
+	stored: authorized v+1 events: authorized provider: fake/other order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/other order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+requires_authorization | notified declined same recorded
+	got: applied "" duplicate=false ok
+	stored: declined v+1 events: declined provider: fake/fresh order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+requires_authorization | notified declined less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified declined more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified declined usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified declined same other
+	got: applied "" duplicate=false ok
+	stored: declined v+1 events: declined provider: fake/other order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+requires_authorization | notified captured same recorded
+	got: rejected "captured while requires_authorization" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified captured less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified captured more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified captured usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+requires_authorization | notified captured same other
+	got: rejected "captured while requires_authorization" duplicate=false ok
+	stored: requires_authorization v+0 events: none provider: none/none order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: authorize payment:#:authorize 700 EUR -> requires_authorization unanswered
+authorization_pending | notified authorized same recorded
+	got: applied "" duplicate=false ok
+	stored: authorized v+1 events: authorized provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorization_pending | notified authorized less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified authorized more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified authorized usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified authorized same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified declined same recorded
+	got: applied "" duplicate=false ok
+	stored: declined v+1 events: declined provider: fake/recorded order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> declined ok
+authorization_pending | notified declined less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified declined more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified declined usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified declined same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified captured same recorded
+	got: rejected "captured while authorization_pending" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified captured less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified captured more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified captured usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorization_pending | notified captured same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: authorization_pending v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: retrieve -> authorization_pending unanswered
+authorized | notified authorized same recorded
+	got: stale "" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified authorized less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified authorized more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified authorized usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified authorized same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified declined same recorded
+	got: stale "" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified declined less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified declined more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified declined usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified declined same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified captured same recorded
+	got: rejected "captured while authorized" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified captured less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified captured more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified captured usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+authorized | notified captured same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: authorized v+0 events: none provider: fake/recorded order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+1 events: capture_started provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+capturing | notified authorized same recorded
+	got: stale "" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified authorized less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified authorized more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified authorized usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified authorized same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified declined same recorded
+	got: stale "" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified declined less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified declined more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified declined usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified declined same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified captured same recorded
+	got: applied "" duplicate=false ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+capturing | notified captured less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified captured more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified captured usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+capturing | notified captured same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
+expired | notified authorized same recorded
+	got: stale "" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified authorized less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified authorized more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified authorized usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified authorized same other
+	got: stale "" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified declined same recorded
+	got: stale "" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified declined less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified declined more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified declined usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified declined same other
+	got: stale "" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified captured same recorded
+	got: rejected "captured while expired" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified captured less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified captured more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified captured usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+expired | notified captured same other
+	got: rejected "captured while expired" duplicate=false ok
+	stored: expired v+0 events: none provider: fake/none order: canceled holds: released coupon: none journals: 0 shipments: 0
+	next: none -> expired ok
+captured | notified authorized same recorded
+	got: stale "" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified authorized less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified authorized more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified authorized usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified authorized same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified declined same recorded
+	got: stale "" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified declined less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified declined more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified declined usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified declined same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified captured same recorded
+	got: stale "" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified captured less recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified captured more recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified captured usd recorded
+	got: rejected "another amount or currency" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+captured | notified captured same other
+	got: rejected "another provider payment" duplicate=false ok
+	stored: captured v+0 events: none provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+requires_authorization | notified authorized same recorded twice
+	got: applied "" duplicate=false ok, then applied "" duplicate=true ok
+	stored: authorized v+1 events: authorized provider: fake/fresh order: placed holds: active coupon: none journals: 0 shipments: 0
+	next: none -> capturing ok
+	after: capturing v+2 events: authorized capture_started provider: fake/fresh order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+capturing | notified captured same recorded twice
+	got: applied "" duplicate=false ok, then applied "" duplicate=true ok
+	stored: captured v+1 events: captured provider: fake/recorded order: paid holds: confirmed coupon: none journals: 1 shipments: 1
+	next: none -> captured ok
+capturing | notified captured less recorded twice
+	got: rejected "another amount or currency" duplicate=false ok, then rejected "another amount or currency" duplicate=true ok
+	stored: capturing v+0 events: none provider: fake/recorded order: placed holds: confirmed coupon: none journals: 0 shipments: 0
+	next: capture payment:#:capture 700 EUR -> capturing unanswered
