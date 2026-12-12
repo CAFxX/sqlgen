@@ -384,18 +384,15 @@ func myErrKind(err error) string {
 	return "other: " + err.Error()
 }
 
-// compareMyWireSeq (the sg_items table must exist: setupItems) runs sc in mode on the sequential fallback (plain pgx) and on the single-round-trip path
-// (pgxwire), each from the same fixture rows, and fails unless both observe the same myOutcome.
+// compareMyWireSeq (the sg_items table must exist: setupItems) runs sc in mode on the sequential fallback (plain
+// go-sql-driver) and on the single-round-trip path (mysqlwire), each from the same fixture rows, and fails unless
+// both observe the same myOutcome. The wire path runs it twice on one Queries: cold, then with its statements hot,
+// which mysqlwire runs as statements prepared on the connection where it prepares them (TiDB), so that both forms
+// of the batch are held to the sequential outcome.
 func compareMyWireSeq(t *testing.T, pr myPair, mode myRunMode, sc myScenario) {
 	t.Helper()
-	run := func(wire bool) myOutcome {
+	run := func(q *myq.Queries, wdb *sql.DB) myOutcome {
 		myResetFixture(t, pr.admin)
-		wdb := pr.seq
-		if wire {
-			wdb = pr.wire
-		}
-		q := myq.New(wdb)
-		defer q.Close()
 		ifs, report, err := mode.run(ctxT(t), wdb, q, sc)
 		o := myOutcome{State: mySnapshot(t, pr.admin), Err: myErrKind(err)}
 		for _, r := range ifs {
@@ -406,24 +403,32 @@ func compareMyWireSeq(t *testing.T, pr myPair, mode myRunMode, sc myScenario) {
 		if report != nil { // also after a failure: the futures must agree then too
 			o.Report = report()
 		}
-		st := q.CacheStats()
-		o.Stats = [2]uint64{st.WirePipelines, st.SequentialPipelines}
 		// the pool is reused by the next subtest: nothing may still hold a connection of it
 		if n := wdb.Stats().InUse; n != 0 {
-			t.Errorf("wire=%v: %d connections still in use after the run", wire, n)
+			t.Errorf("%d connections still in use after the run", n)
 		}
 		return o
 	}
-	seq, wire := run(false), run(true)
+	sq := myq.New(pr.seq)
+	defer sq.Close()
+	seq := run(sq, pr.seq)
+	wq := myq.New(pr.wire)
+	defer wq.Close()
+	cold := run(wq, pr.wire)
+	hot := run(wq, pr.wire)
 	t.Logf("sequential: %+v", seq)
-	t.Logf("wire:       %+v", wire)
-	if seq.Err != wire.Err || seq.State != wire.State || seq.Report != wire.Report || !slices.Equal(seq.Taken, wire.Taken) {
-		t.Fatalf("wire pipeline diverges from sequential fallback:\n  sequential %+v\n  wire       %+v", seq, wire)
+	t.Logf("wire:       %+v", cold)
+	for _, w := range []myOutcome{cold, hot} {
+		if seq.Err != w.Err || seq.State != w.State || seq.Report != w.Report || !slices.Equal(seq.Taken, w.Taken) {
+			t.Fatalf("wire pipeline diverges from sequential fallback:\n  sequential %+v\n  wire cold  %+v\n"+
+				"  wire hot   %+v", seq, cold, hot)
+		}
 	}
 	// the counters must tell the two paths apart, in a transaction the caller began too
-	wantWire := [2]uint64{1, 0}
-	if seq.Stats != [2]uint64{0, 1} || wire.Stats != wantWire {
-		t.Fatalf("CacheStats{Wire,Sequential}: sequential run %v, wire run %v (want %v)", seq.Stats, wire.Stats, wantWire)
+	if st, wt := sq.CacheStats(), wq.CacheStats(); st.WirePipelines != 0 || st.SequentialPipelines != 1 ||
+		wt.WirePipelines != 2 || wt.SequentialPipelines != 0 {
+		t.Fatalf("CacheStats{Wire,Sequential}: sequential run %d/%d, wire runs %d/%d (want 0/1, 2/0)",
+			st.WirePipelines, st.SequentialPipelines, wt.WirePipelines, wt.SequentialPipelines)
 	}
 }
 

@@ -142,7 +142,7 @@
 9 internal/integration/wire_my_cond_test.go
 27 internal/integration/wire_my_failure_test.go
 11 internal/integration/wire_my_guard_test.go
-24 internal/integration/wire_my_test.go
+21 internal/integration/wire_my_test.go
 22 internal/integration/wire_my_usertx_test.go
 4 internal/integration/wire_one_rows_test.go
 19 internal/integration/wire_pg_test.go
