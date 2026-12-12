@@ -1,7 +1,7 @@
 // Command testshard splits the tests of a module over CI jobs by their recorded cost.
 //
-//	testshard plan -dir internal/integration -durations scripts/durations.txt -shard 1/2   # a go test -run regex
-//	testshard record -dir internal/integration -parallel 4 job1.log job2.log ... > scripts/durations.txt
+//	testshard plan -dir internal/integration -durations scripts/test-durations-ENGINE.txt -shard 1/2   # a go test -run regex
+//	testshard record -dir internal/integration -parallel 4 job1.log job2.log ... > scripts/test-durations-ENGINE.txt
 //
 // Every test of the module (Test, Fuzz and Example functions, found in its sources) falls into exactly one
 // shard: the recorded ones longest first, each into the shard with the least cost so far, the others by a

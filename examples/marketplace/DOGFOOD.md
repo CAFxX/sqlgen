@@ -219,7 +219,7 @@ another when it is present. `{?Name: ...}` only adds. Workaround (`ChildCategori
 index on `parent_id` serves (harmless on a tree of 33 categories) and which has to be read twice to be believed.
 Proposed: `{?Name: ... | otherwise ...}`.
 
-### 13. On a pool of one connection a one-round-trip read takes three turns (low, documented)
+### 13. On a pool of one connection a one-round-trip read takes three turns (fixed, low)
 
 With `db.SetMaxOpenConns(1)` a warm product, category or front page took 3 turns instead of 1 (a cold product page 4
 instead of 2), counted with `testpg.Turns` on `pgxwire`. Cause: `flushWireConn` (`genrt/flush.go`) never

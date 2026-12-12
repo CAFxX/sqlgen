@@ -148,7 +148,7 @@ func (f sqlFamily) lex(out []condTok, s string) ([]condTok, error) {
 			}
 			ident := s[i:j]
 			if f.postgres { // PostgreSQL folds the ASCII letters of an unquoted name
-				ident = asciiLower(ident)
+				ident = lowerASCII(ident)
 			}
 			out, i = append(out, condTok{kind: ctWord, text: strings.ToLower(s[i:j]), ident: ident}), j
 		default:
@@ -206,15 +206,6 @@ func numberEnd(s string, i int) int {
 		}
 	}
 	return j
-}
-
-func asciiLower(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + 'a' - 'A'
-		}
-		return r
-	}, s)
 }
 
 // lexBlock appends the tokens of a parsed block: its text, one token per bound or generated fragment, and
