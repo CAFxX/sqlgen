@@ -222,10 +222,13 @@ func (d *DB) PlatformWithParam(tb testing.TB, role, name, value string) *platfor
 	return wired(tb, db)
 }
 
-// PlatformWritten is Platform on a pool whose connections count the bytes they write, which written reads,
-// and that prepares no statement when prepared is false (sqlgen.WithPrepared(false)): the two sides of the
-// measurement of what pgxwire's in-band prepared statements save (BenchmarkReadPages).
-func (d *DB) PlatformWritten(tb testing.TB, role string, prepared bool) (p *platform.DB, written func() int64) {
+// PlatformWritten is Platform on a pool whose connections count the bytes they write, which
+// written reads, and that prepares no statement when prepared is false
+// (sqlgen.WithPrepared(false)): the two sides of the measurement of what pgxwire's in-band
+// prepared statements save (BenchmarkPreparedReadPages).
+func (d *DB) PlatformWritten(
+	tb testing.TB, role string, prepared bool,
+) (p *platform.DB, written func() int64) {
 	tb.Helper()
 	var n atomic.Int64
 	db := d.open(tb, role, true, func(cfg *pgx.ConnConfig) {

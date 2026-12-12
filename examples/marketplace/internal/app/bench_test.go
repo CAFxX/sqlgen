@@ -82,11 +82,12 @@ func BenchmarkReadPages(b *testing.B) {
 	})
 }
 
-// BenchmarkPreparedReadPages measures what pgxwire's in-band prepared statements change on each of the shopper's
-// pages (DOGFOOD 6): the same page on two pools, one that prepares the hot statements and one that does not,
-// called in turn so that a load that drifts moves both alike. It reports, per page and pool, the median
-// duration of a call (prepared-ms, unprepared-ms) and the bytes the pool wrote per call (prepared-B,
-// unprepared-B), and the statements the first prepared (prepares).
+// BenchmarkPreparedReadPages measures what pgxwire's in-band prepared statements change on each of
+// the shopper's pages (DOGFOOD 6): the same page on two pools, one that prepares the hot
+// statements and one that does not, called in turn so that a load that drifts moves both alike.
+// It reports, per page and pool, the median duration of a call (prepared-ms, unprepared-ms) and
+// the bytes the pool wrote per call (prepared-B, unprepared-B), and the statements the first
+// prepared (prepares).
 func BenchmarkPreparedReadPages(b *testing.B) {
 	d := testpg.Get(b)
 	tn := d.Seeded(b)[0]
@@ -105,19 +106,26 @@ func BenchmarkPreparedReadPages(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	filters := []catalog.AttributeFilter{storage, system}
 	pages := map[string]func(a *app.App) error{
-		"product": func(a *app.App) error { _, err := a.ProductPage(ctx, tn.ID, product); return err },
+		"product": func(a *app.App) error {
+			_, err := a.ProductPage(ctx, tn.ID, product)
+			return err
+		},
 	}
 	for name, params := range map[string]search.Params{
 		"home":     {},
 		"category": {Category: &electronics, Sort: search.PriceLowToHigh},
-		"filtered": {Category: &electronics, MinPrice: &price, Attributes: []catalog.AttributeFilter{storage, system}},
+		"filtered": {Category: &electronics, MinPrice: &price, Attributes: filters},
 	} {
 		r, err := search.NewRequest(params)
 		if err != nil {
 			b.Fatal(err)
 		}
-		pages["search/"+name] = func(a *app.App) error { _, err := a.Search(ctx, tn.ID, r); return err }
+		pages["search/"+name] = func(a *app.App) error {
+			_, err := a.Search(ctx, tn.ID, r)
+			return err
+		}
 	}
 	type side struct {
 		db      *platform.DB
@@ -145,7 +153,8 @@ func BenchmarkPreparedReadPages(b *testing.B) {
 					s.sent += s.written() - before
 				}
 			}
-			// A statement is sent unprepared by its first use, prepared by its second, and only bound after that.
+			// A statement is sent unprepared by its first use, prepared by its second, and only
+			// bound after that.
 			for range 3 {
 				call(sides[0], false)
 				call(sides[1], false)

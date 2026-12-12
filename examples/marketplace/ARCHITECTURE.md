@@ -704,8 +704,8 @@ Planning and execution are the sums over the page's statements of `EXPLAIN (ANAL
 and rewriting are not included). The two elapsed times are medians of 61 runs: one pipeline on the wire path, and the
 same code on plain `database/sql` with pgx's statement cache. Allocations are `BenchmarkReadPages`. The front page's
 execution is mostly the facets over the whole catalog: they grow with the marketplace, and a large one would need the
-projections of stage 6. The pipeline column was measured before `pgxwire` prepared hot statements, which cuts the filtered
-search to 8 ms and the category page to 8.5 ms on the same data (DOGFOOD 6).
+projections of stage 6. The pipeline column was measured before `pgxwire` prepared hot statements, which cuts the
+filtered search to 8 ms and the category page to 8.5 ms on the same data (DOGFOOD 6).
 
 What a read costs must not depend on what the planner has been told. A marketplace that went on sale after the last
 `ANALYZE` (or in a database never analyzed) is, to the planner, one row per table, and with one row it re-runs a whole
