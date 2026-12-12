@@ -311,6 +311,7 @@ func (c *mockConn) noteHint(ctx context.Context) {
 	if h > 0 {
 		c.cfg.hinted.Add(1)
 		c.cfg.hint.Store(int64(h))
+		NoteInbandPrepare(ctx) // as a driver that prepares a hot statement in-band does
 	}
 }
 

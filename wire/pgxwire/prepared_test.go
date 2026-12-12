@@ -140,7 +140,7 @@ func hotKV(t *testing.T, db *sql.DB, limit int) *kv {
 }
 
 // The first use sends the statement unprepared, the second prepares it and the third only binds it: one turn
-// each, and fewer bytes once prepared.
+// each, and fewer bytes once prepared. CacheStats.InbandPrepares counts the one prepare.
 func TestHotStatementsArePreparedInBand(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
@@ -169,7 +169,7 @@ func TestHotStatementsArePreparedInBand(t *testing.T) {
 }
 
 // Under a bound of one, two statements taking turns are each prepared in turn: the other is closed in the same
-// write, and every call takes one turn.
+// write, and every call takes one turn. Every call but the first two (cold) prepares, and InbandPrepares counts it.
 func TestHotStatementsUnderABoundOfOne(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {

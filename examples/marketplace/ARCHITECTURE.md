@@ -704,7 +704,8 @@ Planning and execution are the sums over the page's statements of `EXPLAIN (ANAL
 and rewriting are not included). The two elapsed times are medians of 61 runs: one pipeline on the wire path, and the
 same code on plain `database/sql` with pgx's statement cache. Allocations are `BenchmarkReadPages`. The front page's
 execution is mostly the facets over the whole catalog: they grow with the marketplace, and a large one would need the
-projections of stage 6. Planning on every flush is what keeps the filtered search from gaining much (DOGFOOD 6).
+projections of stage 6. The pipeline column was measured before `pgxwire` prepared hot statements, which cuts the
+filtered search to 8 ms and the category page to 8.5 ms on the same data (DOGFOOD 6).
 
 What a read costs must not depend on what the planner has been told. A marketplace that went on sale after the last
 `ANALYZE` (or in a database never analyzed) is, to the planner, one row per table, and with one row it re-runs a whole
@@ -1269,9 +1270,9 @@ client of the modules, not a shortcut around them.
   kept balance waits for a measured need. A run looks at every seller ever owed something, and stops at
   `app.MaxRunPages` pages of them (7.13).
 - **A seller whose payouts keep failing** is tried by every run, each logged at Error; there is no backoff or block.
-- **Plan caching on the wire path**: the single-round-trip path plans every statement every time (7.5). Either sqlgen
-  adds prepared-statement reuse to `pgxwire`, or the heaviest reads become plain prepared queries inside a
-  tenant-scoped transaction.
+- **Plan caching of rendered statements**: `pgxwire` prepares the statements that run plain, but one that only ever
+  runs rendered for the batch (every statement of the product page: assertions, forwarded values) is planned every
+  time (DOGFOOD 6).
 - **Per-tenant settings schema**: `tenants.settings` stores JSON by key; a typed registry of known keys (with defaults
   and validation) is worth adding with the first module that reads one.
 - **RLS for views**: if a module ever exposes a database view instead of a `sqlgen.Query`, it must be

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -219,6 +220,37 @@ func (d *DB) PlatformWithParam(tb testing.TB, role, name, value string) *platfor
 	tb.Helper()
 	db := d.open(tb, role, true, func(cfg *pgx.ConnConfig) { cfg.RuntimeParams[name] = value })
 	return wired(tb, db)
+}
+
+// PlatformWritten is Platform on a pool whose connections count the bytes they write, which
+// written reads, and that prepares no statement when prepared is false
+// (sqlgen.WithPrepared(false)): the two sides of the measurement of what pgxwire's in-band
+// prepared statements save (BenchmarkPreparedReadPages).
+func (d *DB) PlatformWritten(
+	tb testing.TB, role string, prepared bool,
+) (p *platform.DB, written func() int64) {
+	tb.Helper()
+	var n atomic.Int64
+	db := d.open(tb, role, true, func(cfg *pgx.ConnConfig) {
+		dial := cfg.DialFunc
+		cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := dial(ctx, network, addr)
+			return writeCounter{c, &n}, err
+		}
+	})
+	p = platform.New(db, sqlgen.WithWire(sqlgen.WireRequired), sqlgen.WithPrepared(prepared))
+	tb.Cleanup(func() { p.Close() })
+	return p, n.Load
+}
+
+type writeCounter struct {
+	net.Conn
+	n *atomic.Int64
+}
+
+func (c writeCounter) Write(b []byte) (int, error) {
+	c.n.Add(int64(len(b)))
+	return c.Conn.Write(b)
 }
 
 // PlatformBoundingWork is the application's Platform on sessions that may keep only a little of a
