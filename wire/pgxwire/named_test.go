@@ -198,7 +198,10 @@ func connectTo(t testing.TB, ctx context.Context, cfg *pgx.ConnConfig) *conn {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = dc.Close() })
-	return dc.(*conn)
+	c := dc.(*conn)
+	// The bookkeeping is the same against every server: CockroachDB's, which Connect leaves unnamed, is checked too.
+	c.named.unnamed = false
+	return c
 }
 
 func fakeModelEnv(t *testing.T, ctx context.Context, limit int) *stmtModelEnv {
@@ -561,7 +564,7 @@ func TestNamedFailedParseAfterACloseIsNotConfirmed(t *testing.T) {
 // its own Close precedes its Parse.
 func TestNamedClosingNameTakenBack(t *testing.T) {
 	t.Parallel()
-	s := newNamedStmts()
+	s := newNamedStmts(false)
 	s.begin()
 	const a, b = "SELECT a", "SELECT b"
 	s.closeFailed(s.nameOf(a), s.nameOf(b))
@@ -570,6 +573,21 @@ func TestNamedClosingNameTakenBack(t *testing.T) {
 	}
 	if got := s.takeClosing(); !slices.Equal(got, []string{s.nameOf(b)}) || s.closing != nil {
 		t.Fatalf("closing %v, left %v", got, s.closing)
+	}
+}
+
+// A connection that prepares nothing (CockroachDB's) sends every statement unnamed, however hot, and holds nothing.
+func TestUnnamedPreparesNothing(t *testing.T) {
+	t.Parallel()
+	s := newNamedStmts(true)
+	for range 3 {
+		s.begin()
+		if name, parse := s.plan("SELECT a", 4, 0); name != "" || parse {
+			t.Fatalf("plan: %q %v", name, parse)
+		}
+	}
+	if len(s.byText) != 0 || len(s.byName) != 0 || s.takeClosing() != nil {
+		t.Fatalf("holds %v %v", s.byText, s.byName)
 	}
 }
 
