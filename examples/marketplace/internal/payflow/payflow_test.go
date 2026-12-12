@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"math"
@@ -105,7 +106,7 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 			t.Fatalf("%v left of a window of %v", of, orders.PaymentWindow)
 		}
 		got := slices.Sorted(maps.Keys(recorded))
-		if !slices.Equal(got, []string{"Final", "Left", "Status", "Version"}) {
+		if !slices.Equal(got, []string{"Final", "Item", "Left", "Status", "Version"}) {
 			t.Fatalf("an attempt recorded %v", recorded)
 		}
 	}
@@ -145,7 +146,8 @@ func TestANotificationWithoutAWorkflowIsHandled(t *testing.T) {
 	id := m.order(t)
 	m.exec(t, `DELETE FROM dbos.workflow_status`)
 	w := m.start(t, nil)
-	amount := get(m.pay.Advance(ctx, m.Tenant, id))(t).Amount // authorizes, and notifies
+	// authorizes, and notifies
+	amount := get(get(m.pay.Attempt(ctx, m.item(t, id)))(t).Amount())(t)
 	mail := m.fake.Mail()
 	if _, err := w.Notify(ctx, m.Tenant, mail[0].Body, "forged"); err == nil {
 		t.Fatal("a forged signature was accepted")
@@ -183,8 +185,9 @@ func TestTheWorkflowGivesUpAfterItsAttempts(t *testing.T) {
 	}
 }
 
-// What a workflow is told cannot reach past the marketplace it names (the payment is read in that
-// tenant's scope), and an input of another version is not guessed at.
+// What a workflow is told cannot reach past the marketplace it names (the payment is judged in that
+// tenant's scope), and an input of another version, or one no attempt could have left, is not
+// guessed at.
 func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
@@ -192,14 +195,17 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	id := m.order(t)
 	other := m.d.NewTenant(t)
 	m.exec(t, `DELETE FROM dbos.workflow_status`) // the order's own would take it
-	enqueue := func(workflow string, version int, tenant platform.TenantID) {
+	enqueue := func(workflow string, change func(*payments.WorkItem)) {
+		item := m.item(t, id)
+		change(&item)
 		m.exec(t, `SELECT dbos.enqueue_workflow(workflow_name => $1, queue_name => $2,
-				positional_args => ARRAY[json_build_object('v', $3::int, 'tenant', $4::bigint,
-					'payment', $5::uuid)], workflow_id => $6)`, payments.WorkflowName,
-			payments.QueueName, version, tenant, id, workflow)
+				positional_args => ARRAY[$3::json], workflow_id => $4)`, payments.WorkflowName,
+			payments.QueueName, string(get(json.Marshal(item))(t)), workflow)
 	}
-	enqueue("another tenant's", payments.WorkflowInputVersion, other)
-	enqueue("another version", payments.WorkflowInputVersion+1, m.Tenant)
+	enqueue("another tenant's", func(i *payments.WorkItem) { i.Tenant = other })
+	enqueue("another version", func(i *payments.WorkItem) { i.Version++ })
+	enqueue("a call no item asks", func(i *payments.WorkItem) { i.Call = payments.CallVoid })
+	enqueue("money no payment has", func(i *payments.WorkItem) { i.Currency = "" })
 	// as the payment's, under another name
 	enqueueAs := func(name, of, workflow string, version int) {
 		m.exec(t, `SELECT dbos.enqueue_workflow(workflow_name => $1, queue_name => $2,
@@ -214,16 +220,21 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	enqueueAs(ledger.PayoutWorkflowName, "payout", "a payout there is none of",
 		payments.WorkflowInputVersion)
 	w := m.start(t, nil)
+	newer := fmt.Sprintf("input of version %d", payments.WorkflowInputVersion+1)
 	for workflow, why := range map[string]string{"another tenant's": "has no payment",
-		"another version":             "input of version 2",
+		"another version":             newer,
+		"a call no item asks":         `asking "void"`,
+		"money no payment has":        "work item of payment",
 		"a refund there is none of":   "has no refund",
-		"a refund of another version": "input of version 2",
+		"a refund of another version": newer,
 		"a payout there is none of":   "has no payout"} {
 		if _, err := ended(w, workflow); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s: ended with %v", workflow, err)
 		}
 	}
-	if got := m.state(t, id); got.payment != "requires_authorization" || asked() != 0 {
+	// The work item is trusted as DBOS is, and asks without a read: the item of another tenant's
+	// payment makes its call (under the payment's own key), and the database's refusal ends it.
+	if got := m.state(t, id); got.payment != "requires_authorization" || asked() != 1 {
 		t.Fatalf("%+v, %d calls", got, asked())
 	}
 }
@@ -277,18 +288,22 @@ func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 	}
 }
 
-// answering is a Payments of which only Advance is called.
+// answering is a Payments of which only Attempt is called.
 type answering struct {
 	Payments
-	advance func(context.Context) (payments.Intent, error)
+	attempt func(context.Context) (payments.WorkItem, error)
 }
 
-func (a answering) Advance(ctx context.Context, _ platform.TenantID,
-	_ platform.PublicID) (payments.Intent, error) {
-	return a.advance(ctx)
+func (a answering) Attempt(ctx context.Context, _ payments.WorkItem) (payments.WorkItem, error) {
+	return a.attempt(ctx)
 }
 
 // Concurrency bounds the attempts under way, and the wait for a turn is none of an attempt's time.
+// firstItem is a work item as Ops.HandOver writes it.
+var firstItem = payments.WorkItem{Version: payments.WorkflowInputVersion, Seq: 1,
+	Status: payments.RequiresAuthorization, Call: payments.CallAuthorize, AmountMinor: 100,
+	Currency: "EUR"}
+
 // A shutdown ends that wait with nothing attempted.
 func TestAttemptsTakeTurns(t *testing.T) {
 	t.Parallel()
@@ -308,7 +323,7 @@ func TestAttemptsTakeTurns(t *testing.T) {
 			}
 			w := &Worker{cfg: Config{AttemptTimeout: time.Minute},
 				turns: make(chan struct{}, bound)}
-			w.payments = answering{advance: func(ctx context.Context) (payments.Intent, error) {
+			w.payments = answering{attempt: func(ctx context.Context) (payments.WorkItem, error) {
 				deadline, _ := ctx.Deadline()
 				if has := time.Until(deadline); has != time.Minute {
 					t.Errorf("an attempt began with %v of its minute", has)
@@ -316,12 +331,13 @@ func TestAttemptsTakeTurns(t *testing.T) {
 				count(1)
 				defer count(-1)
 				time.Sleep(40 * time.Second) // of the bubble's clock
-				return payments.Intent{Version: 1, Left: time.Second}, nil
+				return payments.WorkItem{Seq: 1, LeftUs: time.Second.Microseconds(),
+					At: time.Now()}, nil
 			}}
 			var all sync.WaitGroup
 			for range attempts {
 				all.Go(func() {
-					at, err := w.attempt(t.Context(), w.paying(payments.WorkflowInput{}))
+					at, err := w.attempt(t.Context(), w.paying(firstItem), found{})
 					if err != nil || at.Left != time.Second {
 						t.Errorf("found %+v, %v", at, err)
 					}
@@ -338,7 +354,7 @@ func TestAttemptsTakeTurns(t *testing.T) {
 			stopping, stop := context.WithCancel(t.Context())
 			stopped := make(chan error)
 			go func() {
-				_, err := w.attempt(stopping, w.paying(payments.WorkflowInput{}))
+				_, err := w.attempt(stopping, w.paying(firstItem), found{})
 				stopped <- err
 			}()
 			synctest.Wait()

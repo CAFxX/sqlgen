@@ -5,9 +5,10 @@
 // Payments are event sourced: the events are the authoritative history and the intent is their
 // projection (Replay), written together by the module's one statement that changes a payment
 // (Ops.Move). The states and what may follow each are the table below; a state is left once and
-// never returned to, so that the check of the current state is all the concurrency control a change
-// needs: of two workers, or a worker and a notification, that make the same change, one does and
-// the other is refused (Stale).
+// never returned to. What an answer of the provider means is decided in SQL where the payment
+// stands, under its lock (Ops.Observe, Seen), and the move checks the state again: of two workers,
+// or a worker and a notification, that make the same change, one does and the other's answer is no
+// news (Seen.Stale) or refused (Stale).
 //
 //	requires_authorization -> authorization_pending -> authorized -> capturing -> captured
 //	           |                        |                   |            `-----> failed
@@ -197,10 +198,29 @@ type Intent struct {
 	// Left is what remained of the payment window when it was read, by the database's clock, which
 	// alone decides when the window ends: not positive once it has.
 	Left time.Duration
+	// Next is what the next attempt at the payment asks: CallNone once it is final.
+	Next Call
+	// Free is a payment of nothing, which no provider takes.
+	Free bool
 }
 
 // Overdue reports that the window had run out when the payment was read.
 func (i Intent) Overdue() bool { return i.Left <= 0 }
+
+// Call is what an attempt at a payment asks of the provider: secure asks nothing (it confirms the
+// order's stock as the capture begins), notify is not asked (a notification told it).
+type Call string
+
+// The calls.
+const (
+	CallNone      Call = "none"
+	CallAuthorize Call = "authorize"
+	CallRetrieve  Call = "retrieve"
+	CallSecure    Call = "secure"
+	CallCapture   Call = "capture"
+	CallVoid      Call = "void"
+	CallNotify    Call = "notify"
+)
 
 // Reading is the future of an Intent.
 type Reading struct {
@@ -225,7 +245,8 @@ func (r Reading) Get() (Intent, error) {
 		Amount: amount, Refunded: refunded, Reference: row.CheckoutReference,
 		Provider:        deref(row.Provider),
 		ProviderPayment: deref(row.ProviderPaymentID),
-		Left:            time.Duration(row.LeftUs) * time.Microsecond}, nil
+		Left:            time.Duration(row.LeftUs) * time.Microsecond,
+		Next:            Call(row.NextCall), Free: row.Free}, nil
 }
 
 func deref(s *string) string {
@@ -266,9 +287,8 @@ const (
 type Refusal int
 
 const (
-	// Stale: the payment is not in a state that may be followed by the one asked for (another
-	// worker or a notification moved it first), the change is about other money or another
-	// provider payment, or the refund to be ended is not requested.
+	// Stale: the payment is not in a state that may be followed by the one asked for, or the
+	// refund to be ended is not requested.
 	Stale Refusal = iota + 1
 	// Duplicate: the notification was received before.
 	Duplicate
@@ -295,7 +315,8 @@ func (o Ops) Open(order sqlgen.Query, currency, reference string, life time.Dura
 }
 
 // HandOver queues the durable workflow of the payment of the order that order names (a query with
-// a column order_id) on its queue, as part of the transaction (see WorkflowInput).
+// a column order_id) on its queue, as part of the transaction, with the work item of its first
+// attempt (WorkItem).
 func (o Ops) HandOver(order sqlgen.Query) {
 	o.pl.HandOver(WorkflowName, QueueName, WorkflowInputVersion, o.tenant,
 		order).AssertFound().Label(labelHandOver)
@@ -322,20 +343,56 @@ func (o Ops) History(id platform.PublicID) *sqlgen.SliceFuture[Event] {
 	return o.pl.EventsOf(o.tenant, id, MaxEvents)
 }
 
+// Answer is what the provider said to a call about a payment: the report, under the provider's
+// name, to the call asked of the payment at version Asked.
+type Answer struct {
+	Call     Call
+	Report   Report
+	Provider string
+	Asked    int
+}
+
+// Seen are the conditions on what an answer means for the payment it is about, which Observe
+// locked: see Observe in sqlgen.yaml for each, and the order in which they are tried.
+type Seen = paymentsdb.ObserveConds
+
+// Observe queues the lock of the payment with the answer set beside it, for the conditions that
+// decide what the answer means (Seen). No row when there is no such payment.
+func (o Ops) Observe(payment platform.PublicID, a Answer) Seen {
+	asked := int32(a.Asked)
+	return o.observe(payment, a.Call, a.Report.State, a.Report.Amount, a.Provider,
+		a.Report.ID, &asked)
+}
+
+// ObserveNotification is Observe of the notification of the provider: its authority is its
+// signature, whatever was asked of the payment.
+func (o Ops) ObserveNotification(provider string, n Notification) Seen {
+	return o.observe(n.payment, CallNotify, State(n.status), n.amount, provider,
+		n.providerPayment, nil)
+}
+
+func (o Ops) observe(payment platform.PublicID, call Call, reported State, amount orders.Money,
+	provider, providerPayment string, asked *int32) Seen {
+	return paymentsdb.ObserveWhere(o.pl.Observe(paymentsdb.ObserveParams{Call: string(call),
+		Reported: string(reported), ReportedMinor: amount.Minor(),
+		ReportedCurrency: amount.Currency(), Provider: provider,
+		ProviderPayment: optional(providerPayment), Asked: asked, TenantID: o.tenant,
+		Payment: payment}))
+}
+
 // Change is a move of a payment to another state, with what justifies it.
 type Change struct {
 	Payment platform.PublicID
 	To      Status
-	Amount  orders.Money // the money it is about: the payment's, or the change is refused
-	// Provider and ProviderPayment, when known, must be the payment's, which takes them the first
-	// time. "" says nothing.
+	// Provider and ProviderPayment are taken by a payment that has none. "" says nothing.
 	Provider, ProviderPayment string
 	Notification              string // the id of the provider's event that made the change, if one
 }
 
-// Move queues the change and its event, or fails the pipeline (Stale): the payment must be in a
-// state that may be followed by c.To. It panics for a state that follows none (a programming
-// error).
+// Move queues the change and its event, which Observe decided on under the lock of the payment,
+// or fails the pipeline (Stale) when the payment is not in a state that may be followed by c.To:
+// whatever decided the move, the table of transitions holds. It panics for a state that follows
+// none (a programming error).
 func (o Ops) Move(c Change) {
 	from := predecessors(c.To)
 	if from == nil {
@@ -343,8 +400,8 @@ func (o Ops) Move(c Change) {
 	}
 	o.pl.Move(paymentsdb.MoveParams{Status: string(c.To), Provider: optional(c.Provider),
 		ProviderPayment: optional(c.ProviderPayment), TenantID: o.tenant, Payment: c.Payment,
-		From: from, AmountMinor: c.Amount.Minor(), Currency: c.Amount.Currency(),
-		Kind: c.To.kind(), Event: optional(c.Notification)}).AssertRows(1).Label(labelStale)
+		From: from, Kind: c.To.kind(),
+		Event: optional(c.Notification)}).AssertRows(1).Label(labelStale)
 }
 
 // Receive queues the record of a notification of the provider, once per event (Duplicate).

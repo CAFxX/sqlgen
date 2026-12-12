@@ -151,22 +151,23 @@ func (a advancing) Notify(ctx context.Context, tenant platform.TenantID, body []
 	return a.m.pay.Notify(ctx, tenant, body, signature)
 }
 
-func (a advancing) Advance(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (payments.Intent, error) {
+func (a advancing) Attempt(ctx context.Context,
+	item payments.WorkItem) (payments.WorkItem, error) {
+	id := item.Payment
 	status := a.m.state(a.t, id).payment
 	if r := a.runs[id]; r.pending != nil && status == string(payments.AuthorizationPending) {
 		r.pending(a.m, a.t, id)
 	}
 	if err := a.at(ctx, id, "entering "+status); err != nil {
-		return payments.Intent{}, err
+		return item, err
 	}
-	in, err := a.m.through(provider{a.harness}).Advance(ctx, tenant, id)
+	next, err := a.m.through(provider{a.harness}).Attempt(ctx, item)
 	if err == nil {
-		if err := a.at(ctx, id, "recorded "+string(in.Status)); err != nil {
-			return payments.Intent{}, err
+		if err := a.at(ctx, id, "recorded "+string(next.Status)); err != nil {
+			return item, err
 		}
 	}
-	return in, err
+	return next, err
 }
 
 func (a advancing) AdvanceRefund(ctx context.Context, tenant platform.TenantID,

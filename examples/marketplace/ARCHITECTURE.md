@@ -880,11 +880,16 @@ requires_authorization -> authorization_pending -> authorized -> capturing -> ca
 (`requires_authorization` also moves to `authorized` directly.) A payment moves on in two ways, which may race each
 other and themselves and are safe to repeat:
 
-- `app.Payments.Advance`, a worker's step: one round trip reads the payment and counts what its order bought, the
-  provider is called **outside any transaction**, and one round trip records the answer. An authorization is asked for
-  or, once asked, looked up; past the window it is given up. An authorized payment begins its capture by confirming the
-  order's reservations (`inventory.Confirm`); if their hold has run out it is voided instead. A capturing one is
-  captured, so money is taken only for units that are the order's to keep.
+- `app.Payments.Attempt`, a worker's step: the provider is called **outside any transaction** with what the work item
+  says (`payments.WorkItem`: the payment's state, call, amount and what is left of its window, which the hand-over
+  and each step write), and one round trip records the answer. That round trip locks the payment and binds the answer
+  as parameters (`payments.Ops.Observe`); its conditions say, in SQL, what the answer means where the payment stands
+  now, and every move is queued, each in a block that undoes itself unless its condition is the one that holds
+  (`settle`). An answer to an item the payment has moved past is no news. An authorization is asked for or, once
+  asked, looked up; past the window (by the database's clock) it is given up. An authorized payment begins its capture
+  by confirming the order's reservations (`inventory.Confirm`, counted in the same round trip); if their hold has run
+  out it is voided instead. A capturing one is captured, so money is taken only for units that are the order's to
+  keep.
 - `app.Payments.Notify`, a provider's notification: HMAC-SHA256 over the raw bytes, then one round trip that keeps
   the event once, applies it if the payment can still take it, says what came of it and does what follows. The whole
   delivery is a `p.Try` block (a repeat is refused by the inbox's key and rolled back), and the change is a block
@@ -945,13 +950,14 @@ transaction: `payments.Ops.HandOver` is one more statement of its block, `SELECT
 intent just opened, so the checkout is still one round trip, and an order that is not placed, or a replay of one that
 is, enqueues nothing. The workflow's id is the payment's (`payments.WorkflowID`).
 
-The workflow is a loop around one step, `app.Payments.Advance`: it returns when the payment is final; after a step
+The workflow is a loop around one step, `app.Payments.Attempt`, from the work item the last step recorded (the
+workflow's input before the first): it returns when the payment is final; after a step
 that moved the payment it takes the next at once; otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to
 15m, cut short when the payment window ends or when a notification arrives. `payflow.Worker.Notify` is
 `app.Payments.Notify` followed, for a notification that moved the payment, by a durable message to its workflow, best
 effort: a lost one delays the workflow to the end of its wait. What a state means stays in `queueChange`: the workflow
 writes nothing of its own to the application's tables. It is not DBOS's transactional step (`RunAsTransaction`, which
-cannot run sqlgen's statements: DOGFOOD D1) that makes this safe, but that `Advance` may be repeated.
+cannot run sqlgen's statements: DOGFOOD D1) that makes this safe, but that `Attempt` may be repeated.
 
 **Guaranteed**, given a provider that keeps its contract (idempotency keys, a final void):
 
@@ -981,11 +987,13 @@ listens). DBOS's rows are never deleted: retention is not set up. Only `Worker.C
 cancellation of the context it was made with for a cancellation of every workflow under way, for good, so it is given
 none of the caller's.
 
-**Tenancy**: DBOS's tables have no row-level security. A workflow is told the tenant and the payment's id, taken from
-the row the checkout's transaction could see, and records of each attempt the state it found: no amount, nothing
-about anyone. The worker reads and writes in that tenant's scope, so an input that named another's payment finds none
-(`TestAWorkflowToldTheWrongThingChangesNothing`). The application role can read and write every tenant's rows of
-`dbos`, as it can choose any tenant's scope: a compromised application is not contained by either.
+**Tenancy**: DBOS's tables have no row-level security. A workflow is told the work item of the payment, taken from
+the row the checkout's transaction could see, and records of each attempt the next one: the payment's state, amount
+and window, nothing about the buyer or the order (the amount is the price of asking the provider without reading the
+payment first). The worker records in that tenant's scope, so an input that named another's payment changes nothing,
+though its call is made before the database refuses it (`TestAWorkflowToldTheWrongThingChangesNothing`). The
+application role can read and write every tenant's rows of `dbos`, as it can choose any tenant's scope: a compromised
+application is not contained by either.
 
 ### 7.10 Reconciliation: what no workflow finishes
 
@@ -999,7 +1007,8 @@ became of a workflow: it reads the application's own tables, which say it whatev
   `provider` and `event`). A capture told before its payment was ready is dropped from the list once the payment is
   `captured` as it says.
 - **Unfinished payments** (not final `Grace`, 15m, after their window) are advanced until they end or stop moving: the
-  same `Advance`, with the same rules, so an answer that does not show what became of the money concludes nothing. It
+  same `Attempt`, from the work item the list reads, with the same rules, so an answer that does not show what became
+  of the money concludes nothing. It
   is safe beside a live workflow. What remains is reported and tried again by the next pass, at Error
   what needs a person (`Finding.NeedsPerson`: money held or moved that the record does not settle, such as
   `app.ErrUnconfirmed`, a payment still `capturing`, whose money may have been taken, money sent back or out and not

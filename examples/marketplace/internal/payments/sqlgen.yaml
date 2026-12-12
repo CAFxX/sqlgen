@@ -29,12 +29,103 @@ statements:
       INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)
       SELECT :tenant_id, o.id, 1, 'created', o.amount_minor FROM opened o
 
-  # The one change of a payment: the intent moves to :status and the event that says so is
-  # appended, in one statement, when the intent is in a state that may be followed by it (:from,
-  # from the module's table of transitions) and the change is about this payment's money and, when
-  # both say, the same payment of the same provider. Concurrent changes take turns on the row, and
-  # the one that waited checks the state the first committed (READ COMMITTED), so a state is left
-  # once. No row otherwise.
+  # Locks the payment and sets beside it the provider's answer to :call (authorize, retrieve,
+  # capture or void; secure, which asks the provider nothing; notify, for a notification), asked of
+  # the payment at version :asked (none for a notification). The conditions are what the answer
+  # means where the payment stands now, by the database's clock; the application tries them in the
+  # order below, each one meaning "and none above it" (see app.Payments), and queues every outcome,
+  # so that the answer is sent once and SQL alone decides. No row when there is no such payment.
+  # A move needs the answer to be about the payment (confirms): its money (an answer that voids is
+  # about none), and, once the payment has them, its provider and provider payment. Expires is the
+  # exception for the provider payment: a payment given up before it was authorized expires whatever
+  # the provider calls the payment it voided, as nothing of it can be taken after that.
+  - name: Observe
+    kind: one
+    args: struct
+    result_type: Seen
+    sql: |
+      WITH a AS (
+        SELECT CAST(:call:string AS text) AS call, CAST(:reported:string AS text) AS reported,
+               CAST(:reported_minor:int64 AS bigint) AS reported_minor,
+               CAST(:reported_currency:string AS text) AS reported_currency,
+               CAST(:provider:string AS text) AS provider,
+               CAST(:provider_payment:*string AS text) AS provider_payment,
+               CAST(:asked:*int32 AS int) AS asked
+      ), i AS (
+        SELECT x.status, x.version, x.expires_at <= statement_timestamp() AS overdue,
+               a.asked IS NOT NULL AND x.version <> a.asked AS stale,
+               (x.provider = a.provider) IS NOT FALSE AS provider_ok,
+               (a.reported = 'voided'
+                 OR x.amount_minor = a.reported_minor AND x.currency = a.reported_currency)
+               AND (x.provider = a.provider) IS NOT FALSE
+               AND (x.provider_payment_id = a.provider_payment) IS NOT FALSE AS confirms
+        FROM payments.intents x CROSS JOIN a
+        WHERE x.tenant_id = :tenant_id:int64 AND x.public_id = :payment:platform.PublicID
+        FOR UPDATE OF x
+      )
+      SELECT i.status:string, i.version:int32 FROM i CROSS JOIN a
+    conds:
+      - name: Stale
+        doc: The payment moved since the call was asked of it, so the answer is no news.
+        sql: i.stale
+      - name: Authorizes
+        doc: >-
+          The provider holds the payment's money, which waited for it; unless it was asked for
+          after the window (a worker's clock ahead of the database's), when it is given up.
+        sql: |
+          a.reported = 'authorized' AND a.call IN ('authorize', 'retrieve', 'notify')
+          AND i.status IN ('requires_authorization', 'authorization_pending') AND i.confirms
+          AND NOT (a.call = 'authorize' AND i.overdue)
+      - name: Declines
+        doc: The provider refused the authorization the payment waited for.
+        sql: |
+          a.reported = 'declined' AND a.call IN ('authorize', 'retrieve', 'notify')
+          AND i.status IN ('requires_authorization', 'authorization_pending') AND i.confirms
+      - name: Expires
+        doc: Nothing of the payment, which waited for its authorization, can be taken any more.
+        sql: |
+          a.reported = 'voided' AND a.call IN ('authorize', 'retrieve', 'void')
+          AND i.status IN ('requires_authorization', 'authorization_pending') AND i.provider_ok
+      - name: Pends
+        doc: The provider has not decided, and the buyer has a step to take, within the window.
+        sql: |
+          a.reported = 'pending' AND a.call IN ('authorize', 'retrieve')
+          AND i.status = 'requires_authorization' AND NOT i.overdue
+          AND i.confirms
+      - name: Captures
+        doc: The provider took the payment's money.
+        sql: |
+          a.reported = 'captured' AND a.call IN ('capture', 'notify') AND i.status = 'capturing'
+          AND i.confirms
+      - name: Fails
+        doc: The capture was given up, and the provider confirms nothing of it can be taken.
+        sql: a.reported = 'voided' AND a.call = 'void' AND i.status = 'capturing' AND i.confirms
+      - name: Voids
+        doc: The authorization was given up, and the provider confirms nothing of it can be taken.
+        sql: a.reported = 'voided' AND a.call = 'void' AND i.status = 'authorized' AND i.confirms
+      - name: Secures
+        doc: The payment is authorized, and the capture begins with the order's stock.
+        sql: a.call = 'secure' AND i.status = 'authorized'
+      - name: GivesUp
+        doc: >-
+          The payment is to be voided: its window ran out with no authorization the answer could
+          record, or the provider refused the capture.
+        sql: |
+          (a.call IN ('authorize', 'retrieve') AND i.overdue
+            AND i.status IN ('requires_authorization', 'authorization_pending'))
+          OR (a.call = 'capture' AND i.status = 'capturing'
+            AND a.reported IN ('declined', 'voided'))
+      - name: Waits
+        doc: The provider has not decided yet, within the window.
+        sql: |
+          a.reported = 'pending' AND a.call IN ('authorize', 'retrieve')
+          AND i.status = 'authorization_pending' AND NOT i.overdue
+
+  # The one change of a payment: the intent moves to :status, takes the provider and its payment if
+  # it has none, and the event that says so is appended, in one statement, when the intent is in a
+  # state that may be followed by it (:from, from the module's table of transitions). The answer
+  # that justifies it was judged by Observe, which locked the row in the same transaction. No row
+  # otherwise.
   - name: Move
     kind: exec
     args: struct
@@ -47,9 +138,6 @@ statements:
               COALESCE(i.provider_payment_id, CAST(:provider_payment:*string AS text))
         WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
           AND i.status IN (:from:[]string)
-          AND i.amount_minor = :amount_minor:int64 AND i.currency = :currency:string
-          AND (i.provider = CAST(:provider AS text)) IS NOT FALSE
-          AND (i.provider_payment_id = CAST(:provider_payment AS text)) IS NOT FALSE
         RETURNING i.id, i.version, i.amount_minor
       )
       INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor,
@@ -57,6 +145,10 @@ statements:
       SELECT :tenant_id, m.id, m.version, :kind:string, m.amount_minor, :event:*string
       FROM moved m
 
+  # The payment, and what its next attempt asks (next_call): authorize while it waits for an
+  # authorization (retrieve once it was asked: the authorization may be the buyer's to complete),
+  # secure an authorized one (the order's stock, which asks the provider nothing), capture, or none
+  # once it is final. Past the window the application retrieves instead of authorizing (Left).
   - name: IntentOf
     kind: one
     result_type: Row
@@ -65,7 +157,11 @@ statements:
              i.amount_minor:int64, i.refunded_minor:int64, i.currency:string,
              i.checkout_reference:string, i.provider:*string, i.provider_payment_id:*string,
              (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8
-               AS left_us:int64
+               AS left_us:int64,
+             CASE i.status WHEN 'requires_authorization' THEN 'authorize'
+               WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'
+               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string,
+             i.amount_minor = 0 AS free:bool
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
 
@@ -79,15 +175,20 @@ statements:
              i.amount_minor:int64, i.refunded_minor:int64, i.currency:string,
              i.checkout_reference:string, i.provider:*string, i.provider_payment_id:*string,
              (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8
-               AS left_us:int64
+               AS left_us:int64,
+             CASE i.status WHEN 'requires_authorization' THEN 'authorize'
+               WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'
+               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string,
+             i.amount_minor = 0 AS free:bool
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64 AND i.public_id = :payment:platform.PublicID
         AND EXISTS (SELECT 1 FROM (:orders:sqlgen.Query) AS o WHERE o.order_id = i.order_id)
 
   # Enqueues the durable workflow of the payment of the order (:order, a query with a column
   # order_id), in the transaction that opens it: the workflow exists exactly when the order does.
-  # dbos.enqueue_workflow is DBOS's documented SQL client function. The input and the id (the Go
-  # WorkflowInput and WorkflowID) come from the row row-level security showed this transaction.
+  # dbos.enqueue_workflow is DBOS's documented SQL client function. The input (the Go WorkItem of
+  # the payment's first attempt, as IntentOf would read it) and the id (WorkflowID) come from the
+  # row row-level security showed this transaction.
   - name: HandOver
     kind: one
     sql: |
@@ -95,7 +196,12 @@ statements:
                workflow_name => :workflow:string,
                queue_name => :queue:string,
                positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
-                 'tenant', i.tenant_id, 'payment', i.public_id)],
+                 'tenant', i.tenant_id, 'payment', i.public_id, 'seq', i.version,
+                 'status', i.status, 'call', 'authorize', 'amount_minor', i.amount_minor,
+                 'currency', i.currency, 'free', i.amount_minor = 0,
+                 'left_us', (extract(epoch FROM i.expires_at - statement_timestamp())
+                   * 1000000)::int8,
+                 'at', statement_timestamp())],
                workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id:string
       FROM payments.intents i
       WHERE i.tenant_id = :tenant_id:int64
@@ -265,7 +371,8 @@ statements:
   # ---- Reconciliation: the control plane's, across the marketplaces ----
 
   # The payments that are not final (the states something may follow, which the partial index and
-  # the module's table of transitions both say) whose window ended :grace_us ago, oldest first,
+  # the module's table of transitions both say) whose window ended :grace_us ago, with the work item
+  # of each (as IntentOf reads it), oldest first,
   # after the one at (:after_expiry, :after_tenant, :after_id). The first page fixes that instant,
   # which later ones pass back as :before: a walk of the pages ends.
   - name: Unfinished
@@ -274,7 +381,14 @@ statements:
     result_type: Unfinished
     sql: |
       SELECT i.tenant_id:int64, i.id:int64, i.public_id:platform.PublicID, i.status:string,
-             i.version:int32, i.expires_at:time.Time, w.before:time.Time
+             i.version:int32, i.expires_at:time.Time, w.before:time.Time,
+             i.amount_minor:int64, i.currency:string,
+             (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8
+               AS left_us:int64,
+             CASE i.status WHEN 'requires_authorization' THEN 'authorize'
+               WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'
+               WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call:string,
+             i.amount_minor = 0 AS free:bool
       FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz), statement_timestamp()
               - CAST(:grace_us:int64 AS bigint) * interval '1 microsecond') AS before) AS w
       JOIN payments.intents i ON i.expires_at <= w.before

@@ -18,9 +18,16 @@ func Across(p *sqlgen.Pipeline) Control {
 	return Control{paymentsdb.WrapPipeline(p)}
 }
 
-// Unfinished is a payment that is not final although its window is past: whose it is and where it
-// stands.
+// Unfinished is a payment that is not final although its window is past: whose it is, where it
+// stands, and what its next attempt asks (UnfinishedItem).
 type Unfinished = paymentsdb.Unfinished
+
+// UnfinishedItem is the work item of the unfinished payment as read at now (ItemOf).
+func UnfinishedItem(u Unfinished, now time.Time) WorkItem {
+	return WorkItem{Version: WorkflowInputVersion, Tenant: platform.TenantID(u.TenantID),
+		Payment: u.PublicID, Seq: int(u.Version), Status: Status(u.Status), Call: Call(u.NextCall),
+		AmountMinor: u.AmountMinor, Currency: u.Currency, Free: u.Free, LeftUs: u.LeftUs, At: now}
+}
 
 // Unfinished reads at most limit payments that are not final and whose window ended grace ago,
 // oldest first, after the one given (nil: the first page, which fixes what the walk is of).

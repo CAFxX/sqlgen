@@ -17,6 +17,10 @@ import (
 )
 
 // open is a pipeline of the module's generated package over the transaction, and its Flush.
+
+// one is the count of lines of a holder of one.
+var one = sqlgen.Val(int64(1))
+
 func (w *world) open(tx *sql.Tx) (*sqlgen.Pipeline, func() error) {
 	pl := inventorydb.New(w.app.SQL()).WithTx(tx).Pipeline(context.Background())
 	return pl.Runtime(), pl.Flush
@@ -117,7 +121,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		if err := w.reserve("ordered", soon, w.line(0, 0, 1)); err != nil {
 			t.Fatal(err)
 		}
-		err := w.race(t, func(o inventory.Ops) { get(o.Confirm(holder(t, "ordered"), 1))(t) },
+		err := w.race(t, func(o inventory.Ops) { o.Confirm(holder(t, "ordered").Query(), one) },
 			func(o inventory.Ops) {
 				o.Release(holder(t, "ordered").Query(), inventory.EverySeller)
 			})
@@ -129,7 +133,7 @@ func TestWritesTakeTurnsWithTheWriteInFlight(t *testing.T) {
 		}
 		of := holder(t, "given up").Query()
 		err = w.race(t, func(o inventory.Ops) { o.Release(of, inventory.EverySeller) },
-			func(o inventory.Ops) { get(o.Confirm(holder(t, "given up"), 1))(t) })
+			func(o inventory.Ops) { o.Confirm(holder(t, "given up").Query(), one) })
 		if refusal(err) != inventory.NothingToConfirm {
 			t.Fatalf("the confirmation after the release: %v", err)
 		}
@@ -446,7 +450,7 @@ func TestWritesRefuseSnapshotIsolation(t *testing.T) {
 		"Release": func(o inventory.Ops) {
 			o.Release(holder(t, "h").Query(), inventory.EverySeller)
 		},
-		"Confirm": func(o inventory.Ops) { get(o.Confirm(holder(t, "h"), 1))(t) },
+		"Confirm": func(o inventory.Ops) { o.Confirm(holder(t, "h").Query(), one) },
 		"Commit": func(o inventory.Ops) {
 			get(o.Commit(holder(t, "h").Query(), w.sellers[0]))(t)
 		},
@@ -485,7 +489,8 @@ func TestAnExpiryDoesNotEndWhatWasConfirmed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := w.write(func(o inventory.Ops) { get(o.Confirm("order", 1))(t) }); err != nil {
+	order := inventory.Holder("order").Query()
+	if err := w.write(func(o inventory.Ops) { o.Confirm(order, one) }); err != nil {
 		t.Fatal(err)
 	}
 	var ended *sqlgen.SliceFuture[inventory.Settled]

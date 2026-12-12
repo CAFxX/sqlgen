@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
@@ -420,6 +421,36 @@ func (b books) told(t testing.TB, workflow, args string) {
 	}
 }
 
+// toldItem checks that the workflow of the sale's payment was enqueued with the work item of its
+// first attempt, and nothing else.
+func (b books) toldItem(t testing.TB, tenant platform.TenantID, s sale) {
+	t.Helper()
+	id := payments.WorkflowID(tenant, s.Payment)
+	var args struct {
+		Named      map[string]any               `json:"namedArgs"`
+		Positional []map[string]json.RawMessage `json:"positionalArgs"`
+	}
+	if err := json.Unmarshal(b.Workflows[id], &args); err != nil || len(args.Named) != 0 ||
+		len(args.Positional) != 1 {
+		t.Fatalf("workflow %s was told %s (%v)", id, b.Workflows[id], err)
+	}
+	var item payments.WorkItem
+	raw := get(json.Marshal(args.Positional[0]))(t)
+	if err := json.Unmarshal(raw, &item); err != nil {
+		t.Fatal(err)
+	}
+	left := item.Left(item.At)
+	item.LeftUs, item.At = 0, time.Time{}
+	want := payments.WorkItem{Version: payments.WorkflowInputVersion, Tenant: tenant,
+		Payment: s.Payment, Seq: 1, Status: payments.RequiresAuthorization,
+		Call: payments.CallAuthorize, AmountMinor: s.shown.Minor(), Currency: s.shown.Currency(),
+		Free: s.zero}
+	if len(args.Positional[0]) != 11 || item != want || left <= 0 {
+		t.Fatalf("workflow %s was told %s, want %+v with what is left of the window", id, raw,
+			want)
+	}
+}
+
 // fulfilled is what the state of a suborder's shipment means for it: the status of its
 // reservations, whether its units have left the shelf, and the order's events about it that are not
 // of its returns and refunds.
@@ -533,7 +564,7 @@ func (w *till) refundsOf(t testing.TB, b books, i int, s sale, part suborder, ra
 	for _, r := range part.Refunds {
 		m.workflows++
 		b.told(t, payments.RefundWorkflowID(w.Tenant, r.ID),
-			fmt.Sprintf(`{"refund":"%v","tenant":%d,"v":1}`, r.ID, w.Tenant))
+			fmt.Sprintf(`{"refund":"%v","tenant":%d,"v":2}`, r.ID, w.Tenant))
 		if amount, ok := want[r.Reference]; !ok || r.Amount != amount {
 			t.Fatalf("sale %d: a refund %+v, want %v", i, r, want)
 		}
@@ -642,9 +673,9 @@ func (w *till) check(t testing.TB) {
 	m := &money{journals: map[string]string{}, available: map[int64]int64{},
 		workflows: len(w.sales)} // one per order, and one for every refund and payout
 	for i, s := range w.sales {
-		// Every order has one workflow, which was told whose payment and which.
-		b.told(t, payments.WorkflowID(w.Tenant, s.Payment),
-			fmt.Sprintf(`{"payment":"%v","tenant":%d,"v":1}`, s.Payment, w.Tenant))
+		// Every order has one workflow, which was told the work item of its payment's first
+		// attempt: to authorize what the buyer agreed to pay, within the window.
+		b.toldItem(t, w.Tenant, s)
 		in, ok := b.Sales[s.Payment.String()]
 		status := payments.Status(in.Status)
 		state, refunded, err := payments.Replay(in.Events)
@@ -821,7 +852,7 @@ func (w *till) checkPayouts(t testing.TB, b books, m *money) {
 	for _, p := range b.Payouts {
 		m.workflows++
 		b.told(t, ledger.PayoutWorkflowID(w.Tenant, p.ID),
-			fmt.Sprintf(`{"payout":"%v","tenant":%d,"v":1}`, p.ID, w.Tenant))
+			fmt.Sprintf(`{"payout":"%v","tenant":%d,"v":2}`, p.ID, w.Tenant))
 		if number[p.Seller]++; p.Number != number[p.Seller] {
 			t.Fatalf("payout %+v: want number %d", p, number[p.Seller])
 		}
@@ -1269,6 +1300,25 @@ func TestAnOverduePaymentIsVoidedWhateverTheProviderSays(t *testing.T) {
 	}
 }
 
+// A work item whose clock did not see the window end still asks to authorize: the database, whose
+// clock judges, gives up what that brings, as it gives up the payment once its window is over.
+func TestAnAuthorizationAskedForPastTheWindowIsGivenUp(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s := w.sell(t, "TENOFF", map[int]int64{0: 1})
+	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
+	w.overdue(t, s)
+	if item.CallAt(time.Now()) != payments.CallAuthorize {
+		t.Fatalf("the item asks to %s", item.CallAt(time.Now()))
+	}
+	got, err := w.pay.Attempt(ctx, item)
+	if err != nil || got.Status != payments.Expired || got.Call != payments.CallNone ||
+		w.fake.State(s.Payment) != payments.StateVoided {
+		t.Fatalf("%+v (%v), and the provider has it %s", got, err, w.fake.State(s.Payment))
+	}
+	w.check(t)
+}
+
 // An answer overtaken by another worker is judged against a state that is gone: it is no error, and
 // the payment says where it stands.
 func TestAnAnswerThatWasOvertakenIsNoError(t *testing.T) {
@@ -1707,8 +1757,7 @@ func TestMoveAllowsWhatTheTableAllows(t *testing.T) {
 			w.superExec(t, `UPDATE payments.intents SET status = $3, version = $4
 				WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, s.Payment, from, version)
 			err := w.db.Write(ctx, w.Tenant, func(p *sqlgen.Pipeline) error {
-				payments.In(p, w.Tenant).Move(payments.Change{Payment: s.Payment, To: to,
-					Amount: s.shown})
+				payments.In(p, w.Tenant).Move(payments.Change{Payment: s.Payment, To: to})
 				return nil
 			})
 			refusal, _ := payments.AsRefusal(err)

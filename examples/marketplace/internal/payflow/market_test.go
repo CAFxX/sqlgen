@@ -102,6 +102,19 @@ func (m *market) write(t testing.TB, queue func(p *sqlgen.Pipeline) error) {
 	}
 }
 
+// item is the work item of the payment as it is now.
+func (m *market) item(t testing.TB, id platform.PublicID) payments.WorkItem {
+	t.Helper()
+	var reading payments.Reading
+	if err := m.db.Read(ctx, m.Tenant, func(p *sqlgen.Pipeline) error {
+		reading = payments.In(p, m.Tenant).Payment(id)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return payments.ItemOf(m.Tenant, get(reading.Get())(t), time.Now())
+}
+
 // refunding is a canceled order: its payment and the refund of its one suborder.
 type refunding struct{ payment, refund platform.PublicID }
 
@@ -112,8 +125,8 @@ func (m *market) canceled(t testing.TB, n int) []refunding {
 	all := make([]refunding, n)
 	ful := app.NewFulfillment(m.db)
 	for i, id := range m.orders(t, n) {
-		for status := payments.Status(""); status != payments.Captured; {
-			status = get(m.pay.Advance(ctx, m.Tenant, id))(t).Status
+		for item := m.item(t, id); item.Status != payments.Captured; {
+			item = get(m.pay.Attempt(ctx, item))(t)
 		}
 		var suborder platform.PublicID
 		if err := m.super.QueryRow(`SELECT s.public_id FROM payments.intents i
@@ -238,6 +251,12 @@ func (m *market) overdue(t testing.TB, id platform.PublicID) {
 	t.Helper()
 	m.exec(t, `UPDATE payments.intents SET expires_at = statement_timestamp()
 		WHERE tenant_id = $1 AND public_id = $2`, m.Tenant, id)
+	// for every clock: the work item a workflow still enqueued starts from
+	m.exec(t, `UPDATE dbos.workflow_input i
+		SET inputs = jsonb_set(i.inputs::jsonb, '{positionalArgs,0,left_us}', '0')::text
+		FROM dbos.workflow_status s
+		WHERE i.workflow_uuid = $1 AND s.workflow_uuid = i.workflow_uuid
+		AND s.status = 'ENQUEUED'`, payments.WorkflowID(m.Tenant, id))
 }
 
 // lapse lets the time of the order's hold pass.
