@@ -88,7 +88,7 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		}
 		c.releaseArgs() // declined before they were sent
 	}
-	return c.Conn.QueryContext(ctx, query, args)
+	return c.Conn.QueryContext(ctx, query, c.pgxArgs(ctx, args))
 }
 
 // ExecContext runs a statement of sqlgen's in-band, and anything else as pgx's stdlib driver does.
@@ -96,7 +96,18 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 	if prepare, ok := c.inBand(ctx, query, args, false); ok {
 		return c.execInBand(ctx, query, prepare)
 	}
-	return c.Conn.ExecContext(ctx, query, args)
+	return c.Conn.ExecContext(ctx, query, c.pgxArgs(ctx, args))
+}
+
+// pgxArgs are the arguments pgx runs a statement with. Where the connection prepares nothing in-band (CockroachDB,
+// named.go) a statement of sqlgen's is described afresh each time (QueryExecModeDescribeExec, one turn more): pgx's
+// statement cache would keep the parameter and result types a schema change made stale, without an error. The
+// application's own SQL runs in the mode the application chose.
+func (c *conn) pgxArgs(ctx context.Context, args []driver.NamedValue) []driver.NamedValue {
+	if _, ours := genrt.PrepareHint(ctx); !ours || c.named == nil || !c.named.unnamed {
+		return args
+	}
+	return append([]driver.NamedValue{{Value: pgx.QueryExecModeDescribeExec}}, args...)
 }
 
 // PrepareContext is pgx's. What the statement runs is not seen (appStmt).

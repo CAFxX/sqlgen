@@ -33,6 +33,11 @@ import (
 
 // namedStmts is a connection's state of named statements (one goroutine at a time uses a connection).
 type namedStmts struct {
+	// unnamed sends every statement unnamed: the server may answer for a prepared statement with the result types it
+	// had when it was prepared while it returns the values of a later schema's types, without an error (CockroachDB:
+	// a column widened from INT4 to BIGINT is still described as INT4, a REAL turned DOUBLE PRECISION as REAL, which
+	// decodes rounded), so only a statement parsed and described afresh has the types of its values.
+	unnamed bool
 	byText  map[string]*namedStmt
 	byName  map[string]*namedStmt
 	closing []string // names to close at the head of the next batch
@@ -51,8 +56,9 @@ type namedStmt struct {
 	used       uint64 // when it was last used
 }
 
-func newNamedStmts() *namedStmts {
-	return &namedStmts{byText: map[string]*namedStmt{}, byName: map[string]*namedStmt{}, nameOf: stmtName}
+// newNamedStmts returns the state of a connection that has prepared nothing yet; with unnamed it never prepares.
+func newNamedStmts(unnamed bool) *namedStmts {
+	return &namedStmts{unnamed: unnamed, byText: map[string]*namedStmt{}, byName: map[string]*namedStmt{}, nameOf: stmtName}
 }
 
 // stmtName names the statement text: a 128-bit hash, so that a name stands for its text across connections and
@@ -71,10 +77,11 @@ func (s *namedStmts) begin() {
 
 // plan decides how the batch being planned sends text, in its segment seg, for an operation with the hint
 // prepare: name is empty to send it unnamed, and parse tells whether Close and Parse of name go right before its
-// Bind. A statement is sent unnamed when it is not hot, when the hint leaves no room (every statement held is used
-// by the batch, or too many Closes are still pending), or when another text of the batch has its name.
+// Bind. A statement is sent unnamed when it is not hot, when the connection prepares nothing (unnamed), when the hint
+// leaves no room (every statement held is used by the batch, or too many Closes are still pending), or when another
+// text of the batch has its name.
 func (s *namedStmts) plan(text string, prepare, seg int) (name string, parse bool) {
-	if s == nil || prepare <= 0 {
+	if s == nil || s.unnamed || prepare <= 0 {
 		return "", false
 	}
 	e := s.byText[text]

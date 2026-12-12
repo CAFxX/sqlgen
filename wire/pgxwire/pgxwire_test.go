@@ -720,7 +720,7 @@ func TestCanceledContextDiscardsTheConnection(t *testing.T) {
 		if err := k.tx(context.Background(), cdb, nil, nil, touch); err != nil {
 			t.Fatal(err)
 		}
-		if held := checkPrepared(t, ctxT(t), cdb, 256); len(held) != 1 {
+		if held := checkPrepared(t, ctxT(t), cdb, 256); len(held) != heldOn(e, 1) {
 			t.Fatalf("the new connection holds %v", held)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 20}, {3, 30}})
