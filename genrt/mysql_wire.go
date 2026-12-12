@@ -494,6 +494,9 @@ type MySQLRenderOptions struct {
 	// whether and under which name the operation runs as a statement prepared on the connection. nil: every
 	// statement is sent with its values as literals.
 	Preparer MySQLPreparer
+	// ClearArgs is the least number of @sqlgen_a<k> variables the end of the batch sets to NULL (see
+	// MySQLBatch.ArgVars): a batch that goes on from where a batch with prepared statements stopped clears that one's.
+	ClearArgs int
 }
 
 // MySQLPreparer keeps the statements a connection holds prepared for its batches (MySQLRenderOptions.Preparer).
@@ -505,7 +508,8 @@ type MySQLRenderOptions struct {
 // which the server holds exactly text when the EXECUTE runs: one the connection prepared with text and still holds,
 // or one the same batch prepares with text earlier on and does not prepare again before. ok false runs the operation
 // with its values as literals. The batch prepares and executes in its text order, and stops at the first statement
-// that fails: what the server ran is known from where the batch stopped (StatementAt).
+// that fails: what the server ran is known from where the batch stopped (StatementAt), and whether the PREPARE of the
+// operation it stopped at is what failed from @sqlgen_m (PrepareFailed).
 type MySQLPreparer interface {
 	Plan(op int, text string, limit int) (name string, prepare, ok bool)
 }
@@ -569,6 +573,13 @@ type MySQLBatch struct {
 	// tryMarker begins the text the end of each of those blocks prepares (mysqlTryMarker); "" when tryEnds is nil.
 	tryMarker string
 	tries     bool // the batch has Try blocks
+	// prepMark begins the values of @sqlgen_m set around each PREPARE of the batch (PrepareFailed): a nonce of the
+	// batch's own; args is the largest k of the @sqlgen_a<k> the batch sets (ArgVars).
+	prepMark string
+	args     int
+	// clear sets to NULL every session variable that holds a value of the batch's arguments (ArgVars): the batch's
+	// last statement, and its recovery's.
+	clear string
 }
 
 // mysqlTryEnd is where the end of a Try block is in a batch: sets result sets come before it, and the batch goes
@@ -581,11 +592,49 @@ const (
 	opSavepoint                   // a savepoint is taken right before the operation
 	opTrimVal                     // the result set has a forwarded value's assignment as an extra column
 	opNamed                       // the statement runs prepared on the connection (MySQLRenderOptions.Preparer)
+	opPrepares                    // ... and the batch prepares it, right before its EXECUTE
 )
 
 // Named reports whether operation i runs as a statement prepared on the connection (MySQLPreparer): its PREPARE,
 // if any, and its EXECUTE are where the literal statement would be.
 func (m *MySQLBatch) Named(i int) bool { return m.flags[i]&opNamed != 0 }
+
+// Prepares reports whether the batch prepares operation i's statement (PREPARE), right before its EXECUTE.
+func (m *MySQLBatch) Prepares(i int) bool { return m.flags[i]&opPrepares != 0 }
+
+// PrepareFailed reports whether mark (the value of @sqlgen_m read after the batch stopped at operation i) says that
+// the PREPARE of operation i is the statement that failed: the statement right ahead of it sets @sqlgen_m to a value
+// of its own, and the one right behind it to another; no other statement, operation or batch sets either.
+func (m *MySQLBatch) PrepareFailed(i int, mark any) bool {
+	var got string
+	switch v := mark.(type) {
+	case []byte:
+		got = string(v)
+	case string:
+		got = v
+	default:
+		return false
+	}
+	return m.Prepares(i) && got == m.prepValue(i, false)
+}
+
+// HasPrepares reports whether the batch prepares any statement (Prepares).
+func (m *MySQLBatch) HasPrepares() bool { return m.prepMark != "" }
+
+// prepValue is what @sqlgen_m is set to right ahead of (ran false) or right behind (ran true) operation i's PREPARE.
+func (m *MySQLBatch) prepValue(i int, ran bool) string {
+	v := m.prepMark + strconv.Itoa(i)
+	if ran {
+		v += "+"
+	}
+	return v
+}
+
+// ArgVars returns the largest k of the @sqlgen_a<k> variables the batch sets (0: none). The end of the batch sets
+// them back to NULL, and the forwarded values (@sqlgen_v<id>) with them, so that no argument value outlives the
+// batch in the session; so does its recovery (RecoverySQL). A batch that stops where a driver goes on with another
+// text (StatementAt) leaves them to that one (MySQLRenderOptions.ClearArgs).
+func (m *MySQLBatch) ArgVars() int { return m.args }
 
 // StatementAt returns where operation i's statement (or its PREPARE, SET of the values and EXECUTE) begins in SQL.
 // Everything of the operation ahead of it has run when the batch stops there, and nothing of it: a batch rendered
@@ -686,10 +735,12 @@ func (m *MySQLBatch) GuardRaised(number uint16, message string) (op int, ok bool
 //     summary row (Apply), whose reading confirms that both ran.
 //
 // A batch whose end is a prepared statement deallocates it last; a failure there with error 1243 (TiDB: 8111, an
-// unknown prepared statement) only says that there was none left.
+// unknown prepared statement) only says that there was none left, and stops the recovery: it comes last. Every
+// recovery sets to NULL the session variables that hold argument values, as the batch's end would have (ArgVars).
 func (m *MySQLBatch) RecoverySQL(raised int) string {
 	if raised >= 0 {
-		return "ROLLBACK TO SAVEPOINT " + m.savepointName(raised) + ";RELEASE SAVEPOINT " + m.savepointName(m.firstSP) + ";" + m.summary
+		return "ROLLBACK TO SAVEPOINT " + m.savepointName(raised) + ";RELEASE SAVEPOINT " + m.savepointName(m.firstSP) +
+			";" + m.summary + m.clear
 	}
 	q := "SELECT @sqlgen_p;"
 	if m.own {
@@ -697,11 +748,12 @@ func (m *MySQLBatch) RecoverySQL(raised int) string {
 	} else {
 		q = "SELECT @sqlgen_p,@sqlgen_b;" // RecoveryRan
 	}
-	if m.prepared || m.tries {
-		q += "DEALLOCATE PREPARE sqlgen_s;"
-	}
 	if m.resetsID {
 		q += mysqlRestoreID // the statement that failed may be one an operation's reset is around
+	}
+	q += m.clear
+	if m.prepared || m.tries {
+		q += "DEALLOCATE PREPARE sqlgen_s;"
 	}
 	return q
 }
@@ -1131,8 +1183,10 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 		}
 		r.b.WriteByte(';')
 	}
+	r.batch.summary = r.b.String()[sumAt:]
+	r.clearValues(ops)
+	r.b.WriteString(r.batch.clear)
 	r.batch.SQL = r.b.String()
-	r.batch.summary = r.batch.SQL[sumAt:]
 	for i := range ops {
 		ops[i].SQL = r.batch.SQL[r.spans[2*i]:r.spans[2*i+1]]
 	}

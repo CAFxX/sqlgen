@@ -183,14 +183,18 @@ func (f *SliceFuture[T]) RowsLt(n int64) PipelineCond
 func (k TraceKind) String() string
 func (m *ManagedStmt) Release() error
 func (m *MySQLBatch) Apply(ops []PipelineOp, row []any) (failed int, err error)
+func (m *MySQLBatch) ArgVars() int
 func (m *MySQLBatch) CommitPos() int
 func (m *MySQLBatch) GuardRaised(number uint16, message string) (op int, ok bool)
+func (m *MySQLBatch) HasPrepares() bool
 func (m *MySQLBatch) HasSummary() bool
 func (m *MySQLBatch) HasTryBlocks() bool
 func (m *MySQLBatch) Named(i int) bool
 func (m *MySQLBatch) NotInTx(p int) bool
 func (m *MySQLBatch) OwnsTx() bool
 func (m *MySQLBatch) PreambleDone(p int) int
+func (m *MySQLBatch) PrepareFailed(i int, mark any) bool
+func (m *MySQLBatch) Prepares(i int) bool
 func (m *MySQLBatch) RecoveryRan(b any) bool
 func (m *MySQLBatch) RecoverySQL(raised int) string
 func (m *MySQLBatch) ResultSetOps() []int
@@ -406,6 +410,7 @@ type MySQLRenderOptions struct {
 	Batch		uint64
 	TxOpts		*sql.TxOptions
 	Preparer	MySQLPreparer
+	ClearArgs	int
 }
 type OpDecorators struct {
 	AssertRows	int64

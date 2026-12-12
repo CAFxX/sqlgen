@@ -25,7 +25,7 @@ func serverPrepared(t *testing.T, e testEngine, db, plain *sql.DB) (map[string]s
 	rows, err := plain.QueryContext(ctxT(t), "SELECT p.STATEMENT_NAME, p.SQL_TEXT "+
 		"FROM performance_schema.prepared_statements_instances p "+
 		"JOIN performance_schema.threads th ON th.THREAD_ID = p.OWNER_THREAD_ID "+
-		"WHERE th.PROCESSLIST_ID = ? AND p.STATEMENT_NAME LIKE 'sqlgen\\_stmt%'", id)
+		"WHERE th.PROCESSLIST_ID = ? AND p.STATEMENT_NAME LIKE 'sqlgen\\_stmt%\\_%'", id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,8 +49,9 @@ func serverPrepared(t *testing.T, e testEngine, db, plain *sql.DB) (map[string]s
 // (a duplicate key, after its PREPAREs ran), the application deallocating a statement the connection holds (the next
 // batch goes on with literals from the statement that found it missing: one write, not two), in a transaction of its
 // own and in the caller's, and a column added to the table. After each, every statement the connection holds is what
-// the server holds under its name (MySQL's performance_schema), the server holds no more than two, and the rows are
-// those of the same work done without pipelines.
+// the server holds under its name (MySQL's performance_schema), the server holds no more than two, the rows are
+// those of the same work done without pipelines, and no argument value is left in the session. A statement the
+// application prepared itself under the name sqlgen_stmt0 is left alone.
 func TestPreparedStatementsMatchTheServer(t *testing.T) {
 	t.Parallel()
 	for _, e := range testEngines {
@@ -81,6 +82,9 @@ func TestPreparedStatementsMatchTheServer(t *testing.T) {
 				traces = append(traces, tr)
 			}))
 			t.Cleanup(func() { _ = k.cache.Close() })
+			if _, err := db.ExecContext(ctx, "PREPARE sqlgen_stmt0 FROM 'SELECT 42'"); err != nil {
+				t.Fatal(err)
+			}
 			want := map[int64]int64{1: 10, 2: 20, 3: 30}
 			check := func(step string) {
 				t.Helper()
@@ -94,6 +98,13 @@ func TestPreparedStatementsMatchTheServer(t *testing.T) {
 				held, off := conns.Held()
 				if len(held) != 1 || off[0] {
 					t.Fatalf("%s: %d connections, off %v", step, len(held), off)
+				}
+				var a1, a2 sql.NullString
+				if err := db.QueryRowContext(ctx, "SELECT @sqlgen_a1,@sqlgen_a2").Scan(&a1, &a2); err != nil {
+					t.Fatal(err)
+				}
+				if a1.Valid || a2.Valid {
+					t.Fatalf("%s: the session keeps argument values: %v %v", step, a1, a2)
 				}
 				if srv, ok := serverPrepared(t, e, db, plain); ok {
 					if len(srv) > 2 {
@@ -145,6 +156,17 @@ func TestPreparedStatementsMatchTheServer(t *testing.T) {
 				t.Fatalf("duplicate key: %v", err)
 			}
 			check("failed batch")
+			// likewise with an assertion, whose batch ends in a prepared COMMIT or ROLLBACK: the recovery clears the
+			// values too
+			err = k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
+				k.Upd(p, 7, 1).AssertRows(1)
+				k.Ins(p, 2, 0) // duplicate key
+				return nil
+			})
+			if mysqlNumber(err) != 1062 {
+				t.Fatalf("duplicate key after an assertion: %v", err)
+			}
+			check("failed batch with an assertion")
 
 			deallocate := func(step string) {
 				t.Helper()
@@ -191,6 +213,10 @@ func TestPreparedStatementsMatchTheServer(t *testing.T) {
 			mu.Unlock()
 			if !st.Prepared || st.SQL != "UPDATE "+k.table+" SET v = v + ? WHERE id = ?" || len(st.Args) != 0 {
 				t.Fatalf("trace: %+v", st)
+			}
+			var own int
+			if err := db.QueryRowContext(ctx, "EXECUTE sqlgen_stmt0").Scan(&own); err != nil || own != 42 {
+				t.Fatalf("the application's own statement: %d, %v", own, err)
 			}
 		})
 	}

@@ -28,7 +28,7 @@
 //     cannot be inlined (an unsupported Go type, NaN) makes the pipeline run on the sequential path.
 //   - The statements the runtime finds hot are prepared on the connection (prepared.go): a call through
 //     database/sql runs one as a binary-protocol prepared statement, and a batch on TiDB runs one as
-//     EXECUTE sqlgen_stmt<n> USING its arguments, preceded by its PREPARE the first time, still in the batch's
+//     EXECUTE sqlgen_stmt<nonce>_<n> USING its arguments, preceded by its PREPARE the first time, still in the batch's
 //     one round trip. Both are bounded by the runtime's WithMaxPreparedStmts per connection.
 //   - Per connection, before its first pipeline, it reads max_allowed_packet and the character set (one round
 //     trip), and per connector it probes once that the server runs the statement sequences the pipelines are made
@@ -789,9 +789,7 @@ func (c *conn) render(ops []genrt.PipelineOp, o genrt.MySQLRenderOptions) (*genr
 	}
 	if s := c.preparer(); s != nil {
 		s.begin() // what an earlier batch planned and never settled stays unconfirmed
-		if !s.off {
-			o.Preparer = s
-		}
+		o.Preparer = s
 	}
 	b, err := genrt.RenderMySQLBatch(ops, o)
 	if err == nil && o.Preparer != nil && c.fits(b) != nil {
@@ -812,10 +810,12 @@ func (c *conn) render(ops []genrt.PipelineOp, o genrt.MySQLRenderOptions) (*genr
 }
 
 // preparer is the connection's slots when its batches prepare their hot statements, nil otherwise: only on TiDB,
-// whose plan cache reuses the plan of a statement prepared that way. On MySQL 8.4 and MariaDB 12.3 the batches
-// run every statement correctly that way too (the tests run the whole suite so), but slower: measured with
-// BenchmarkMySQLPipelineTx on loopback, a batch took 1.3x to 2.9x the time of its literal form (a dozen reads:
-// 2.1 ms against 6.1 ms on MySQL), for at most 7% fewer bytes. On TiDB it took 0.65x to 1.04x.
+// whose plan cache reuses the plan of a statement prepared that way. On MySQL a value bound through a session
+// variable is not always the literal: a []byte that is not UTF-8 (_binary 0x...) compared with a text column fails
+// as a literal (3854) and matches nothing through EXECUTE ... USING (TiDB and MariaDB fail both ways). MySQL 8.4 and
+// MariaDB 12.3 are also slower that way: measured with BenchmarkMySQLPipelineTx on loopback, a batch took 1.3x to
+// 2.9x the time of its literal form (a dozen reads: 2.1 ms against 6.1 ms on MySQL), for at most 7% fewer bytes. On
+// TiDB it took 0.65x to 1.04x. The tests run the whole suite prepared on every engine (prepareAll).
 func (c *conn) preparer() *slots {
 	if _, _, tidb, _, _, _ := c.c.capable(); !tidb && c.c.prepareAll == 0 {
 		return nil
@@ -838,31 +838,35 @@ func (c *conn) settle(ctx context.Context, ran int) {
 }
 
 // resume decides whether a server error, number, that stopped batch b (rendered with o) was raised by the prepared
-// statement of an operation, which then did not run: its PREPARE was refused (1461, the server holds as many
-// prepared statements as it may), or its EXECUTE named a statement the session no longer holds (1243, TiDB 8111: the
-// application deallocated it). Only those statements raise those errors (a prepared statement is a SELECT, INSERT,
-// UPDATE or DELETE, none of which can run a PREPARE or EXECUTE of its own), and @sqlgen_p (read in one more round trip)
-// names the operation. If so, the connection prepares no more (1461) or forgets what it held (1243), and resume
-// returns the batch rendered with every value as a literal and where it goes on: at that operation's statement
-// (MySQLBatch.StatementAt), everything ahead of which has run.
+// statement of an operation, which then did not run: its PREPARE failed (@sqlgen_m, which the statements right ahead
+// of and right behind the PREPARE set, says so; 1461 when the server holds as many prepared statements as it may), or
+// its EXECUTE named a statement the session no longer holds (1243, TiDB 8111: the application deallocated it, the
+// only way, since a prepared statement is a SELECT, INSERT, UPDATE or DELETE, which cannot run an EXECUTE of its
+// own). @sqlgen_p and @sqlgen_m are read in one more round trip. If so, the connection prepares no more (1461),
+// remembers that the server refuses the text (any other error of the PREPARE but an interruption), or forgets what it
+// held (1243), and resume returns the batch rendered with every value as a literal and where it goes on: at that
+// operation's statement (MySQLBatch.StatementAt), everything ahead of which has run.
 func (c *conn) resume(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.PipelineOp, o genrt.MySQLRenderOptions, number uint16) (*genrt.MySQLBatch, int, bool) {
-	if c.slots == nil {
+	unknown := number == errUnknownStmt || number == errTiDBStmtNotFound
+	if c.slots == nil || number == errInterrupted || executionOnly[number] || !b.HasPrepares() && !unknown {
+		return nil, 0, false // no turn spent on what no prepared statement of the batch raised
+	}
+	p, mark, ok := c.position(ctx, b)
+	if !ok || p < 0 || p >= len(ops) || !b.Named(p) {
 		return nil, 0, false
 	}
-	switch number {
-	case errTooManyPrepared:
+	switch {
+	case b.PrepareFailed(p, mark) && number == errTooManyPrepared:
 		c.slots.off = true
-	case errUnknownStmt, errTiDBStmtNotFound:
+	case b.PrepareFailed(p, mark):
+		c.slots.refuse(p)
+	case !b.Prepares(p) && unknown:
 		c.slots.forget()
 	default:
 		return nil, 0, false
 	}
-	p, ok := c.position(ctx, b)
-	if !ok || p < 0 || p >= len(ops) || !b.Named(p) {
-		return nil, 0, false
-	}
 	c.settle(ctx, p)
-	o.Preparer = nil
+	o.Preparer, o.ClearArgs = nil, b.ArgVars()
 	lit, err := genrt.RenderMySQLBatch(ops, o)
 	if err != nil || 1+len(lit.SQL)-lit.StatementAt(p) > c.maxPacket {
 		return nil, 0, false
@@ -873,23 +877,26 @@ func (c *conn) resume(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipe
 	return lit, lit.StatementAt(p), true
 }
 
-// position reads @sqlgen_p, the operation batch b was running when it stopped, without changing anything; in a
-// transaction of the caller's only when @sqlgen_b says the batch began to run.
-func (c *conn) position(ctx context.Context, b *genrt.MySQLBatch) (p int, ok bool) {
+// position reads @sqlgen_p, the operation batch b was running when it stopped, and @sqlgen_m (PrepareFailed), without
+// changing anything; in a transaction of the caller's only when @sqlgen_b says the batch began to run.
+func (c *conn) position(ctx context.Context, b *genrt.MySQLBatch) (p int, mark string, ok bool) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	rows, err := c.qc.QueryContext(rctx, "SELECT @sqlgen_p,@sqlgen_b", nil)
+	rows, err := c.qc.QueryContext(rctx, "SELECT @sqlgen_p,@sqlgen_b,@sqlgen_m", nil)
 	if err != nil {
-		return 0, false
+		return 0, "", false
 	}
-	dest := make([]driver.Value, 2)
+	dest := make([]driver.Value, 3)
 	nerr := rows.Next(dest)
 	n, known := summaryInt(dest[0]) // before Close, which may reuse the memory the values point into
 	ran := b.OwnsTx() || b.RecoveryRan(dest[1])
-	if errors.Join(nerr, rows.Close()) != nil || !known || !ran {
-		return 0, false
+	if m, isBytes := dest[2].([]byte); isBytes {
+		mark = string(m)
 	}
-	return int(n), true
+	if errors.Join(nerr, rows.Close()) != nil || !known || !ran {
+		return 0, "", false
+	}
+	return int(n), mark, true
 }
 
 // ExecTxPipeline sends START TRANSACTION (with the isolation level and read-only mode of txOpts), ops and

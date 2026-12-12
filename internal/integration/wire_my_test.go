@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-sql-driver/mysql"
@@ -384,11 +385,22 @@ func myErrKind(err error) string {
 	return "other: " + err.Error()
 }
 
+// myLiteralScenarios are the scenarios none of whose statements is ever hot: every one is gated on a condition the
+// batch evaluates (a predicate on a future), so the batch renders its text, and such a use does not count towards
+// making the statement hot (genrt, renderedHint). They run literal on every engine.
+var myLiteralScenarios = map[string]bool{
+	"cond predicate true -> then":        true,
+	"cond predicate false -> else":       true,
+	"cond bound arguments true -> then":  true,
+	"cond bound arguments false -> else": true,
+}
+
 // compareMyWireSeq (the sg_items table must exist: setupItems) runs sc in mode on the sequential fallback (plain
 // go-sql-driver) and on the single-round-trip path (mysqlwire), each from the same fixture rows, and fails unless
 // both observe the same myOutcome. The wire path runs it twice on one Queries: cold, then with its statements hot,
 // which mysqlwire runs as statements prepared on the connection where it prepares them (TiDB), so that both forms
-// of the batch are held to the sequential outcome.
+// of the batch are held to the sequential outcome. The traces tell that the hot run did (CacheStats.InbandPrepares
+// does not: the pool's connections keep their statements from one subtest to the next, and only a PREPARE counts).
 func compareMyWireSeq(t *testing.T, pr myPair, mode myRunMode, sc myScenario) {
 	t.Helper()
 	run := func(q *myq.Queries, wdb *sql.DB) myOutcome {
@@ -412,10 +424,23 @@ func compareMyWireSeq(t *testing.T, pr myPair, mode myRunMode, sc myScenario) {
 	sq := myq.New(pr.seq)
 	defer sq.Close()
 	seq := run(sq, pr.seq)
-	wq := myq.New(pr.wire)
+	var prepared atomic.Int64 // statements the wire runs sent prepared (Trace)
+	wq := myq.New(pr.wire, sqlgen.WithObserver(func(tr *sqlgen.Trace) {
+		for _, st := range tr.Statements {
+			if st.Prepared {
+				prepared.Add(1)
+			}
+		}
+	}))
 	defer wq.Close()
 	cold := run(wq, pr.wire)
+	coldPrepared := prepared.Load()
 	hot := run(wq, pr.wire)
+	hotPrepared, want := prepared.Load()-coldPrepared, pr.prepares && !myLiteralScenarios[sc.name]
+	if hotPrepared > 0 != want || !pr.prepares && coldPrepared > 0 {
+		t.Fatalf("the wire runs sent %d (cold) and %d (hot) statements prepared; want some when hot: %v",
+			coldPrepared, hotPrepared, want)
+	}
 	t.Logf("sequential: %+v", seq)
 	t.Logf("wire:       %+v", cold)
 	for _, w := range []myOutcome{cold, hot} {

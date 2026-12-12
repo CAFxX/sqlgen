@@ -88,6 +88,12 @@ func expandNamed(t *testing.T, n *MySQLBatch, held map[string]string) string {
 		s := n.StatementAt(i)
 		out.WriteString(n.SQL[at:s])
 		rest := n.SQL[s:]
+		before := "SET @sqlgen_m='" + n.prepValue(i, false) + "';PREPARE "
+		if prepares := strings.HasPrefix(rest, before); prepares != n.Prepares(i) ||
+			prepares && !strings.Contains(rest, ";SET @sqlgen_m=") {
+			t.Fatalf("op %d: Prepares %v, but the batch has %.60q", i, n.Prepares(i), rest)
+		}
+		rest = strings.TrimPrefix(rest, before[:len(before)-len("PREPARE ")])
 		if strings.HasPrefix(rest, "PREPARE ") {
 			name, after, _ := strings.Cut(rest[len("PREPARE "):], " FROM ")
 			var text string
@@ -96,16 +102,22 @@ func expandNamed(t *testing.T, n *MySQLBatch, held map[string]string) string {
 			held[name] = text
 		}
 		vals := map[string]string{}
-		if strings.HasPrefix(rest, "SET @sqlgen_a") {
+		if strings.HasPrefix(rest, "SET @sqlgen_a") || strings.HasPrefix(rest, "SET @sqlgen_m=") {
 			// the first ';' outside quotes ends the SET
 			set := splitTop(rest[len("SET "):], ';')[0]
 			after := rest[len("SET ")+len(set)+1:]
 			for _, a := range splitTop(set, ',') {
 				v, lit, ok := strings.Cut(a, "=")
-				if !ok || !strings.HasPrefix(v, "@sqlgen_a") {
+				switch {
+				case ok && strings.HasPrefix(v, "@sqlgen_a"):
+					vals[v] = lit
+				case ok && v == "@sqlgen_m":
+					if want := "'" + n.prepValue(i, true) + "'"; lit != want || !n.Prepares(i) {
+						t.Fatalf("op %d: @sqlgen_m=%s, want %s right behind the batch's PREPARE", i, lit, want)
+					}
+				default:
 					t.Fatalf("op %d: unexpected assignment %q", i, a)
 				}
-				vals[v] = lit
 			}
 			rest = after
 		}
@@ -157,10 +169,6 @@ func expandNamed(t *testing.T, n *MySQLBatch, held map[string]string) string {
 // with literals, and that every hot operation that has a statement was prepared.
 func checkNamedEquivalent(t *testing.T, name string, ops []PipelineOp, o MySQLRenderOptions) {
 	t.Helper()
-	lit, err := RenderMySQLBatch(ops, o)
-	if err != nil {
-		t.Fatalf("%s: %v", name, err)
-	}
 	for i := range ops {
 		ops[i].Prepare = 256
 	}
@@ -178,6 +186,13 @@ func checkNamedEquivalent(t *testing.T, name string, ops []PipelineOp, o MySQLRe
 			t.Fatalf("%s round %d: %v", name, round, err)
 		}
 		got := expandNamed(t, n, held)
+		// the literal batch that clears what the prepared one set, as one that goes on from it does
+		lo := o
+		lo.Preparer, lo.ClearArgs = nil, n.ArgVars()
+		lit, err := RenderMySQLBatch(ops, lo)
+		if err != nil {
+			t.Fatalf("%s round %d: %v", name, round, err)
+		}
 		// the markers of a rendering are its own (a nonce)
 		for _, m := range [][2]string{{n.guardMarker, lit.guardMarker}, {n.tryMarker, lit.tryMarker}} {
 			if m[0] != "" {
@@ -345,4 +360,45 @@ func forwardedOps() []PipelineOp {
 	lid := fwdPlain(p, fwdInsertPlain, "carol")
 	fwdExec(p, fwdInsertLine, bound(p, sel.Arg()), bound(p, ins.Arg()), bound(p, lid.LastInsertIDArg()))
 	return fwdOps(p)
+}
+
+// PrepareFailed holds only for the value set right ahead of the operation's own PREPARE, in this batch.
+func TestMySQLPrepareFailed(t *testing.T) {
+	t.Parallel()
+	sd := shapeDescs()[2]
+	ops := []PipelineOp{
+		mkOp(sd, nil, OpDecorators{AssertRows: -1}),
+		mkOp(sd, nil, OpDecorators{AssertRows: -1}),
+	}
+	for i := range ops {
+		ops[i].Prepare = 4
+	}
+	o := MySQLRenderOptions{Flavor: &MySQLFlavor{}, Preparer: &namePreparer{again: true}}
+	b, err := RenderMySQLBatch(ops, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := RenderMySQLBatch(ops, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.HasPrepares() || !b.Prepares(1) {
+		t.Fatal("the batch prepares nothing")
+	}
+	for _, tc := range []struct {
+		mark any
+		want bool
+	}{
+		{[]byte(b.prepValue(1, false)), true},
+		{b.prepValue(1, false), true},
+		{[]byte(b.prepValue(1, true)), false},  // the PREPARE ran
+		{[]byte(b.prepValue(0, false)), false}, // another operation's
+		{[]byte(other.prepValue(1, false)), false},
+		{nil, false},
+		{int64(1), false},
+	} {
+		if got := b.PrepareFailed(1, tc.mark); got != tc.want {
+			t.Errorf("PrepareFailed(1, %v) = %v", tc.mark, got)
+		}
+	}
 }

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,7 +24,9 @@ type heldByName map[string]string
 // sent), and the application sometimes deallocates a name. Whatever happens, an EXECUTE never runs another text
 // than its operation's (wrong SQL), never names a statement the server does not hold unless the application
 // deallocated one since, a slot the connection holds confirmed is on the server with its text, the server never
-// holds more than the largest limit, and a text the connection holds confirmed is not prepared again.
+// holds more than the largest limit, a text the connection holds confirmed is not prepared again, a text whose
+// PREPARE the server refused is not planned in the next batch, and after 1461 nothing is prepared again, while what
+// is held confirmed still runs.
 func TestSlotsModel(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(300) {
@@ -31,6 +35,7 @@ func TestSlotsModel(t *testing.T) {
 		texts := []string{"A", "B", "C", "D", "E"}
 		limit := 1 + rng.IntN(3)
 		lost := map[string]bool{} // deallocated by the application, which the connection has not noticed
+		refused := ""             // the text whose PREPARE the server refused in the previous batch
 		for batch := range 40 {
 			if rng.IntN(15) == 0 { // the application deallocates one
 				for name := range srv {
@@ -54,15 +59,30 @@ func TestSlotsModel(t *testing.T) {
 			for i, text := range ops {
 				e := s.byText[text]
 				held := e != nil && e.confirmed // and not taken over by another text of the batch
-				if name, prepare, ok := s.Plan(i, text, limit); ok {
+				name, prepare, ok := s.Plan(i, text, limit)
+				switch {
+				case !ok:
+				case text == refused:
+					t.Fatalf("seed %d batch %d: %s was refused but planned", seed, batch, text)
+				case prepare && held:
+					t.Fatalf("seed %d batch %d: %s is held confirmed but prepared again", seed, batch, text)
+				case prepare && s.off && !slices.ContainsFunc(plan[:i], func(st *step) bool {
+					return st != nil && st.name == name
+				}):
+					t.Fatalf("seed %d batch %d: %s prepared after 1461", seed, batch, text)
+				case !prepare && s.off && !held && !slices.ContainsFunc(plan[:i], func(st *step) bool {
+					return st != nil && st.name == name
+				}):
+					t.Fatalf("seed %d batch %d: %s executed after 1461 without being held", seed, batch, text)
+				}
+				if ok {
 					plan[i] = &step{name, prepare, text}
-					if prepare && held {
-						t.Fatalf("seed %d batch %d: %s is held confirmed but prepared again", seed, batch, text)
-					}
 				}
 			}
+			refused = ""
 			// run it
-			fault := rng.IntN(6) // 0: a statement fails, 1: a PREPARE is refused, 2: transport, 3: not sent, else none
+			// 0: a statement fails, 1: a PREPARE is refused (1461 or the text), 2: transport, 3: not sent, else none
+			fault := rng.IntN(6)
 			at := rng.IntN(n)
 			if fault == 3 {
 				continue // nothing settles: the next begin drops it
@@ -70,9 +90,16 @@ func TestSlotsModel(t *testing.T) {
 			ran, stopped := n, false
 			for i, st := range plan {
 				if fault < 3 && i == at {
-					if fault == 1 && st != nil && st.prepare { // PREPARE refused: nothing of op i ran
+					// a PREPARE that fails drops what the name held (MySQL deallocates it first)
+					switch {
+					case fault == 1 && st != nil && st.prepare && rng.IntN(2) == 0: // 1461: nothing of op i ran
+						delete(srv, st.name)
 						s.off = true
-					} else if st != nil && st.prepare {
+					case fault == 1 && st != nil && st.prepare: // the server refuses the text
+						delete(srv, st.name)
+						s.refuse(i)
+						refused = st.text
+					case st != nil && st.prepare:
 						srv[st.name] = st.text // the PREPARE ran, the statement failed
 					}
 					ran, stopped = i, true
@@ -141,8 +168,8 @@ func TestSlotsSettleOnce(t *testing.T) {
 	if s.all[0].confirmed {
 		t.Fatal("a settle confirmed what an earlier batch planned")
 	}
-	if name, prepare, ok := s.Plan(0, "A", 2); !ok || !prepare || name != "sqlgen_stmt0" {
-		t.Fatalf("got %s %v %v, want sqlgen_stmt0 prepared again", name, prepare, ok)
+	if name, prepare, ok := s.Plan(0, "A", 2); !ok || !prepare || name != s.prefix+"0" {
+		t.Fatalf("got %s %v %v, want %s0 prepared again", name, prepare, ok, s.prefix)
 	}
 	if _, _, ok := s.Plan(1, "B", 0); ok {
 		t.Fatal("a cold operation was planned")
@@ -150,9 +177,57 @@ func TestSlotsSettleOnce(t *testing.T) {
 	if _, _, ok := s.Plan(1, "B", 1); ok {
 		t.Fatal("the batch's own slot was taken over by another text")
 	}
+	s.settle(1) // A is held
 	s.off = true
-	if _, _, ok := s.Plan(2, "A", 2); ok {
-		t.Fatal("a connection that stopped preparing planned one")
+	s.begin()
+	if name, prepare, ok := s.Plan(0, "A", 2); !ok || prepare || name != s.prefix+"0" {
+		t.Fatalf("after 1461: got %s %v %v, want the held statement executed", name, prepare, ok)
+	}
+	if _, _, ok := s.Plan(1, "B", 2); ok {
+		t.Fatal("a connection that stopped preparing planned a statement it does not hold")
+	}
+}
+
+// A text the server refuses to PREPARE runs literal; the texts remembered stay within the largest limit, and the
+// refusal frees its slot.
+func TestSlotsRememberRefusedTexts(t *testing.T) {
+	t.Parallel()
+	s := newSlots()
+	for i, text := range []string{"A", "B", "C"} {
+		s.begin()
+		if _, prepare, ok := s.Plan(0, text, 2); !ok || !prepare {
+			t.Fatalf("%s: want a PREPARE", text)
+		}
+		s.refuse(0)
+		s.settle(0)
+		if len(s.refused) != min(i+1, 2) || len(s.byText) != 0 {
+			t.Fatalf("after %s: %d refused, %d held", text, len(s.refused), len(s.byText))
+		}
+		s.begin()
+		if _, _, ok := s.Plan(0, text, 2); ok {
+			t.Fatalf("%s was refused but planned again", text)
+		}
+	}
+	if len(s.all) != 1 {
+		t.Fatalf("%d slots, want the refused texts' one reused", len(s.all))
+	}
+	s.begin()
+	s.refuse(5) // no operation 5 in the batch: nothing changes
+	if len(s.refused) != 2 {
+		t.Fatal("a refusal of an operation the batch does not prepare was remembered")
+	}
+}
+
+// The slots of two connections have names of their own, apart from any the application gives its statements.
+func TestSlotNamesAreTheConnections(t *testing.T) {
+	t.Parallel()
+	a, b := newSlots(), newSlots()
+	a.begin()
+	b.begin()
+	na, _, _ := a.Plan(0, "A", 1)
+	nb, _, _ := b.Plan(0, "A", 1)
+	if na == nb || !regexp.MustCompile(`^sqlgen_stmt[0-9a-f]{16}_0$`).MatchString(na) {
+		t.Fatalf("names %q and %q", na, nb)
 	}
 }
 
@@ -161,12 +236,12 @@ func TestSlotsSettleOnce(t *testing.T) {
 type fakeStmt struct {
 	query    string
 	closed   *[]string
-	closeErr error
+	closeErr *error // the connection's, read at Close
 }
 
 func (s *fakeStmt) Close() error {
 	*s.closed = append(*s.closed, s.query)
-	return s.closeErr
+	return *s.closeErr
 }
 func (s *fakeStmt) NumInput() int                              { return -1 }
 func (s *fakeStmt) Exec([]driver.Value) (driver.Result, error) { return driver.RowsAffected(1), nil }
@@ -190,12 +265,13 @@ func (c *prepConn) PrepareContext(_ context.Context, q string) (driver.Stmt, err
 		return nil, c.prepErr
 	}
 	c.prepared = append(c.prepared, q)
-	return &fakeStmt{query: q, closed: &c.closed, closeErr: c.closeErr}, nil
+	return &fakeStmt{query: q, closed: &c.closed, closeErr: &c.closeErr}, nil
 }
 
 // The statements of hot calls: each prepared once, the least recently used one closed beyond the limit, and none
-// prepared any more once the server refused one (1461) or a close failed (the count would no longer be bounded).
-// Any other failure to prepare leaves the call to run as any other.
+// prepared any more once the server refused one (1461) or a close failed (the count would no longer be bounded):
+// then every statement held is closed, which gives its room back to the batches' PREPAREs and other sessions'. Any
+// other failure to prepare leaves the call to run as any other.
 func TestStmtsBoundedLRU(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -225,18 +301,24 @@ func TestStmtsBoundedLRU(t *testing.T) {
 		t.Fatalf("the failed text does not count towards the limit: %d held", len(s.byText))
 	}
 	pc.prepErr = myErr(errTooManyPrepared)
+	before := len(pc.closed)
 	if s.get(ctx, pc, "e", 8) != nil || !s.off {
 		t.Fatal("1461 must stop preparing")
+	}
+	if closed := pc.closed[before:]; len(closed) != 1 || closed[0] != "f" || len(s.byText) != 0 {
+		t.Fatalf("1461 must close what is held: closed %v, %d held", closed, len(s.byText))
 	}
 	if s.get(ctx, pc, "a", 8) != nil {
 		t.Fatal("a connection that stopped preparing returned a statement")
 	}
 
-	pc2 := &prepConn{minConn: &minConn{}, closeErr: errors.New("busy")}
+	pc2 := &prepConn{minConn: &minConn{}}
 	var s2 stmts
-	s2.get(ctx, pc2, "a", 1)
-	if s2.get(ctx, pc2, "b", 1) != nil || !s2.off {
-		t.Fatal("a failed close must stop preparing")
+	s2.get(ctx, pc2, "a", 2)
+	s2.get(ctx, pc2, "b", 2)
+	pc2.closeErr = errors.New("busy")
+	if s2.get(ctx, pc2, "c", 2) != nil || !s2.off || fmt.Sprint(pc2.closed) != "[a b]" {
+		t.Fatalf("a failed close must stop preparing and close the rest: closed %v", pc2.closed)
 	}
 	// a connection without PrepareContext
 	var s3 stmts
@@ -319,27 +401,56 @@ func TestPreparedBatchThatDoesNotFitIsSentLiteral(t *testing.T) {
 	}
 }
 
-// resumeCase is a batch whose prepared statement of operation 1 fails with code: the driver reads where it stopped
-// and goes on from that statement with literals.
-func resumeRoute(t *testing.T, code uint16, inTx bool, pos driver.Value, final driver.Rows) (*minConn, *[]string) {
+// markAt is what @sqlgen_m holds when a resumeRoute batch stops.
+type markAt int
+
+const (
+	markNone   markAt = iota // what an earlier batch left: the batch stopped ahead of op 1's PREPARE
+	markBefore               // the PREPARE failed
+	markAfter                // the PREPARE ran
+)
+
+// positionQuery is what the driver reads when a batch with prepared statements stopped.
+const positionQuery = "SELECT @sqlgen_p,@sqlgen_b,@sqlgen_m"
+
+var (
+	markRe  = regexp.MustCompile(`@sqlgen_m='([^']*)'`)
+	batchRe = regexp.MustCompile(`SET @sqlgen_b=(\d+)`)
+)
+
+// resumeRoute answers a connection whose batches select (op 0, literal) then update (op 1, prepared): with warm,
+// the first batch runs whole (the update's statement is then held, and the next batch only EXECUTEs it); the next
+// one stops at op 1's statement with code. @sqlgen_p then reads pos, and @sqlgen_m what mark says: the value the
+// batch sets right ahead of its PREPARE, right behind it, or none (the batch stopped ahead of both). final answers
+// the literal rest of the batch.
+func resumeRoute(t *testing.T, code uint16, inTx, warm bool, mark markAt, pos driver.Value, final driver.Rows) (
+	*minConn, *[]string) {
 	t.Helper()
 	var sent []string
-	batch := 0
+	var markVal driver.Value
+	batchNum := driver.Value(int64(-1)) // in a transaction of the caller's: @sqlgen_b of the batch that failed
 	mc := &minConn{}
 	mc.route = func(q string) (driver.Rows, error, bool) {
 		switch {
-		case q == "SELECT @sqlgen_p,@sqlgen_b":
-			b := driver.Value(int64(-1))
-			if inTx {
-				b = int64(0)
-			}
-			return rowsOf(one(pos, b)), nil, true
+		case q == positionQuery:
+			return rowsOf(one(pos, batchNum, markVal)), nil, true
 		case strings.Contains(q, "sqlgen_stmt"):
 			sent = append(sent, q)
-			batch++
+			if warm {
+				warm = false
+				return rowsOf(selSet([]driver.Value{int64(1), int64(5)}), sumSet(int64(-1), int64(1))), nil, true
+			}
+			// the batch sets @sqlgen_m right ahead of its PREPARE, and again right behind it
+			if m := markRe.FindAllStringSubmatch(q, -1); len(m) == 2 && mark != markNone {
+				markVal = []byte(m[mark-markBefore][1])
+			}
+			if m := batchRe.FindStringSubmatch(q); m != nil && inTx {
+				n, _ := strconv.ParseInt(m[1], 10, 64)
+				batchNum = n
+			}
 			// the select (op 0) answered its rows, op 1's prepared statement failed
 			return rowsOf(selSet([]driver.Value{int64(1), int64(5)}), fset{nextErr: myErr(code)}), nil, true
-		case strings.HasPrefix(q, "UPDATE") || strings.Contains(q, "UPDATE t"):
+		case strings.HasPrefix(q, "UPDATE"):
 			sent = append(sent, q)
 			return final, nil, true
 		}
@@ -348,32 +459,48 @@ func resumeRoute(t *testing.T, code uint16, inTx bool, pos driver.Value, final d
 	return mc, &sent
 }
 
-// 1461 (the server holds as many prepared statements as it may) refuses a PREPARE: nothing of that operation ran, so
-// the batch goes on from its statement, with literals, in the transaction it is in, and the connection prepares no
-// more; 1243 / 8111 (the application deallocated a statement) make it forget what it held. The operation ahead of the
-// failed one is never sent again (no write twice), and its rows are read once.
+// runSelUpd runs the select and the update of resumeRoute (the update hot) in a transaction of its own or in the
+// caller's, and returns the error and the rows the select scanned.
+func runSelUpd(c *conn, inTx bool) (error, int64) {
+	var scanned int64
+	ops := hot(selUpdOps(nil, &scanned), 8)
+	ops[0].Prepare = 0 // the select runs literal, the update prepared
+	if inTx {
+		c.inTx = true
+		return c.ExecPipeline(context.Background(), ops), scanned
+	}
+	return c.ExecTxPipeline(context.Background(), nil, ops), scanned
+}
+
+// A prepared statement that stopped the batch before its operation ran: its PREPARE failed (1461, the server holds as
+// many prepared statements as it may; or any other refusal of the text), or its EXECUTE found the statement gone
+// (1243 / 8111: the application deallocated it). The batch goes on from that operation's statement, with literals,
+// in the transaction it is in. The operation ahead of the failed one is never sent again (no write twice), and its
+// rows are read once. After 1461 the connection prepares no more, after a refusal it runs that text literal, after
+// 1243 it forgets what it held.
 func TestPreparedStatementFailureResumesLiteral(t *testing.T) {
 	t.Parallel()
-	for _, code := range []uint16{errTooManyPrepared, errUnknownStmt, errTiDBStmtNotFound} {
+	for _, tc := range []struct {
+		code uint16
+		warm bool // the failing batch only EXECUTEs
+	}{{errTooManyPrepared, false}, {1105, false}, {errUnknownStmt, true}, {errTiDBStmtNotFound, true}} {
 		for _, inTx := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%d/inTx=%v", code, inTx), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%d/inTx=%v", tc.code, inTx), func(t *testing.T) {
 				t.Parallel()
-				mc, sent := resumeRoute(t, code, inTx, int64(1), rowsOf(sumSet(int64(-1), int64(1))))
+				mc, sent := resumeRoute(t, tc.code, inTx, tc.warm, markBefore, int64(1),
+					rowsOf(sumSet(int64(-1), int64(1))))
 				c := newPreparingConn(mc)
-				var scanned int64
-				ops := hot(selUpdOps(nil, &scanned), 8)
-				ops[0].Prepare = 0 // the select runs literal, the update prepared
-				var err error
-				if inTx {
-					c.inTx = true
-					err = c.ExecPipeline(context.Background(), ops)
-				} else {
-					err = c.ExecTxPipeline(context.Background(), nil, ops)
+				if tc.warm {
+					if err, _ := runSelUpd(c, inTx); err != nil {
+						t.Fatal(err)
+					}
+					*sent = (*sent)[1:]
 				}
+				err, scanned := runSelUpd(c, inTx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(*sent) != 2 {
+				if len(*sent) != 2 || strings.Contains((*sent)[0], "PREPARE sqlgen_stmt") == tc.warm {
 					t.Fatalf("sent %d batches, want the batch and its rest:\n%s", len(*sent), strings.Join(*sent, "\n"))
 				}
 				rest := (*sent)[1]
@@ -381,35 +508,60 @@ func TestPreparedStatementFailureResumesLiteral(t *testing.T) {
 					!strings.HasPrefix(rest, "UPDATE t SET v = 5 WHERE id = 1;") {
 					t.Fatalf("the rest must begin at the failed operation's statement, literal:\n%s", rest)
 				}
-				if scanned != 1 || ops[1].Named || ops[0].Named {
-					t.Fatalf("scanned %d, named %v %v", scanned, ops[0].Named, ops[1].Named)
+				if scanned != 1 {
+					t.Fatalf("scanned %d", scanned)
 				}
-				if c.slots.off != (code == errTooManyPrepared) {
+				if c.slots.off != (tc.code == errTooManyPrepared) {
 					t.Fatalf("off = %v", c.slots.off)
 				}
 				if slices.ContainsFunc(c.slots.all, func(e *slot) bool { return e.confirmed }) {
 					t.Fatal("the statement whose PREPARE failed, or that the server lost, is held")
+				}
+				// the next batch: the refused text runs literal; a lost one is prepared again
+				mc.route = nil
+				mc.script = []resp{{rows: rowsOf(selSet(), sumSet(int64(-1), int64(1)))}}
+				if err, _ := runSelUpd(c, inTx); err != nil {
+					t.Fatal(err)
+				}
+				q := mc.log()[len(mc.log())-1]
+				if prepares := strings.Contains(q, "PREPARE sqlgen_stmt"); prepares != tc.warm {
+					t.Fatalf("the next batch prepares %v:\n%s", prepares, q)
 				}
 			})
 		}
 	}
 }
 
-// What does not prove that the prepared statement stopped the batch before its operation ran is the batch's
-// failure, as without preparing: @sqlgen_p names an operation that is not prepared, or cannot be read.
+// What does not prove that a prepared statement stopped the batch before its operation ran is the batch's failure,
+// as without preparing: @sqlgen_p names an operation that is not prepared, or cannot be read; the PREPARE ran
+// (@sqlgen_m), so the failure is the statement's; a statement of the operation ahead of its PREPARE failed
+// (@sqlgen_m was not set); 1243 from a batch that prepared the statement itself; a KILL QUERY.
 func TestPreparedStatementFailureWithoutProof(t *testing.T) {
 	t.Parallel()
-	for _, pos := range []driver.Value{int64(0), nil} {
-		t.Run(fmt.Sprint(pos), func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code uint16
+		mark markAt
+		pos  driver.Value
+	}{
+		{"not prepared", errTooManyPrepared, markBefore, int64(0)},
+		{"unknown position", errTooManyPrepared, markBefore, nil},
+		{"the statement failed", 1062, markAfter, int64(1)},
+		{"ahead of the PREPARE", 1105, markNone, int64(1)},
+		{"1243 behind its own PREPARE", errUnknownStmt, markAfter, int64(1)},
+		{"interrupted", errInterrupted, markBefore, int64(1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			mc, sent := resumeRoute(t, errTooManyPrepared, false, pos, nil)
+			mc, sent := resumeRoute(t, tc.code, false, false, tc.mark, tc.pos, nil)
 			mc.script = []resp{{rows: rowsOf(one(int64(0)))}} // the recovery: ROLLBACK, @sqlgen_p
 			c := newPreparingConn(mc)
-			ops := hot(selUpdOps(nil, nil), 8)
-			ops[0].Prepare = 0
-			err := c.ExecTxPipeline(context.Background(), nil, ops)
-			if !isMySQL(err, errTooManyPrepared) || len(*sent) != 1 {
+			err, _ := runSelUpd(c, false)
+			if !isMySQL(err, tc.code) || len(*sent) != 1 {
 				t.Fatalf("err %v, %d batches sent", err, len(*sent))
+			}
+			if len(c.slots.refused) != 0 || c.slots.off {
+				t.Fatal("a failure that is not the PREPARE's made the connection refuse the text or stop preparing")
 			}
 		})
 	}
@@ -430,17 +582,18 @@ func TestPreparedStatementResumeFailures(t *testing.T) {
 		lost bool // the connection was closed
 	}{
 		{"@sqlgen_p unreadable", func(_ *conn, q string, _ func()) (driver.Rows, error, bool) {
-			if q == "SELECT @sqlgen_p,@sqlgen_b" {
+			if q == positionQuery {
 				return nil, errors.New("fake: no answer"), true
 			}
 			return nil, nil, false
-		}, func(err error) bool { return isMySQL(err, errUnknownStmt) }, 1, true}, // the recovery cannot read it either
+		}, // the recovery cannot read it either
+			func(err error) bool { return isMySQL(err, errTooManyPrepared) }, 1, true},
 		{"the rest does not fit", func(c *conn, q string, _ func()) (driver.Rows, error, bool) {
-			if q == "SELECT @sqlgen_p,@sqlgen_b" {
+			if q == positionQuery {
 				c.maxPacket = 8
 			}
 			return nil, nil, false
-		}, func(err error) bool { return isMySQL(err, errUnknownStmt) }, 1, false},
+		}, func(err error) bool { return isMySQL(err, errTooManyPrepared) }, 1, false},
 		{"the rest on a lost connection", func(_ *conn, q string, _ func()) (driver.Rows, error, bool) {
 			if strings.HasPrefix(q, "UPDATE") {
 				return nil, driver.ErrBadConn, true
@@ -448,7 +601,7 @@ func TestPreparedStatementResumeFailures(t *testing.T) {
 			return nil, nil, false
 		}, func(err error) bool { return errors.Is(err, driver.ErrBadConn) }, 1, true},
 		{"the caller gave up", func(_ *conn, q string, cancel func()) (driver.Rows, error, bool) {
-			if q == "SELECT @sqlgen_p,@sqlgen_b" {
+			if q == positionQuery {
 				cancel() // the read of the position goes on regardless, and its answer is used
 			}
 			return nil, nil, false
@@ -461,7 +614,7 @@ func TestPreparedStatementResumeFailures(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			summary := rowsOf(sumSet(int64(-1), int64(1)))
-			mc, sent := resumeRoute(t, errUnknownStmt, true, int64(1), summary)
+			mc, sent := resumeRoute(t, errTooManyPrepared, true, false, markBefore, int64(1), summary)
 			c := newPreparingConn(mc)
 			c.inTx = true
 			next := mc.route
@@ -479,5 +632,72 @@ func TestPreparedStatementResumeFailures(t *testing.T) {
 				t.Fatalf("err %v, %d batches sent, closed %v", err, len(*sent), mc.closed)
 			}
 		})
+	}
+}
+
+// A failed batch that prepares nothing costs no turn to read where it stopped, unless its error says that a statement
+// it executes is gone (1243 / 8111); a batch that prepares one does, unless no PREPARE raises its error.
+func TestPreparedStatementPositionOnlyWhenItMayTell(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code     uint16
+		hot      bool
+		position bool
+	}{
+		{1062, false, false}, {errTooManyPrepared, false, false}, {errUnknownStmt, false, true},
+		{1105, true, true}, {1062, true, false}, // a duplicate key is never a PREPARE's
+	} {
+		t.Run(fmt.Sprint(tc), func(t *testing.T) {
+			t.Parallel()
+			positions := 0
+			mc := &minConn{}
+			mc.route = func(q string) (driver.Rows, error, bool) {
+				switch {
+				case q == positionQuery:
+					positions++
+					return rowsOf(one(nil, int64(-1), nil)), nil, true
+				case strings.Contains(q, "UPDATE"):
+					return rowsOf(selSet([]driver.Value{int64(1), int64(5)}), fset{nextErr: myErr(tc.code)}), nil, true
+				}
+				return nil, nil, false
+			}
+			mc.script = []resp{{rows: rowsOf(one(int64(0)))}} // the recovery
+			c := newPreparingConn(mc)
+			ops := hot(selUpdOps(nil, nil), 8)
+			ops[0].Prepare = 0
+			if !tc.hot {
+				ops[1].Prepare = 0
+			}
+			if err := c.ExecTxPipeline(context.Background(), nil, ops); !isMySQL(err, tc.code) {
+				t.Fatalf("err %v", err)
+			}
+			if (positions > 0) != tc.position {
+				t.Fatalf("%d position reads, want any: %v", positions, tc.position)
+			}
+		})
+	}
+}
+
+// After a 1461 the connection's batches keep executing the statements it holds, and prepare no other.
+func TestPreparedStatementsHeldAfterTooMany(t *testing.T) {
+	t.Parallel()
+	ok := func() resp {
+		return resp{rows: rowsOf(selSet([]driver.Value{int64(1), int64(5)}), sumSet(int64(-1), int64(1)))}
+	}
+	mc := &minConn{script: []resp{ok(), ok()}}
+	c := newPreparingConn(mc)
+	if err, _ := runSelUpd(c, false); err != nil {
+		t.Fatal(err)
+	}
+	c.slots.off = true // the server refused a statement since
+	var scanned int64
+	ops := hot(selUpdOps(nil, &scanned), 8) // the select is not held: it runs literal
+	if err := c.ExecTxPipeline(context.Background(), nil, ops); err != nil {
+		t.Fatal(err)
+	}
+	q := mc.log()[len(mc.log())-1]
+	if strings.Contains(q, "PREPARE sqlgen_stmt") || !strings.Contains(q, "EXECUTE sqlgen_stmt") ||
+		!strings.Contains(q, "SELECT id, v FROM t WHERE id = 1") || !ops[1].Named || ops[0].Named {
+		t.Fatalf("the batch after 1461:\n%s", q)
 	}
 }

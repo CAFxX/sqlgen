@@ -352,12 +352,21 @@ func (r *mysqlBatchRender) named(i int, op *PipelineOp) bool {
 	if !ok {
 		return false
 	}
-	if prepare {
-		r.b.WriteString("PREPARE " + name + " FROM ")
-		r.o.Flavor.writeString(&r.b, text)
-		r.b.WriteByte(';')
-	}
 	sep := "SET "
+	if prepare {
+		if r.batch.prepMark == "" {
+			r.batch.prepMark = newMySQLTryMarker()
+		}
+		r.batch.flags[i] |= opPrepares
+		// @sqlgen_m tells a PREPARE that failed (PrepareFailed) from any other statement of the operation
+		r.b.WriteString("SET @sqlgen_m=")
+		r.o.Flavor.writeString(&r.b, r.batch.prepValue(i, false))
+		r.b.WriteString(";PREPARE " + name + " FROM ")
+		r.o.Flavor.writeString(&r.b, text)
+		r.b.WriteString(";SET @sqlgen_m=")
+		r.o.Flavor.writeString(&r.b, r.batch.prepValue(i, true))
+		sep = ","
+	}
 	for k, v := range bind {
 		if _, ref := v.(*argRef); ref {
 			continue
@@ -367,6 +376,7 @@ func (r *mysqlBatchRender) named(i int, op *PipelineOp) bool {
 		r.b.WriteByte('=')
 		r.o.Flavor.writeLiteral(&r.b, v)
 		sep = ","
+		r.batch.args = max(r.batch.args, k+1)
 	}
 	if sep == "," {
 		r.b.WriteByte(';')
@@ -387,6 +397,29 @@ func (r *mysqlBatchRender) named(i int, op *PipelineOp) bool {
 	r.b.WriteByte(';')
 	r.batch.flags[i] |= opNamed
 	return true
+}
+
+// clearValues renders the batch's last statement (MySQLBatch.clear): it sets to NULL the session variables that hold
+// its argument values (the @sqlgen_a<k> of its prepared statements, at least MySQLRenderOptions.ClearArgs of them)
+// and its forwarded values, so that none outlives the batch in a session that goes back to the pool. It comes after
+// everything that reads them; the values are constants, so one SET assigns them all.
+func (r *mysqlBatchRender) clearValues(ops []PipelineOp) {
+	var b strings.Builder
+	sep := "SET "
+	for k := 1; k <= max(r.batch.args, r.o.ClearArgs); k++ {
+		b.WriteString(sep + "@sqlgen_a" + strconv.Itoa(k) + "=NULL")
+		sep = ","
+	}
+	for i := range ops {
+		for _, vr := range ops[i].Decorators.ValRecs {
+			b.WriteString(sep + "@sqlgen_v" + strconv.Itoa(vr.ID) + "=NULL")
+			sep = ","
+		}
+	}
+	if sep == "," {
+		b.WriteByte(';')
+	}
+	r.batch.clear = b.String()
 }
 
 const (
