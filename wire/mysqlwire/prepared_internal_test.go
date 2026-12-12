@@ -213,9 +213,16 @@ func TestStmtsBoundedLRU(t *testing.T) {
 		t.Fatal("a cold call was prepared")
 	}
 
-	pc.prepErr = errors.New("table missing")
+	pc.prepErr = errors.New("unsupported")
 	if s.get(ctx, pc, "d", 2) != nil || s.off {
 		t.Fatal("a statement that fails to prepare is not prepared, and does not stop the others")
+	}
+	pc.prepErr = nil
+	if s.get(ctx, pc, "d", 2) != nil || len(pc.prepared) != 4 {
+		t.Fatalf("a text that failed to prepare was tried again: %v", pc.prepared)
+	}
+	if s.get(ctx, pc, "f", 2) == nil || len(s.byText) != 2 {
+		t.Fatalf("the failed text does not count towards the limit: %d held", len(s.byText))
 	}
 	pc.prepErr = myErr(errTooManyPrepared)
 	if s.get(ctx, pc, "e", 8) != nil || !s.off {

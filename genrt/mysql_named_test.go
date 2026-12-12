@@ -252,19 +252,25 @@ func TestMySQLNamedStatements(t *testing.T) {
 			Name: "bs", StmtVerb: VerbUpdate,
 			Segments: []string{`UPDATE t SET name = '\\' WHERE id = `, ""}, Slots: []Slot{{Kind: SlotScalar}},
 		}, args: 1}
+		call := shapeDesc{desc: &QueryDescriptor{
+			Name: "call", StmtVerb: VerbOther,
+			Segments: []string{`CALL p(`, ")"}, Slots: []Slot{{Kind: SlotScalar}},
+		}, args: 1}
 		ops := []PipelineOp{
 			mkOp(sds[2], nil, OpDecorators{AssertRows: -1}),    // cold
 			mkOp(backslash, nil, OpDecorators{AssertRows: -1}), // its text has a backslash
 			mkOp(sds[1], nil, OpDecorators{AssertRows: -1}),    // the preparer refuses
 			mkOp(sds[4], nil, OpDecorators{AssertRows: -1}),    // prepared
+			mkOp(call, nil, OpDecorators{}),                    // neither SELECT, INSERT, UPDATE nor DELETE
 		}
-		ops[1].Prepare, ops[2].Prepare, ops[3].Prepare = 8, 8, 8
+		ops[1].Prepare, ops[2].Prepare, ops[3].Prepare, ops[4].Prepare = 8, 8, 8, 8
 		p := &namePreparer{refuse: func(op int, _ string) bool { return op == 2 }}
 		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl, Preparer: p})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := fmt.Sprint(b.Named(0), b.Named(1), b.Named(2), b.Named(3)); got != "false false false true" {
+		got := fmt.Sprint(b.Named(0), b.Named(1), b.Named(2), b.Named(3), b.Named(4))
+		if got != "false false false true false" {
 			t.Fatalf("named: %s\n%s", got, b.SQL)
 		}
 		if fmt.Sprint(p.plans) != "[2 3]" {
@@ -273,7 +279,7 @@ func TestMySQLNamedStatements(t *testing.T) {
 		}
 		// a character set where a quote can hide in a multi-byte character: nothing is prepared
 		gbk := &MySQLFlavor{Charset: "gbk"}
-		b, err = RenderMySQLBatch(ops[3:], MySQLRenderOptions{Flavor: gbk, Preparer: &namePreparer{}})
+		b, err = RenderMySQLBatch(ops[3:4], MySQLRenderOptions{Flavor: gbk, Preparer: &namePreparer{}})
 		if err != nil || b.Named(0) {
 			t.Fatalf("gbk: named %v, err %v", b != nil && b.Named(0), err)
 		}

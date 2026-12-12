@@ -150,6 +150,9 @@ type stmts struct {
 	off    bool // a statement could not be prepared or closed as it should: none is prepared any more
 }
 
+// hotStmt is a statement prepared for a text, or nil for a text that failed to prepare (other than with 1461: an
+// unsupported statement, say), which then runs as any other call, without a failed prepare's turn each time. Both
+// count towards the limit.
 type hotStmt struct {
 	stmt driver.Stmt
 	used uint64
@@ -176,21 +179,23 @@ func (s *stmts) get(ctx context.Context, dc driver.Conn, query string, limit int
 			}
 		}
 		delete(s.byText, lruText)
-		if lru.stmt.Close() != nil {
+		if lru.stmt != nil && lru.stmt.Close() != nil {
 			// The server may still hold it: preparing more would no longer be bounded.
 			s.off = true
 			return nil
 		}
 	}
+	if s.byText == nil {
+		s.byText = map[string]*hotStmt{}
+	}
 	st, err := prepareOn(ctx, dc, query)
 	if err != nil {
 		if myErrNumber(err) == errTooManyPrepared {
 			s.off = true
+		} else {
+			s.byText[query] = &hotStmt{used: s.tick}
 		}
 		return nil
-	}
-	if s.byText == nil {
-		s.byText = map[string]*hotStmt{}
 	}
 	s.byText[query] = &hotStmt{stmt: st, used: s.tick}
 	genrt.NoteInbandPrepare(ctx)

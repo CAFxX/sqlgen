@@ -259,10 +259,13 @@ const mysqlMaxPlaceholders = 65535
 // placeholder for every value, is prepared under the name the preparer gives (PREPARE, unless the connection
 // holds it already), and executed with the values bound through session variables. That is the only
 // difference from the literal statement, which it replaces at the same place of the batch (StatementAt): what
-// runs before and after it, and what it does, are the same.
+// runs before and after it, and what it does, are the same. Only a SELECT, INSERT, UPDATE or DELETE is prepared:
+// the server prepares any of them, and none can raise what the driver takes for its EXECUTE's failure (a statement
+// the session does not hold, too many prepared statements), as a CALL or other statement of the application's
+// could after doing some of its work.
 func (r *mysqlBatchRender) statement(i int, op *PipelineOp, failGate bool, s opStatement) error {
 	r.batch.stmtAt[i] = r.b.Len()
-	if op.Prepare > 0 && r.o.Preparer != nil {
+	if op.Prepare > 0 && r.o.Preparer != nil && op.Desc.StmtVerb != VerbOther {
 		r.sb.Reset()
 		if err := r.writeStatement(&r.sb, i, op, failGate, s, true); err != nil {
 			return err

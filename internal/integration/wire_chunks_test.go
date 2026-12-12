@@ -441,8 +441,10 @@ func TestRealEngineChunkedSelectIsOneRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(got, want) || len(got) != n {
-				t.Fatalf("%d ids: %d rows from the wire pool, %d from the sequential one, or in another order",
+			// FzByIDs has no ORDER BY: the rows come in the order of the plan, which a statement prepared on the
+			// connection (TiDB's plan cache) may change
+			if !reflect.DeepEqual(sortByID(got), sortByID(want)) || len(got) != n {
+				t.Fatalf("%d ids: %d rows from the wire pool, %d from the sequential one, or other rows",
 					n, len(got), len(want))
 			}
 			if wantTurns := chunkTurns(chunksOf(n, perChunk)); wantTurns != sameAsSequential && turns != wantTurns {

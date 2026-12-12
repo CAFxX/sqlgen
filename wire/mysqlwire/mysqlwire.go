@@ -840,7 +840,8 @@ func (c *conn) settle(ctx context.Context, ran int) {
 // resume decides whether a server error, number, that stopped batch b (rendered with o) was raised by the prepared
 // statement of an operation, which then did not run: its PREPARE was refused (1461, the server holds as many
 // prepared statements as it may), or its EXECUTE named a statement the session no longer holds (1243, TiDB 8111: the
-// application deallocated it). Only those statements raise those errors, and @sqlgen_p (read in one more round trip)
+// application deallocated it). Only those statements raise those errors (a prepared statement is a SELECT, INSERT,
+// UPDATE or DELETE, none of which can run a PREPARE or EXECUTE of its own), and @sqlgen_p (read in one more round trip)
 // names the operation. If so, the connection prepares no more (1461) or forgets what it held (1243), and resume
 // returns the batch rendered with every value as a literal and where it goes on: at that operation's statement
 // (MySQLBatch.StatementAt), everything ahead of which has run.
