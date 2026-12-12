@@ -289,3 +289,33 @@ func TestRawConnectionImplementsWhatConnectorDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// OpenDB keeps wire.DefaultMaxIdleConns connections idle, as pgxwire's does: the ones a burst opened beyond that are
+// closed, and each of those would cost a handshake and the session read of its first batch when opened again.
+func TestOpenDBKeepsIdleConnections(t *testing.T) {
+	t.Parallel()
+	srv := startFakeServer(t)
+	db, err := OpenDB("u:p@tcp(" + srv.ln.Addr().String() + ")/db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	keep := wire.DefaultMaxIdleConns()
+	if keep < 4 {
+		t.Fatalf("DefaultMaxIdleConns %d, want at least 4", keep)
+	}
+	held := make([]*sql.Conn, keep+1)
+	for i := range held {
+		if held[i], err = db.Conn(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range held {
+		_ = c.Close()
+	}
+	if st := db.Stats(); st.Idle != keep || st.MaxIdleClosed != 1 {
+		t.Fatalf("%d idle, %d closed; want %d, 1", st.Idle, st.MaxIdleClosed, keep)
+	}
+}

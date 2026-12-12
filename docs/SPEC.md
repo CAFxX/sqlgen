@@ -85,7 +85,7 @@ Target Go version: **Go 1.27+** (matches `go.mod`)
 │   │   ├── settings.go                 # session settings under which a batch that returns rows is read exactly
 │   │   └── *_test.go                   # engine tests (skipped without SQLGEN_*_DSN)
 │   └── mysqlwire/                      # NESTED MODULE (go-sql-driver/mysql): single-round-trip wire.TxPipeliner for MySQL, MariaDB & TiDB (WireFlavorMySQL)
-│       ├── mysqlwire.go                # OpenDB / Connector (pooled conns negotiate multi-statements; caller text that could stack runs through the prepared protocol: stacks), conn.ExecTxPipeline (own tx) and ExecPipeline / ExecPipelineAfter (the caller's tx), one QueryContext of the multi-statement text each, capability probe, max_allowed_packet check, failure recovery turn, lose (close the conn when an in-tx outcome is unknown)
+│       ├── mysqlwire.go                # OpenDB / Connector (pool default; pooled conns negotiate multi-statements; caller text that could stack runs through the prepared protocol: stacks), conn.ExecTxPipeline (own tx) and ExecPipeline / ExecPipelineAfter (the caller's tx), one QueryContext of the multi-statement text each, capability probe, max_allowed_packet check, failure recovery turn, lose (close the conn when an in-tx outcome is unknown)
 │       └── *_test.go                   # engine tests (skipped without SQLGEN_*_DSN) and hermetic fake-connection tests
 ├── cmd/
 │   ├── sqlgen/

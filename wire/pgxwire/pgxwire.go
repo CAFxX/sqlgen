@@ -70,7 +70,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,18 +96,14 @@ func OpenDB(dsn string, opts ...Option) (*sql.DB, error) {
 }
 
 // OpenDBConfig returns a *sql.DB over Connector(cfg, opts...) whose connections run sqlgen pipelines in a single
-// round-trip. It keeps DefaultMaxIdleConns idle connections (database/sql keeps 2): each connection the pool closes
-// and opens again costs the turns of connecting (3 on PostgreSQL 18) and of describing its statements again.
-// SetMaxIdleConns overrides it; SetMaxOpenConns below it lowers it too.
+// round-trip. It keeps wire.DefaultMaxIdleConns idle connections (database/sql keeps 2): each connection the pool
+// closes and opens again costs the turns of connecting (3 on PostgreSQL 18). SetMaxIdleConns overrides it;
+// SetMaxOpenConns below it lowers it too.
 func OpenDBConfig(cfg *pgx.ConnConfig, opts ...Option) *sql.DB {
 	db := sql.OpenDB(Connector(cfg, opts...))
-	db.SetMaxIdleConns(DefaultMaxIdleConns())
+	db.SetMaxIdleConns(wire.DefaultMaxIdleConns())
 	return db
 }
-
-// DefaultMaxIdleConns is the number of idle connections OpenDB and OpenDBConfig keep: max(4, GOMAXPROCS), a default
-// that grows with the machine; callers waiting on the database are not bounded by it (SetMaxIdleConns).
-func DefaultMaxIdleConns() int { return max(4, runtime.GOMAXPROCS(0)) }
 
 // Option configures Connector, OpenDB and OpenDBConfig.
 type Option func(*options)
