@@ -439,9 +439,14 @@ func (w *Worker) paying(in payments.WorkflowInput) attempting {
 			next payments.WorkItem
 			err  error
 		)
-		if last.Item != nil {
-			next, err = w.payments.Attempt(ctx, *last.Item)
-		} else {
+		switch item := last.Item; {
+		case item != nil && (item.Tenant != in.Tenant || item.Payment != in.Payment):
+			// sealed, and of another payment than the workflow's: not this workflow's own
+			err = fmt.Errorf("%w: the workflow of payment %v of tenant %d has the item of %v of %d",
+				payments.ErrForged, in.Payment, in.Tenant, item.Payment, item.Tenant)
+		case item != nil:
+			next, err = w.payments.Attempt(ctx, *item)
+		default:
 			next, err = w.payments.Begin(ctx, in.Tenant, in.Payment)
 		}
 		switch {

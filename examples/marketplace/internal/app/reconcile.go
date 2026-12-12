@@ -133,7 +133,9 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		if err := ctx.Err(); err != nil {
 			return err // the pass was cut short: that says nothing of the payment
 		}
-		f.Status = item.Status
+		if f.Status = item.Status; f.Status == "" { // it could not even be read
+			f.Status = payments.Status(u.Status)
+		}
 		tally.Open++
 		found(f)
 		return nil
@@ -226,7 +228,10 @@ func walk[T any](ctx context.Context, control *platform.DB, size int,
 // bounded number of times. It starts from the work item the list read, and reads nothing more.
 func (s *Payments) finish(ctx context.Context, u payments.Unfinished,
 	attempt time.Duration) (payments.WorkItem, error) {
-	item := s.items.Seal(payments.UnfinishedItem(u, time.Now()))
+	item, err := s.items.Seal(payments.UnfinishedItem(u, time.Now()))
+	if err != nil {
+		return payments.WorkItem{Status: payments.Status(u.Status)}, err
+	}
 	for {
 		bounded, cancel := context.WithTimeout(ctx, attempt)
 		next, err := s.attempts(bounded, item)

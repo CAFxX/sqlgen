@@ -997,8 +997,13 @@ amount and window, nothing about the buyer or the order (the amount is the price
 reading the payment first). The item is sealed with HMAC-SHA256 under a key of the application's configuration
 (`payments.ItemKey`, versioned in the item), which nothing the database's roles can read derives; a step verifies it
 before it asks the provider anything, so an item written anywhere else, or changed, ends the workflow with nothing asked
-(`payments.ErrForged`, `TestAForgedWorkItemAsksNothing`). The application role can read and write every tenant's rows
-of `dbos`, as it can choose any tenant's scope: a compromised application is not contained by either.
+(`payments.ErrForged`, `TestAForgedWorkItemAsksNothing`); so does an item sealed for another payment than the
+workflow's. A sealed item can still be replayed: what it asks is asked again under the payment's idempotency key, so
+the provider must keep its keys longer than an item can be replayed (the workflow's life, at most `Attempts` waits).
+There is one key at a time: rotating it strands the items of the old one (their workflows end in error) until
+reconciliation, which reads the payments, ends them; accepted, as a rotation is rare and costs only a delay. The
+application role can read and write every tenant's rows of `dbos`, as it can choose any tenant's scope: a compromised
+application is not contained by either.
 
 ### 7.10 Reconciliation: what no workflow finishes
 

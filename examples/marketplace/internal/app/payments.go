@@ -36,9 +36,12 @@ type Payments struct {
 
 // NewPayments returns the payments of the marketplaces on db. secret is the key each marketplace's
 // notifications are signed with (an empty one: the marketplace takes none), items the key work
-// items are sealed with (the zero one: no payment is attempted, Begin and Attempt fail).
+// items are sealed with, without which it panics (payments.ItemKey.IsZero).
 func NewPayments(db *platform.DB, provider payments.Provider,
 	secret func(platform.TenantID) []byte, items payments.ItemKey) *Payments {
+	if items.IsZero() {
+		panic("app: NewPayments without the key of the work items")
+	}
 	return &Payments{db, provider, secret, items, MaxRunPages}
 }
 
@@ -72,7 +75,11 @@ func (s *Payments) Begin(ctx context.Context, tenant platform.TenantID,
 	if err != nil {
 		return payments.WorkItem{}, err
 	}
-	return s.attempts(ctx, s.items.Seal(payments.ItemOf(tenant, in, time.Now())))
+	item, err := s.items.Seal(payments.ItemOf(tenant, in, time.Now()))
+	if err != nil {
+		return payments.WorkItem{}, err
+	}
+	return s.attempts(ctx, item)
 }
 
 // read reads the payment in the tenant's scope: ErrNotFound when it has none of that id.
@@ -122,7 +129,10 @@ func (s *Payments) attempts(ctx context.Context,
 		if after.Version == 0 {
 			return item, err
 		}
-		next := s.items.Seal(payments.ItemOf(item.Tenant, after, time.Now()))
+		next, sealErr := s.items.Seal(payments.ItemOf(item.Tenant, after, time.Now()))
+		if sealErr != nil { // not with the key the item was sealed or verified with
+			return item, sealErr
+		}
 		if err != nil || v != stale {
 			return next, err
 		}

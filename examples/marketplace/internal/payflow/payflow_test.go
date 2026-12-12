@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
@@ -226,6 +227,70 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	}
 	if got := m.state(t, id); got.payment != "requires_authorization" || asked() != 0 {
 		t.Fatalf("%+v, %d calls", got, asked())
+	}
+}
+
+// forging is the market's Payments, whose first attempt leaves the item forge makes of the
+// payment's own, as a step output written into DBOS's tables would: it asks nothing itself.
+type forging struct {
+	Payments
+	m     *market
+	forge func(t testing.TB, own payments.WorkItem) payments.WorkItem
+	t     testing.TB
+}
+
+func (f forging) Begin(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.WorkItem, error) {
+	var reading payments.Reading
+	if err := f.m.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		reading = payments.In(p, tenant).Payment(id)
+		return nil
+	}); err != nil {
+		return payments.WorkItem{}, err
+	}
+	in, err := reading.Get()
+	if err != nil {
+		return payments.WorkItem{}, err
+	}
+	return f.forge(f.t, get(items.Seal(payments.ItemOf(tenant, in, time.Now())))(f.t)), nil
+}
+
+// A work item a workflow did not leave itself, changed or sealed for another payment, ends the
+// workflow before anything is asked; reconciliation, which reads the payment, still ends it.
+func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	ids := m.orders(t, 3)
+	changed, theirs, another := ids[0], ids[1], ids[2]
+	m.exec(t, `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`,
+		payments.WorkflowID(m.Tenant, another)) // only its item is used
+	asked := m.calls(fakepay.Authorize, fakepay.OK)
+	forge := func(t testing.TB, own payments.WorkItem) payments.WorkItem {
+		if own.Payment == changed {
+			own.AmountMinor++
+			return own
+		}
+		own.Payment = another
+		return get(items.Seal(own))(t) // sealed, but of another payment
+	}
+	w := m.start(t, forging{Payments: m.pay, m: m, t: t, forge: forge})
+	for _, id := range []platform.PublicID{changed, theirs} {
+		_, err := ended(w, payments.WorkflowID(m.Tenant, id))
+		if err == nil || !strings.Contains(err.Error(), payments.ErrForged.Error()) {
+			t.Errorf("%v: ended with %v", id, err)
+		}
+	}
+	if n := asked(); n != 0 {
+		t.Fatalf("%d calls", n)
+	}
+	for _, id := range []platform.PublicID{changed, theirs} {
+		m.overdue(t, id)
+	}
+	m.start(t, nil, m.reconciling(t))
+	m.becomes(t, changed, "expired")
+	m.becomes(t, theirs, "expired")
+	if got := m.state(t, another).payment; got != "requires_authorization" {
+		t.Fatalf("the other payment is %s", got)
 	}
 }
 

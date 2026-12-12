@@ -88,9 +88,12 @@ func newTill(t *testing.T) *till {
 		}
 		return secretOf(tenant)
 	}
+	items, err := payments.NewItemKey(1, []byte("the key of the tests' work items, 32+ bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	w.config = httpapi.Config{App: a, Tenant: httpapi.Hosts(hosts), Timeout: 30 * time.Second,
-		Notifications: app.NewPayments(db, fakepay.New(nil), secret, payments.ItemKey{}),
-		Buyer:         signedIn}
+		Notifications: app.NewPayments(db, fakepay.New(nil), secret, items), Buyer: signedIn}
 	w.handler = httpapi.New(w.config)
 	return w
 }

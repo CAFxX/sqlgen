@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strconv"
@@ -1299,6 +1300,51 @@ func TestAnAuthorizationAskedForPastTheWindowIsGivenUp(t *testing.T) {
 	w.check(t)
 }
 
+// The key of the work items is required where Payments are made, not found missing in a workflow's
+// step, and printing it, or what holds it, shows none of it.
+func TestTheKeyOfTheWorkItemsIsRequiredAndNotShown(t *testing.T) {
+	t.Parallel()
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("Payments were made without the key of their work items")
+			}
+		}()
+		app.NewPayments(nil, nil, nil, payments.ItemKey{})
+	}()
+	if _, err := (payments.ItemKey{}).Seal(payments.WorkItem{}); !errors.Is(err,
+		payments.ErrNoItemKey) {
+		t.Errorf("sealed with the zero key: %v", err)
+	}
+	if err := (payments.ItemKey{}).Verify(payments.WorkItem{}); !errors.Is(err,
+		payments.ErrForged) {
+		t.Errorf("verified with the zero key: %v", err)
+	}
+	for _, bad := range []struct {
+		version int
+		secret  string
+	}{{0, strings.Repeat("s", 32)}, {1, strings.Repeat("s", 31)}} {
+		if _, err := payments.NewItemKey(bad.version, []byte(bad.secret)); err == nil {
+			t.Errorf("a key of version %d and %d bytes", bad.version, len(bad.secret))
+		}
+	}
+	const secret = "a secret nobody prints, of 32 bytes or more"
+	k := get(payments.NewItemKey(1, []byte(secret)))(t)
+	var logged strings.Builder
+	slog.New(slog.NewTextHandler(&logged, nil)).Info("key", "key", k)
+	pay := app.NewPayments(nil, nil, nil, k)
+	for _, shown := range []string{fmt.Sprintf("%v %+v %#v %s", k, k, k, k),
+		fmt.Sprintf("%v %+v %#v", pay, pay, *pay), logged.String()} {
+		asBytes := fmt.Sprint([]byte(secret)[:4])[1:12]
+		if strings.Contains(shown, secret) || strings.Contains(shown, asBytes) {
+			t.Errorf("the secret is shown: %s", shown)
+		}
+	}
+	if got := fmt.Sprintf("%+v", k); got != "ItemKey(redacted)" {
+		t.Errorf("a key prints as %s", got)
+	}
+}
+
 // A work item the application did not seal asks the provider nothing: not one of a payment of
 // another marketplace, nor one whose amount, call or payment was changed, nor one sealed with
 // another key. Only the database says what is asked.
@@ -1314,7 +1360,7 @@ func TestAForgedWorkItemAsksNothing(t *testing.T) {
 	sealed := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
 	sealedWith := func(version int, secret string) func(payments.WorkItem) payments.WorkItem {
 		k := get(payments.NewItemKey(version, []byte(secret+strings.Repeat(".", 32))))(t)
-		return k.Seal
+		return func(i payments.WorkItem) payments.WorkItem { return get(k.Seal(i))(t) }
 	}
 	for name, forge := range map[string]func(payments.WorkItem) payments.WorkItem{
 		"another amount": func(i payments.WorkItem) payments.WorkItem {
@@ -1337,6 +1383,22 @@ func TestAForgedWorkItemAsksNothing(t *testing.T) {
 			i.LeftUs++
 			return i
 		},
+		"read later": func(i payments.WorkItem) payments.WorkItem {
+			i.At = i.At.Add(time.Nanosecond)
+			return i
+		},
+		"another version of the payment": func(i payments.WorkItem) payments.WorkItem {
+			i.Seq++
+			return i
+		},
+		"another state": func(i payments.WorkItem) payments.WorkItem {
+			i.Status = payments.Capturing
+			return i
+		},
+		"another currency": func(i payments.WorkItem) payments.WorkItem {
+			i.Currency = "USD"
+			return i
+		},
 		"no seal": func(i payments.WorkItem) payments.WorkItem {
 			i.Seal = nil
 			return i
@@ -1345,7 +1407,7 @@ func TestAForgedWorkItemAsksNothing(t *testing.T) {
 		"a key of another version": sealedWith(2, "another secret"),
 		"an item of another version": func(i payments.WorkItem) payments.WorkItem {
 			i.Version++
-			return items.Seal(i)
+			return get(items.Seal(i))(t)
 		},
 	} {
 		if _, err := w.pay.Attempt(ctx, forge(sealed)); !errors.Is(err, payments.ErrForged) {
@@ -1396,7 +1458,7 @@ func TestAWorkItemReadByAClockBehindTheWorkersMovesNothing(t *testing.T) {
 	s := w.sell(t, "", map[int]int64{0: 1})
 	item := get(w.pay.ItemOf(ctx, w.Tenant, s.Payment))(t)
 	item.At = item.At.Add(-time.Duration(item.LeftUs)*time.Microsecond - time.Second)
-	item = items.Seal(item)
+	item = get(items.Seal(item))(t)
 	if item.CallAt(time.Now()) != payments.CallRetrieve {
 		t.Fatalf("the item asks to %s", item.CallAt(time.Now()))
 	}

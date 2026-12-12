@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -76,10 +77,15 @@ var ErrForged = errors.New("payments: the work item is not sealed by this applic
 // ItemKey seals work items: the secret is the application's (its configuration), which nothing
 // the database's roles can read derives. One key at a time; its version is in every item it seals,
 // so that a new one makes the items of the old one refused (their workflows end in error, and
-// reconciliation, which reads the payments, takes them on).
+// reconciliation, which reads the payments, takes them on). It prints as ItemKey(redacted).
+//
+// A sealed item can be replayed: what it asks is asked again, under the payment's idempotency key,
+// so the provider must keep its keys for longer than an item can be replayed (the life of the
+// workflow, at most payflow.Config.Attempts waits), for a replay to repeat an answer and not make
+// a new call.
 type ItemKey struct {
 	version int
-	secret  []byte
+	secret  *[]byte // behind a pointer, so that printing what holds the key prints none of it
 }
 
 // MinItemSecret is the least secret an ItemKey takes, in bytes.
@@ -91,22 +97,34 @@ func NewItemKey(version int, secret []byte) (ItemKey, error) {
 		return ItemKey{}, fmt.Errorf("payments: an item key of version %d and %d bytes, want a "+
 			"version of at least 1 and at least %d bytes", version, len(secret), MinItemSecret)
 	}
-	return ItemKey{version, slices.Clone(secret)}, nil
+	secret = slices.Clone(secret)
+	return ItemKey{version, &secret}, nil
 }
 
-// Seal is the item sealed with the key. It panics with the zero key, which seals nothing.
-func (k ItemKey) Seal(w WorkItem) WorkItem {
-	if k.version == 0 {
-		panic("payments: sealing with the zero ItemKey")
+// IsZero says whether this is the zero key, which seals nothing and verifies nothing.
+func (k ItemKey) IsZero() bool { return k.secret == nil }
+
+// String, GoString and LogValue print none of the key.
+func (k ItemKey) String() string       { return "ItemKey(redacted)" }
+func (k ItemKey) GoString() string     { return k.String() }
+func (k ItemKey) LogValue() slog.Value { return slog.StringValue(k.String()) }
+
+// ErrNoItemKey is the error of sealing with the zero ItemKey.
+var ErrNoItemKey = errors.New("payments: no key to seal work items with")
+
+// Seal is the item sealed with the key, or ErrNoItemKey with the zero key.
+func (k ItemKey) Seal(w WorkItem) (WorkItem, error) {
+	if k.IsZero() {
+		return WorkItem{}, ErrNoItemKey
 	}
 	w.Key = k.version
 	w.Seal = k.mac(w)
-	return w
+	return w, nil
 }
 
 // Verify is nil for an item the key sealed, as it was sealed, and ErrForged for any other.
 func (k ItemKey) Verify(w WorkItem) error {
-	if k.version == 0 || w.Key != k.version || w.Version != WorkItemVersion ||
+	if k.IsZero() || w.Key != k.version || w.Version != WorkItemVersion ||
 		!hmac.Equal(w.Seal, k.mac(w)) {
 		return fmt.Errorf("%w: item of payment %v of tenant %d, key %d", ErrForged, w.Payment,
 			w.Tenant, w.Key)
@@ -122,7 +140,7 @@ func (k ItemKey) mac(w WorkItem) []byte {
 	if err != nil {
 		panic(err) // of fields that all marshal
 	}
-	h := hmac.New(sha256.New, k.secret)
+	h := hmac.New(sha256.New, *k.secret)
 	h.Write(fields)
 	return h.Sum(nil)
 }
