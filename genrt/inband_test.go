@@ -197,6 +197,96 @@ func TestInbandFirstUseIsAPipeline(t *testing.T) {
 	}
 }
 
+// A driver that renders its batches itself (mysqlwire, through RenderMySQLBatch) gets the same hints as one whose
+// batches the runtime renders: a plain operation counts towards making its statement hot, one with an assertion
+// towards making the text rendered for it hot, as it renders it. On a pipeline of its own, in a transaction of the
+// runtime's, and in the caller's. Its op.SQL is the batch's.
+func TestInbandSelfRenderingDriverGetsHints(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	f := newInbandFixture(t, true, WithMaxPreparedStmts(48))
+	f.cfg.flavor = WireFlavorMySQL
+	key, desc := MakeVariantKey(1, 0, 0, 0), staticExecDesc(1, "t")
+	var named []bool
+	f.cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		b, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: &MySQLFlavor{}, Preparer: &namePreparer{}})
+		if err != nil {
+			return err
+		}
+		for i := range ops {
+			f.prepares = append(f.prepares, ops[i].Prepare)
+			named = append(named, b.Named(i))
+			ops[i].RowCount = 1
+			if ops[i].OnDone != nil {
+				ops[i].OnDone(1, nil)
+			}
+		}
+		return nil
+	}
+	f.cfg.wireTxHandler = func(ctx context.Context, _ *sql.TxOptions, ops []PipelineOp) error {
+		return f.cfg.wireHandler(ctx, ops)
+	}
+	arg := func() *[]any { a := []any{int64(7)}; return &a }
+	queue := func(p *Pipeline) {
+		p.QueueExec(1, desc, RenderInput{}, key, nil, arg(), nil)                              // plain
+		p.QueueExec(1, desc, RenderInput{}, key, nil, arg(), nil).AssertRows(1)                // guarded
+		p.QueueExec(1, desc, RenderInput{BranchGates: []BranchGate{{}}}, key, nil, arg(), nil) // gated
+	}
+	p := NewPipeline(ctx, f.db, f.c, nil, true, EngineMySQL)
+	queue(p)
+	if err := p.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	err := RunPipelineTx(ctx, f.db, f.c, nil, true, EngineMySQL, nil, nil, func(p *Pipeline) error {
+		queue(p)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	p = NewPipeline(ctx, f.db, f.c, NewTxStmtCache(tx), true, EngineMySQL)
+	queue(p)
+	if err := p.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// the plain statement is cold on its first use and hot from its second (threshold 2), the third operation's
+	// (whose gate the runtime decides) is that second; the text rendered for the assertion is a statement of its
+	// own, hot from its second batch on
+	want := "[0 0 48 48 48 48 48 48 48]"
+	if fmt.Sprint(f.prepares) != want || fmt.Sprint(named) != "[false false true true true true true true true]" {
+		t.Fatalf("hints %v, want %s; named %v", f.prepares, want, named)
+	}
+	if st := f.c.Stats(); st.Promotions != 2 || st.WirePipelines != 3 {
+		t.Fatalf("%+v", st)
+	}
+
+	// without the in-band mark the hints stay 0 and nothing is counted
+	g := newInbandFixture(t, false)
+	g.cfg.flavor = WireFlavorMySQL
+	for range 3 {
+		p := NewPipeline(ctx, g.db, g.c, nil, true, EngineMySQL)
+		queue(p)
+		if err := p.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := g.c.Stats(); fmt.Sprint(g.prepares) != "[0 0 0 0 0 0 0 0 0]" || st.Misses != 0 || st.Promotions != 0 {
+		t.Fatalf("not in-band: hints %v, %+v", g.prepares, st)
+	}
+	hintPipelineOps(nil, DialectQuestion, []PipelineOp{{Prepare: 7}}) // no cache: nothing to do, no panic
+	abort := []PipelineOp{{Decorators: OpDecorators{IsAbort: true}, Prepare: 7}}
+	if hintPipelineOps(f.c, DialectQuestion, abort); abort[0].Prepare != 0 {
+		t.Fatalf("an Abort, which runs no statement, was hinted %d", abort[0].Prepare)
+	}
+}
+
 // On a cache that does not prepare in-band, a pipeline only reads what sequential calls cached: it counts nothing,
 // so it never makes the sequential path prepare a statement on the pool.
 func TestTouchWithoutInbandOnlyReads(t *testing.T) {
