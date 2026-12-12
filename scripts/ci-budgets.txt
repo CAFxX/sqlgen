@@ -16,7 +16,7 @@
 #
 # engines-mysql*, engines-mariadb*: a job per engine, the floor. They were two jobs of a pair of engines each (budget
 # 130 from a recorded 81 s, 1.6 times the longest of four main runs): 77 to 165 s typical, 338 s once, so the first of
-# them failed once at 165 s with nothing wrong. Each engine on a runner of its own takes 46 to 65 s (integration tests
+# them failed once at 165 s with nothing wrong. Each engine on a runner of its own takes 42 to 68 s in 5 runs (integration tests
 # 18 to 31 s against 37 to 56 s for the pair; compiling the tests 11 to 15 s against 29 to 36 s, as one engine starts
 # beside it instead of two), for a little more runner time in all (about 30 s a run).
 #
@@ -35,9 +35,9 @@ engines-postgres18-marketplace-app     120  # recorded 67 (typical 52 to 57)
 engines-postgres18-marketplace-slow    120  # recorded 55 (typical 51 to 55)
 engines-postgres18-marketplace-rest    120  # recorded 52 (typical 49 to 52)
 engines-cockroach                  180  # recorded 108 (the longer of its two shards)
-engines-mysql84                    120  # recorded 58
-engines-mysql97                    120  # recorded 65
-engines-mariadb1011                120  # recorded 46
-engines-mariadb123                 120  # recorded 60
+engines-mysql84                    120  # recorded 68 (58 to 68)
+engines-mysql97                    120  # recorded 65 (50 to 65)
+engines-mariadb1011                120  # recorded 57 (46 to 57)
+engines-mariadb123                 120  # recorded 60 (42 to 60)
 engines-tidb                       120  # recorded 69
 engines-yugabyte                   200  # recorded 119 (the longest of its three shards)
