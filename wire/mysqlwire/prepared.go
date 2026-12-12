@@ -25,6 +25,8 @@ import (
 	"strconv"
 
 	"github.com/go-sql-driver/mysql"
+
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // MySQL errors of a statement prepared in a batch that ran nothing of it.
@@ -118,14 +120,17 @@ func (s *slots) take(limit int) *slot {
 
 // settle records how far the current batch ran: the operations before ran are known to have run (their PREPAREs
 // with them), the others not. It confirms the slots the batch prepared ahead of ran; the rest stay unconfirmed, and
-// are prepared again where they are used next. Only the first call of a batch counts.
-func (s *slots) settle(ran int) {
+// are prepared again where they are used next. Only the first call of a batch counts. It returns how many it
+// confirmed.
+func (s *slots) settle(ran int) (confirmed int) {
 	for _, e := range s.pending {
 		if e.prepOp < ran {
 			e.confirmed = true
+			confirmed++
 		}
 	}
 	s.pending = s.pending[:0]
+	return confirmed
 }
 
 // forget unconfirms every slot: the server no longer holds one the connection thought it did (the application
@@ -188,6 +193,7 @@ func (s *stmts) get(ctx context.Context, dc driver.Conn, query string, limit int
 		s.byText = map[string]*hotStmt{}
 	}
 	s.byText[query] = &hotStmt{stmt: st, used: s.tick}
+	genrt.NoteInbandPrepare(ctx)
 	return st
 }
 

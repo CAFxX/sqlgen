@@ -826,10 +826,14 @@ func (c *conn) preparer() *slots {
 	return c.slots
 }
 
-// settle records that the operations of the batch sent last ran up to ran (prepared.go).
-func (c *conn) settle(ran int) {
-	if c.slots != nil {
-		c.slots.settle(ran)
+// settle records that the operations of the batch sent last ran up to ran (prepared.go), and counts the statements
+// they prepared (CacheStats.InbandPrepares) through ctx, the pipeline's.
+func (c *conn) settle(ctx context.Context, ran int) {
+	if c.slots == nil {
+		return
+	}
+	for range c.slots.settle(ran) {
+		genrt.NoteInbandPrepare(ctx)
 	}
 }
 
@@ -856,7 +860,7 @@ func (c *conn) resume(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipe
 	if !ok || p < 0 || p >= len(ops) || !b.Named(p) {
 		return nil, 0, false
 	}
-	c.settle(p)
+	c.settle(ctx, p)
 	o.Preparer = nil
 	lit, err := genrt.RenderMySQLBatch(ops, o)
 	if err != nil || 1+len(lit.SQL)-lit.StatementAt(p) > c.maxPacket {
@@ -964,7 +968,7 @@ func (c *conn) send(ctx context.Context, b *genrt.MySQLBatch, o genrt.MySQLRende
 	if err != nil && !errors.As(err, &se) {
 		return c.fail(ctx, b, ops, err)
 	}
-	c.settle(len(ops)) // every statement ran: the summary was read
+	c.settle(ctx, len(ops)) // every statement ran: the summary was read
 	if failed >= 0 {
 		// A guard failed: the rest of the batch was gated off and the batch rolled itself back.
 		if se != nil {
@@ -1074,7 +1078,7 @@ func (c *conn) ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops [
 		return c.lose(err)
 	case err == nil || errors.As(err, &se):
 		// The batch ran to its summary row.
-		c.settle(len(ops))
+		c.settle(ctx, len(ops))
 		done(-1)
 		if se != nil {
 			// The rows of an operation did not scan; the sequential path stops there, the batch ran on (DOCS, Known
@@ -1087,12 +1091,12 @@ func (c *conn) ExecPipelineAfter(ctx context.Context, pre *genrt.Preamble, ops [
 		return nil
 	case errors.As(err, &me):
 		if op, raised := b.GuardRaised(me.Number, me.Message); raised && d.sets == len(b.ResultSetOps()) {
-			c.settle(len(ops)) // the end of the batch raised it
+			c.settle(ctx, len(ops)) // the end of the batch raised it
 			return c.undoGuard(ctx, b, ops, op, d.firstErr, done)
 		}
 		p, known := c.recover(ctx, b)
 		if known {
-			c.settle(min(max(p, 0), len(ops))) // the operations ahead of p ran (nothing for a preamble or posNotRun)
+			c.settle(ctx, min(max(p, 0), len(ops))) // the operations ahead of p ran (nothing for a preamble or posNotRun)
 		}
 		switch {
 		case !known:
@@ -1320,7 +1324,7 @@ func (c *conn) fail(ctx context.Context, b *genrt.MySQLBatch, ops []genrt.Pipeli
 	// operation it was: the only extra round-trip, and only on this error path.
 	p, known := c.rollback(ctx, b)
 	if known {
-		c.settle(min(max(p, 0), len(ops))) // the operations ahead of p ran, their PREPAREs with them
+		c.settle(ctx, min(max(p, 0), len(ops))) // the operations ahead of p ran, their PREPAREs with them
 	}
 	switch {
 	case !known:

@@ -130,6 +130,11 @@ func TestPreparedStatementsMatchTheServer(t *testing.T) {
 				})
 			}
 
+			// three texts in turn through two slots: each of the 9 batches prepared its text again
+			if n := k.cache.Stats().InbandPrepares; n != 9 {
+				t.Fatalf("CacheStats.InbandPrepares = %d, want 9", n)
+			}
+
 			// a database error after the batch prepared its statements: nothing is committed
 			err = k.tx(ctx, db, nil, nil, func(p *genrt.Pipeline) error {
 				k.Upd(p, 7, 1)
@@ -263,6 +268,9 @@ func TestHotSequentialStatementsArePreparedOncePerConnection(t *testing.T) {
 		}
 		if n := prepares() - before; n != 4 {
 			t.Fatalf("%d COM_STMT_PREPARE after 4 queries, want 2 more (the first one cold, then the hot one)", n-2)
+		}
+		if n := k.cache.Stats().InbandPrepares; n != 2 {
+			t.Fatalf("CacheStats.InbandPrepares = %d, want the 2 hot statements", n)
 		}
 	})
 }
