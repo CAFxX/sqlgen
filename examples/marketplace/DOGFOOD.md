@@ -116,7 +116,32 @@ consumer's SQL uses only declared columns), verify can synthesize a stand-in wit
 slot, and a producer's contract test can compare its query's real columns against the declaration: today the
 "documented columns" of a contract are prose plus tests. Until then, verify should name the candidate it used.
 
-### 6. The single-round-trip path plans every statement of every flush (medium, performance)
+### 6. The single-round-trip path plans every statement of every flush (fixed, medium, performance)
+
+Fixed: `pgxwire` prepares a statement the cache finds hot (its second use) on the connection that runs it, in the
+write that runs it: `Close`, `Parse` and `Describe` of a named statement ahead of its `Bind` the first time on a
+connection, `Bind` alone afterwards, at most `WithMaxPreparedStmts` per connection, so one turn whatever the state
+(DOCS 3.4, "Prepared statements on `pgxwire`"; `CacheStats.InbandPrepares` counts them). Measured with
+`BenchmarkPreparedReadPages` on this example (PostgreSQL 18 in the Lima VM, one `seed.Small()` marketplace, a load
+average of 10 to 17 on 16 cores): the same page on two pools, one that prepares and one that does not
+(`WithPrepared(false)`), called in turn, 400 calls each, medians of 5 runs; the bytes the pool wrote are exact.
+
+| Page | Statements prepared | Bytes sent per call | Call, unprepared | Call, prepared |
+|---|---|---|---|---|
+| search, front page | 8 | 18484 -> 2718 (-85%) | 25.8 ms | 21.2 ms (-18%, runs of 15 to 36 ms: its time is the facets) |
+| search in a category, by price | 8 | 22962 -> 4820 (-79%) | 14.1 ms | 8.5 ms (-40%) |
+| search, category, two attributes, price | 10 | 39386 -> 6277 (-84%) | 21.4 ms | 8.2 ms (-62%) |
+| product page | 0 | 12655 -> 12655 | 5.5 ms | 5.6 ms |
+
+Planning was the cost, as reported: the filtered search, the page that gained least before, gains most. What is left
+of the report: the product page prepares nothing. Every one of its statements is rendered for the batch (an
+assertion, or a value forwarded from the statement before it), and a rendered use does not count towards making a
+statement hot, so a statement that only ever runs rendered is sent unnamed every time. Its plain uses elsewhere (the
+same contract read by itself) would make it hot. Wished: count a rendered use towards the hotness of the statement
+it starts from.
+Contract granularity (a lean variant-to-product query) still helps the cold calls and the plans themselves, as before.
+
+The text below is the report as it was written.
 
 The wire path sends unnamed statements, so the server plans each one each time (DOCS 3.4 says so). The read pages of
 the example are 9 to 13 statements composed of up to three modules each, and planning is a large share of what the

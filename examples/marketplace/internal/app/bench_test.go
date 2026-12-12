@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -78,6 +80,91 @@ func BenchmarkReadPages(b *testing.B) {
 	b.Run("product", func(b *testing.B) {
 		repeat(b, func() error { _, err := a.ProductPage(ctx, tn.ID, product); return err })
 	})
+}
+
+// BenchmarkPreparedReadPages measures what pgxwire's in-band prepared statements change on each of the shopper's
+// pages (DOGFOOD 6): the same page on two pools, one that prepares the hot statements and one that does not,
+// called in turn so that a load that drifts moves both alike. It reports, per page and pool, the median
+// duration of a call (prepared-ms, unprepared-ms) and the bytes the pool wrote per call (prepared-B,
+// unprepared-B), and the statements the first prepared (prepares).
+func BenchmarkPreparedReadPages(b *testing.B) {
+	d := testpg.Get(b)
+	tn := d.Seeded(b)[0]
+	electronics := d.PublicID(b, "catalog.categories", tn.Categories["electronics"])
+	product := d.PublicID(b, "catalog.products", tn.Products[tn.ByCategory["bundles"][1]])
+	lo, err := platform.ParseDecimal("1")
+	if err != nil {
+		b.Fatal(err)
+	}
+	price := int64(1000)
+	storage, err := catalog.InRange("storage_gb", &lo, nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	system, err := catalog.HasOption("os", "ios", "android")
+	if err != nil {
+		b.Fatal(err)
+	}
+	pages := map[string]func(a *app.App) error{
+		"product": func(a *app.App) error { _, err := a.ProductPage(ctx, tn.ID, product); return err },
+	}
+	for name, params := range map[string]search.Params{
+		"home":     {},
+		"category": {Category: &electronics, Sort: search.PriceLowToHigh},
+		"filtered": {Category: &electronics, MinPrice: &price, Attributes: []catalog.AttributeFilter{storage, system}},
+	} {
+		r, err := search.NewRequest(params)
+		if err != nil {
+			b.Fatal(err)
+		}
+		pages["search/"+name] = func(a *app.App) error { _, err := a.Search(ctx, tn.ID, r); return err }
+	}
+	type side struct {
+		db      *platform.DB
+		app     *app.App
+		written func() int64
+		took    []time.Duration
+		sent    int64
+	}
+	for _, name := range slices.Sorted(maps.Keys(pages)) {
+		run := pages[name]
+		b.Run(name, func(b *testing.B) {
+			sides := [2]*side{{}, {}} // prepared, unprepared
+			for i, s := range sides {
+				s.db, s.written = d.PlatformWritten(b, platform.RoleApp, i == 0)
+				s.app = app.New(s.db)
+				s.took = make([]time.Duration, 0, b.N)
+			}
+			call := func(s *side, measured bool) {
+				before, start := s.written(), time.Now()
+				if err := run(s.app); err != nil {
+					b.Fatal(err)
+				}
+				if measured {
+					s.took = append(s.took, time.Since(start))
+					s.sent += s.written() - before
+				}
+			}
+			// A statement is sent unprepared by its first use, prepared by its second, and only bound after that.
+			for range 3 {
+				call(sides[0], false)
+				call(sides[1], false)
+			}
+			b.ResetTimer()
+			for i := range b.N {
+				call(sides[i%2], true)
+				call(sides[1-i%2], true)
+			}
+			b.StopTimer()
+			for i, s := range sides {
+				slices.Sort(s.took)
+				kind := []string{"prepared", "unprepared"}[i]
+				b.ReportMetric(float64(s.took[len(s.took)/2].Microseconds())/1000, kind+"-ms")
+				b.ReportMetric(float64(s.sent)/float64(b.N), kind+"-B")
+			}
+			b.ReportMetric(float64(sides[0].db.Stats().InbandPrepares), "prepares")
+		})
+	}
 }
 
 func BenchmarkCatalogReads(b *testing.B) {

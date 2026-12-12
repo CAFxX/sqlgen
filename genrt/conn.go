@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"sync/atomic"
 )
 
 // wirePipeliner and wireTxPipeliner are the method sets of the wire.Pipeliner and wire.TxPipeliner
@@ -194,15 +195,40 @@ func marksOf(d driver.Driver) (m driverMarks) {
 	return m
 }
 
-type prepareHintKey struct{}
+type (
+	prepareHintKey    struct{}
+	inbandPreparesKey struct{}
+)
+
+// prepareHint is what a statement's context carries on a cache that prepares in-band: the hint, and where the
+// driver counts the statement it prepares (NoteInbandPrepare). The cache makes two, for hot and for cold statements.
+type prepareHint struct {
+	prepare  int
+	prepares *atomic.Uint64
+}
 
 // PrepareHint returns the hint the statement cache attaches to the context of every statement it runs through
 // database/sql on a driver marked with MarkInbandPreparer: prepare is 0 when the statement is not hot,
 // otherwise the number of statements the connection may keep prepared (as PipelineOp.Prepare). ok tells the
 // statements of sqlgen's own, which carry the hint, from the application's SQL, which does not.
 func PrepareHint(ctx context.Context) (prepare int, ok bool) {
-	prepare, ok = ctx.Value(prepareHintKey{}).(int)
-	return prepare, ok
+	h, ok := ctx.Value(prepareHintKey{}).(*prepareHint)
+	if !ok {
+		return 0, false
+	}
+	return h.prepare, true
+}
+
+// NoteInbandPrepare is for a driver marked with MarkInbandPreparer to call, with the context of the statement
+// or of the pipeline it ran, once the server confirmed that it prepared a statement (CacheStats.InbandPrepares).
+// A context of an application's own call, or of a cache that does not prepare in-band, counts nothing.
+func NoteInbandPrepare(ctx context.Context) {
+	// The hint of a statement is nearer to it than the counter of the pipeline that runs it.
+	if h, ok := ctx.Value(prepareHintKey{}).(*prepareHint); ok {
+		h.prepares.Add(1)
+	} else if n, ok := ctx.Value(inbandPreparesKey{}).(*atomic.Uint64); ok {
+		n.Add(1)
+	}
 }
 
 type pipelineConnWrapper struct {

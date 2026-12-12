@@ -100,7 +100,9 @@ func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxS
 		ops:         make([]PipelineOp, 0, 8),
 		opPtrs:      make([]*PipelineOp, 0, 8),
 	}}
-	cache.inbandFor(db) // the pipeline's connection renders its statements, and must know the cache's mode
+	if cache.inbandFor(db) { // the pipeline's connection renders its statements, and must know the cache's mode
+		p.ctx = context.WithValue(ctx, inbandPreparesKey{}, &cache.inbandPrepares) // where the driver counts its prepares
+	}
 	if cache != nil && cache.wireOff {
 		p.noWire = true
 		p.noteNoWireWhy(FallbackWireOff)

@@ -386,19 +386,25 @@ type inbandFixture struct {
 func newInbandFixture(t *testing.T, inband bool, opts ...CacheOption) *inbandFixture {
 	f := &inbandFixture{}
 	f.cfg = &mockDriverConfig{enableWire: true, enableWireTx: true, inband: inband}
-	record := func(ops []PipelineOp) {
+	record := func(ctx context.Context, ops []PipelineOp) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for i := range ops {
 			f.prepares = append(f.prepares, ops[i].Prepare)
+			if ops[i].Prepare > 0 { // the driver prepares what it is told to, once per statement it runs
+				NoteInbandPrepare(ctx)
+			}
 			ops[i].RowCount = 1
 			if ops[i].OnDone != nil {
 				ops[i].OnDone(1, nil)
 			}
 		}
 	}
-	f.cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error { record(ops); return nil }
-	f.cfg.wireTxHandler = func(_ context.Context, _ *sql.TxOptions, ops []PipelineOp) error { record(ops); return nil }
+	f.cfg.wireHandler = func(ctx context.Context, ops []PipelineOp) error { record(ctx, ops); return nil }
+	f.cfg.wireTxHandler = func(ctx context.Context, _ *sql.TxOptions, ops []PipelineOp) error {
+		record(ctx, ops)
+		return nil
+	}
 	f.db = newMockDB(t, f.cfg)
 	f.c = NewStmtCache(opts...)
 	t.Cleanup(func() { _ = f.c.Close() })
@@ -484,7 +490,11 @@ func TestInbandNeverPreparesOnThePool(t *testing.T) {
 			if inband {
 				// Only the first call of each statement is cold (it is promoted by the second): its other 23
 				// sequential calls and all 8 pipeline statements are hot. Every sequential call, the cold one
-				// included, carries the hint, which tells the driver that the statement is sqlgen's.
+				// included, carries the hint, which tells the driver that the statement is sqlgen's. The mock driver
+				// prepares each hot one and says so: every such statement, of either kind, reaches InbandPrepares.
+				if got := st.InbandPrepares; got != uint64(hinted)+uint64(hot) {
+					t.Fatalf("InbandPrepares %d, the driver prepared %d sequential and %d pipelined", got, hinted, hot)
+				}
 				if prepares != 0 || hinted != 23*n || marked != 24*n || f.cfg.hint.Load() != 32 || hot != 8*n ||
 					f.cfg.openStmts.Load() != 0 {
 					t.Fatalf("prepared %d, hinted %d of %d, hot pipeline statements %d, open %d",
@@ -492,10 +502,46 @@ func TestInbandNeverPreparesOnThePool(t *testing.T) {
 				}
 				return
 			}
-			if prepares < n || hinted != 0 || marked != 0 || hot != 0 {
+			if prepares < n || hinted != 0 || marked != 0 || hot != 0 || st.InbandPrepares != 0 {
 				t.Fatalf("prepared %d, hinted %d of %d, hot pipeline statements %d", prepares, hinted, marked, hot)
 			}
 		})
+	}
+}
+
+// Only a cache that prepares in-band hands its contexts the counter: a driver that notes a prepare under any other
+// context (the application's own call, a pool without the mark, a cache of another pool) changes no statistic.
+func TestNoteInbandPrepareCountsOnlyForItsCache(t *testing.T) {
+	t.Parallel()
+	NoteInbandPrepare(context.Background()) // no counter: nothing happens
+	ctx := context.Background()
+	other := newInbandFixture(t, true)
+	other.c.inbandFor(other.db)
+	for _, inband := range []bool{true, false} {
+		f := newInbandFixture(t, inband)
+		driver := func(ctx context.Context, ops []PipelineOp) error {
+			NoteInbandPrepare(ctx) // by the driver of f, and, with another cache's context, of another pool
+			NoteInbandPrepare(other.c.withHint(ctx, 1))
+			for i := range ops {
+				ops[i].RowCount = 1
+			}
+			return nil
+		}
+		f.cfg.wireHandler = driver
+		f.cfg.wireTxHandler = func(ctx context.Context, _ *sql.TxOptions, ops []PipelineOp) error {
+			return driver(ctx, ops)
+		}
+		p := NewPipeline(ctx, f.db, f.c, nil, true, EnginePostgres)
+		QueueExec(p, staticExecDesc(1, "t"), MakeVariantKey(1, 0, 0, 0), nil)
+		if err := p.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := f.c.Stats().InbandPrepares, map[bool]uint64{true: 1, false: 0}[inband]; got != want {
+			t.Errorf("in-band %v: InbandPrepares %d, want %d", inband, got, want)
+		}
+	}
+	if got := other.c.Stats().InbandPrepares; got != 2 {
+		t.Errorf("the other cache counted %d, want the 2 prepares noted under its context", got)
 	}
 }
 

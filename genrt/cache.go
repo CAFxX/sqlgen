@@ -140,6 +140,14 @@ type CacheStats struct {
 	// Invalidations counts the statements the server rejected as stale (a schema change altered a result
 	// type, a prepared statement disappeared): each was evicted and given a new text.
 	Invalidations uint64
+
+	// InbandPrepares counts the statements a driver that prepares in-band (pgxwire, MarkInbandPreparer) prepared
+	// on a connection: each was sent with its Parse in the write that ran it, so it cost no round trip, and the
+	// server confirmed it. A hot statement is prepared once per connection that runs it, and again after the
+	// connection let it go (more hot statements than WithMaxPreparedStmts), the server lost it or a schema change
+	// made it stale. It stays 0 on a driver that does not prepare in-band, and on a pool whose connections were
+	// told not to (a QueryExecMode other than pgx's default).
+	InbandPrepares uint64
 }
 
 // StmtCache is a 16-way sharded, two-tier adaptive statement cache (W-TinyLFU + SLRU).
@@ -158,6 +166,7 @@ type StmtCache struct {
 	// slots is the fast-slot table of a sqlgen.DB's cache, indexed by StmtID (slot); nil otherwise.
 	slots          []atomic.Pointer[ManagedStmt]
 	wireDescribes  atomic.Uint64
+	inbandPrepares atomic.Uint64
 	totalPrepared  atomic.Int64
 	globalMaxPrep  int
 	promoteThresh  uint8
@@ -166,8 +175,9 @@ type StmtCache struct {
 	obs            *observer // WithObserver, nil when nothing observes the cache
 	// mode is how Tier 2 holds a hot statement (prepareMode), fixed by the first *sql.DB the cache serves.
 	mode atomic.Uint32
-	// hint is globalMaxPrep, boxed once: the value of PrepareHint in the context of a hot statement's call.
-	hint any
+	// hint and cold are the value of PrepareHint in the context of a hot statement's call (the bound, globalMaxPrep)
+	// and of any other's (0), made once.
+	hint, cold *prepareHint
 
 	// The background prepares (prepareInBackground): Close cancels closing, then waits for them.
 	closing       context.Context
@@ -206,8 +216,9 @@ func NewStmtCache(opts ...CacheOption) *StmtCache {
 		wireRequired:   cfg.Wire == WireRequired,
 		wireOff:        cfg.Wire == WireOff,
 		unprepared:     cfg.Unprepared,
-		hint:           cfg.MaxPreparedStmts,
 	}
+	c.hint = &prepareHint{prepare: cfg.MaxPreparedStmts, prepares: &c.inbandPrepares}
+	c.cold = &prepareHint{prepares: &c.inbandPrepares}
 	c.closing, c.cancelClosing = context.WithCancel(context.Background())
 	if cfg.Observer != nil {
 		c.obs = &observer{fn: cfg.Observer, args: cfg.ObservedArgs}
@@ -282,9 +293,6 @@ func (c *StmtCache) inbandFor(db *sql.DB) bool {
 	return c.mode.Load() == modeInband
 }
 
-// coldHint is the PrepareHint of a statement that is not hot, boxed once.
-var coldHint any = 0
-
 // withHint is ctx carrying PrepareHint prepare for a statement run through database/sql: on a cache that prepares
 // in-band every statement carries it, so that the driver runs sqlgen's statements its own way (ctx itself
 // otherwise, and on a nil cache).
@@ -293,7 +301,7 @@ func (c *StmtCache) withHint(ctx context.Context, prepare int) context.Context {
 		return ctx
 	}
 	if prepare == 0 {
-		return context.WithValue(ctx, prepareHintKey{}, coldHint)
+		return context.WithValue(ctx, prepareHintKey{}, c.cold)
 	}
 	return context.WithValue(ctx, prepareHintKey{}, c.hint)
 }
@@ -966,6 +974,7 @@ func (c *StmtCache) Stats() CacheStats {
 		SequentialPipelines: c.seqPipelines.Load(),
 		WireDescribes:       c.wireDescribes.Load(),
 		Invalidations:       c.invalidations.Load(),
+		InbandPrepares:      c.inbandPrepares.Load(),
 	}
 	for i := range c.fallbacks {
 		st.FallbackReasons[i] = c.fallbacks[i].Load()
