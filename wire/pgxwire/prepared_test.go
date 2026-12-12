@@ -377,12 +377,13 @@ type idValuer int64
 
 func (v idValuer) Value() (driver.Value, error) { return int64(v), nil }
 
-// A hot statement reads a column that a schema change gave another type (dropped and added again) as a value of
-// the new type, exactly, on the pipeline and the sequential path, and on pgx's when an argument takes the call there:
+// A hot statement reads columns that a schema change gave other types (dropped and added again) as values of the
+// new types, exactly, on the pipeline and the sequential path, and on pgx's when an argument takes the call there:
 // never decoded as the old type, which would fail (a BIGINT beyond INT4) or, worse, silently round (a DOUBLE
 // PRECISION read as a REAL). PostgreSQL holds the statement prepared and answers its next use with 0A000;
-// CockroachDB keeps announcing the old type for a prepared statement while it returns the new values, so nothing of
-// sqlgen's is prepared there, by pgxwire or by pgx's statement cache.
+// CockroachDB keeps announcing the old types for a prepared statement while it returns the new values, so nothing
+// of sqlgen's is prepared there, by pgxwire or by pgx's statement cache. One table and one round of DDL serve
+// every path (YugabyteDB's DDL takes seconds, and its subtests take turns: no parallel subtests here).
 func TestHotStatementReadsTheTypeAColumnChangedTo(t *testing.T) {
 	t.Parallel()
 	changes := []struct {
@@ -397,74 +398,104 @@ func TestHotStatementReadsTheTypeAColumnChangedTo(t *testing.T) {
 		{"INT4", "1", int64(1), "TEXT", "'x'", "x"},
 	}
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
-		for _, c := range changes {
-			for _, path := range []string{"pipeline", "sequential", "pgx"} {
-				t.Run(fmt.Sprintf("%s to %s on the %s path", c.from, c.to, path), func(t *testing.T) {
-					t.Parallel()
-					ctx := ctxT(t)
-					db, _ := onePool(t, e, 0)
-					table := newTable(t, shared, "CREATE TABLE %s (id BIGINT PRIMARY KEY, v "+c.from+" NOT NULL)")
-					execSimple(t, ctx, shared, "INSERT INTO "+table+" VALUES (1, "+c.old+")")
-					cache := genrt.NewStmtCache(genrt.WithMaxPreparedStmts(256))
-					t.Cleanup(func() { _ = cache.Close() })
-					get := &genrt.QueryDescriptor{
-						Name: "GetV", StmtID: 1, StmtVerb: genrt.VerbSelect,
-						StaticSQL:      "SELECT v FROM " + table + " WHERE id = $1",
-						Segments:       []string{"SELECT ", " FROM " + table + " WHERE id = ", ""},
-						Slots:          []genrt.Slot{{Kind: genrt.SlotSelectCols}, {Kind: genrt.SlotScalar}},
-						SelectColExprs: []string{"v"},
-					}
-					key := genrt.MakeVariantKey(1, 0, 0, 0)
-					read := func() (v any, err error) {
-						if path != "pipeline" {
-							var id any = int64(1)
-							if path == "pgx" {
-								id = idValuer(1)
-							}
-							in := genrt.RenderInput{}
-							r, call, err := cache.QueryRow(ctx, db, nil, true, key, 1,
-								genrt.ComputeBatchShapeTag(0, 0), 0, nil, genrt.DialectDollar, get, &in, id)
-							if err != nil {
-								return nil, err
-							}
-							err = call.EndRow(ctx, nil, genrt.EnginePostgres, r, r.Scan(&v))
-							return v, err
-						}
-						build := func(p *genrt.Pipeline) error {
-							genrt.QueueRow[any](p, 1, get, genrt.RenderInput{}, key, nil, args(int64(1)), nil,
-								func(s genrt.RowScanner, d *any) error { return s.Scan(&v) })
-							return nil
-						}
-						err = genrt.RunPipelineTx(ctx, db, cache, nil, true, genrt.EnginePostgres, nil, nil, build)
-						return v, err
-					}
-					for i := range 3 { // cold, prepared, then bound by name
-						if v, err := read(); err != nil || v != c.oldValue {
-							t.Fatalf("call %d: %#v, %v", i+1, v, err)
-						}
-					}
-					want := heldOn(e, 1)
-					if path == "pgx" {
-						want = 0
-					}
-					if held := checkPrepared(t, ctx, db, 256); len(held) != want {
-						t.Fatalf("the server holds %v", held)
-					}
-					execSimple(t, ctx, shared, "ALTER TABLE "+table+" DROP COLUMN v")
-					execSimple(t, ctx, shared, "ALTER TABLE "+table+" ADD COLUMN v "+c.to+" NOT NULL DEFAULT "+c.new)
-					for i := range 2 {
-						v, err := read()
-						if err != nil && i == 0 && e.yb { // it may give no proof that the read did not run
-							t.Logf("call after the change: %v", err)
-							continue
-						}
-						if err != nil || v != c.newValue {
-							t.Fatalf("call %d after the change: %#v, %v; want %#v", i+1, v, err, c.newValue)
-						}
-					}
-					checkPrepared(t, ctx, db, 256)
-				})
+		ctx := ctxT(t)
+		cols, olds := make([]string, len(changes)), make([]string, len(changes))
+		var defs strings.Builder
+		for i, c := range changes {
+			cols[i], olds[i] = fmt.Sprintf("v%d", i), c.old
+			fmt.Fprintf(&defs, ", %s %s NOT NULL", cols[i], c.from)
+		}
+		table := newTable(t, shared, "CREATE TABLE %s (id BIGINT PRIMARY KEY"+defs.String()+")")
+		execSimple(t, ctx, shared, "INSERT INTO "+table+" VALUES (1, "+strings.Join(olds, ", ")+")")
+		get := &genrt.QueryDescriptor{
+			Name: "GetV", StmtID: 1, StmtVerb: genrt.VerbSelect,
+			StaticSQL:      "SELECT " + strings.Join(cols, ", ") + " FROM " + table + " WHERE id = $1",
+			Segments:       []string{"SELECT ", " FROM " + table + " WHERE id = ", ""},
+			Slots:          []genrt.Slot{{Kind: genrt.SlotSelectCols}, {Kind: genrt.SlotScalar}},
+			SelectColExprs: cols,
+		}
+		key := genrt.MakeVariantKey(1, 0, 0, 0)
+		type reader struct {
+			path  string
+			db    *sql.DB
+			cache *genrt.StmtCache
+		}
+		// read reads the row on r's path, and fails unless its values are want's.
+		read := func(r reader, want func(i int) any) error {
+			got := make([]any, len(changes))
+			dest := make([]any, len(got))
+			for i := range got {
+				dest[i] = &got[i]
 			}
+			var err error
+			if r.path == "pipeline" {
+				build := func(p *genrt.Pipeline) error {
+					genrt.QueueRow[any](p, 1, get, genrt.RenderInput{}, key, nil, args(int64(1)), nil,
+						func(s genrt.RowScanner, _ *any) error { return s.Scan(dest...) })
+					return nil
+				}
+				err = genrt.RunPipelineTx(ctx, r.db, r.cache, nil, true, genrt.EnginePostgres, nil, nil, build)
+			} else {
+				var id any = int64(1)
+				if r.path == "pgx" {
+					id = idValuer(1)
+				}
+				in := genrt.RenderInput{}
+				row, call, qerr := r.cache.QueryRow(ctx, r.db, nil, true, key, 1, genrt.ComputeBatchShapeTag(0, 0), 0,
+					nil, genrt.DialectDollar, get, &in, id)
+				if err = qerr; err == nil {
+					err = call.EndRow(ctx, nil, genrt.EnginePostgres, row, row.Scan(dest...))
+				}
+			}
+			if err != nil {
+				return err
+			}
+			for i, v := range got {
+				if v != want(i) {
+					return fmt.Errorf("%s to %s: read %#v, want %#v", changes[i].from, changes[i].to, v, want(i))
+				}
+			}
+			return nil
+		}
+		var readers []reader
+		for _, path := range []string{"pipeline", "sequential", "pgx"} {
+			db, _ := onePool(t, e, 0)
+			cache := genrt.NewStmtCache(genrt.WithMaxPreparedStmts(256))
+			t.Cleanup(func() { _ = cache.Close() })
+			r := reader{path, db, cache}
+			readers = append(readers, r)
+			for i := range 3 { // cold, prepared, then bound by name
+				if err := read(r, func(i int) any { return changes[i].oldValue }); err != nil {
+					t.Fatalf("%s path, call %d: %v", path, i+1, err)
+				}
+			}
+			want := heldOn(e, 1)
+			if path == "pgx" {
+				want = 0
+			}
+			if held := checkPrepared(t, ctx, db, 256); len(held) != want {
+				t.Fatalf("%s path: the server holds %v", path, held)
+			}
+		}
+		drops, adds := make([]string, len(changes)), make([]string, len(changes))
+		for i, c := range changes {
+			drops[i] = "DROP COLUMN " + cols[i]
+			adds[i] = "ADD COLUMN " + cols[i] + " " + c.to + " NOT NULL DEFAULT " + c.new
+		}
+		execSimple(t, ctx, shared, "ALTER TABLE "+table+" "+strings.Join(drops, ", "))
+		execSimple(t, ctx, shared, "ALTER TABLE "+table+" "+strings.Join(adds, ", "))
+		for _, r := range readers {
+			for i := range 2 {
+				err := read(r, func(i int) any { return changes[i].newValue })
+				if err != nil && i == 0 && e.yb { // it may give no proof that the read did not run
+					t.Logf("%s path, call after the change: %v", r.path, err)
+					continue
+				}
+				if err != nil {
+					t.Fatalf("%s path, call %d after the change: %v", r.path, i+1, err)
+				}
+			}
+			checkPrepared(t, ctx, r.db, 256)
 		}
 	})
 }
