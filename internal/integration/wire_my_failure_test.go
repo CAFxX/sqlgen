@@ -59,6 +59,16 @@ func myWaitRunning(t testing.TB, e engine, admin *sql.DB, id int64, needle strin
 	}
 }
 
+// myWatchable are the options of a Queries or DB whose statements a test watches for in the server's process list
+// (myWaitRunning, myPark): on TiDB a statement a batch runs prepared shows there as EXECUTE sqlgen_stmt<n>, not as
+// its text, so on TiDB those statements stay literal.
+func myWatchable(e engine) []sqlgen.CacheOption {
+	if e.family == famTiDB {
+		return []sqlgen.CacheOption{sqlgen.WithPrepared(false)}
+	}
+	return nil
+}
+
 // myNoOpenTrx fails if session id was left with an open transaction after a batch that had written sg_items:
 // such a transaction holds row locks, which NOWAIT runs into. (information_schema.innodb_trx would name the
 // session, but it is a cache that the server refreshes only once nobody has read it for 100 ms: it can show a
@@ -313,7 +323,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		seedItems(t, db)
 		ctx := ctxT(t)
 		wdb, _ := myOpenCounted(t, e.dsn, true, nil)
-		q := myq.New(wdb)
+		q := myq.New(wdb, myWatchable(e)...)
 		defer q.Close()
 
 		recovered := func(what string, oldID int64) {
@@ -414,7 +424,7 @@ func TestRealEngineMySQLWireKilledStatementLeavesTheConnectionClean(t *testing.T
 		seedItems(t, db)
 		ctx := ctxT(t)
 		wdb, _ := myOpenCounted(t, e.dsn, true, nil)
-		q := myq.New(wdb)
+		q := myq.New(wdb, myWatchable(e)...)
 		defer q.Close()
 		id := myConnID(t, wdb)
 		done := make(chan error, 1)
@@ -470,7 +480,7 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		seedItems(t, db)
 		ctx := ctxT(t)
 		wdb, _ := myOpenCounted(t, e.dsn, true, nil)
-		q := myq.New(wdb)
+		q := myq.New(wdb, myWatchable(e)...)
 		defer q.Close()
 
 		// through PipelineTx, with retries enabled

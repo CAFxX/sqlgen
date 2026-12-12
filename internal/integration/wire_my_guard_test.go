@@ -452,11 +452,17 @@ var myModes = []myMode{
 type myPair struct {
 	admin     *sql.DB
 	seq, wire *sql.DB
+	prepares  bool // the wire pool's batches run hot statements prepared (TiDB)
 }
 
 func openMyPair(t testing.TB, admin *sql.DB, dsn string) myPair {
 	t.Helper()
-	return myPair{admin: admin, seq: openMyWire(t, dsn, false), wire: openMyWire(t, dsn, true)}
+	var version string
+	if err := admin.QueryRowContext(t.Context(), "SELECT VERSION()").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	return myPair{admin: admin, seq: openMyWire(t, dsn, false), wire: openMyWire(t, dsn, true),
+		prepares: strings.Contains(version, "TiDB")}
 }
 
 const myFixture = "INSERT INTO sg_items VALUES (1, 1, 'n1', 10, 'new'), (2, 1, 'n2', 20, 'new'), (3, 1, 'n3', 30, 'new'), (4, 1, 'n4', 40, 'new')"

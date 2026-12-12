@@ -367,7 +367,7 @@ func TestRealEngineMySQLWireTxOptions(t *testing.T) {
 
 		wdb, turns := myOpenCounted(t, dsn, true, nil)
 		wdb.SetMaxOpenConns(4)
-		q := myq.New(wdb)
+		q := myq.New(wdb, myWatchable(e)...)
 		defer q.Close()
 		cases := []struct {
 			name string

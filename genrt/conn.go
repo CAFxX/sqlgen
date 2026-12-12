@@ -326,6 +326,8 @@ func (w *pipelineConnWrapper) ExecContext(ctx context.Context, query string, arg
 				if prerenders(wp) {
 					err = renderPipelineBatch(ctx, paramDescriberOf(w.Conn), payload.dialect, payload.cache, payload.tries, payload.ops)
 					payload.unsent = err != nil
+				} else {
+					hintPipelineOps(payload.cache, payload.dialect, payload.ops)
 				}
 				switch {
 				case err != nil:

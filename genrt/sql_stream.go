@@ -962,11 +962,11 @@ func (cur *streamCursor) writeColPreds(b *strings.Builder, preds []ColPred) {
 		n := writePred(b, pr.SQL, func(j int) {
 			switch {
 			case cur.my != nil:
+				var v any // NULL
 				if j < len(lits) {
-					cur.my.st.fl.writeLiteral(b, lits[j])
-				} else {
-					b.WriteString("NULL")
+					v = lits[j]
 				}
+				cur.my.st.writeValue(b, v)
 			case cur.dialect == DialectQuestion:
 				b.WriteByte('?')
 			default:
@@ -1411,6 +1411,26 @@ func writeCheckSQL(b *strings.Builder, op *PipelineOp, tryRecord int) {
 		}
 	})
 	b.WriteString(" ELSE 1 END")
+}
+
+// hintPipelineOps sets PipelineOp.Prepare for a batch its driver renders itself (mysqlwire), as
+// renderPipelineBatch does for one the runtime renders, and leaves op.SQL alone. A plain operation counts towards
+// making its statement hot (touch). One the batch renders a text of its own for is counted by that text, as
+// renderPipelineBatch counts it (hintRendered), once the driver renders it: RenderMySQLBatch asks renderHint.
+func hintPipelineOps(cache *StmtCache, dialect Dialect, ops []PipelineOp) {
+	if cache == nil || cache.mode.Load() != modeInband {
+		return
+	}
+	for i := range ops {
+		op := &ops[i]
+		op.Prepare, op.renderHint = 0, nil
+		switch {
+		case op.plain():
+			_, op.Prepare, _ = cache.touch(op, dialect)
+		case !op.Decorators.IsAbort:
+			op.renderHint = cache
+		}
+	}
 }
 
 // renderPipelineBatch renders all PipelineOp SQL strings for a batch using at most a single strings.Builder.

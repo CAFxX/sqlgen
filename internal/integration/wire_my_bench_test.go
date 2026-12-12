@@ -22,18 +22,18 @@ import (
 //
 //	make bench-engines ENGINES=mysql84,mariadb1011
 //
-// turns/op is the measured number of network turns per transaction.
+// turns/op is the measured number of network turns per transaction, B-sent/op the bytes sent to the server.
 
 // myBenchOpen opens dsn with a dialer that counts turns and adds rtt to each of them. wire selects
 // mysqlwire or the plain driver. Two connections, one kept warm, so that the single-round-trip path is
 // eligible (it needs db.Conn) and connection establishment is never measured.
-func myBenchOpen(b *testing.B, dsn string, wire bool, rtt time.Duration) (db *sql.DB, turns *atomic.Int64) {
+func myBenchOpen(b *testing.B, dsn string, wire bool, rtt time.Duration) (db *sql.DB, turns, sent *atomic.Int64) {
 	b.Helper()
 	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		b.Fatal(err)
 	}
-	turns = new(atomic.Int64)
+	turns, sent = new(atomic.Int64), new(atomic.Int64)
 	network := cfg.Net
 	if network == "" {
 		network = "tcp"
@@ -44,7 +44,7 @@ func myBenchOpen(b *testing.B, dsn string, wire bool, rtt time.Duration) (db *sq
 		if err != nil {
 			return nil, err
 		}
-		return countedConn(c, turns, rtt, nil), nil
+		return sentConn{countedConn(c, turns, rtt, nil), sent}, nil
 	})
 	b.Cleanup(func() { mysql.DeregisterDialContext(name) })
 	cfg.Net = name
@@ -64,7 +64,19 @@ func myBenchOpen(b *testing.B, dsn string, wire bool, rtt time.Duration) (db *sq
 	db.SetMaxOpenConns(2)
 	db.SetMaxIdleConns(2)
 	b.Cleanup(func() { _ = db.Close() })
-	return db, turns
+	return db, turns, sent
+}
+
+// sentConn counts the bytes written to Conn in sent.
+type sentConn struct {
+	net.Conn
+	sent *atomic.Int64
+}
+
+func (c sentConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.sent.Add(int64(n))
+	return n, err
 }
 
 type myBenchWorkload struct {
@@ -138,7 +150,7 @@ func BenchmarkMySQLPipelineTx(b *testing.B) {
 					for _, wire := range []bool{false, true} {
 						name := fmt.Sprintf("rtt=%v/%s/%s", rtt, w.name, map[bool]string{false: "sequential", true: "wire"}[wire])
 						b.Run(name, func(b *testing.B) {
-							db, turns := myBenchOpen(b, dsn, wire, rtt)
+							db, turns, sent := myBenchOpen(b, dsn, wire, rtt)
 							q := myq.New(db)
 							defer q.Close()
 							ctx := context.Background()
@@ -148,13 +160,14 @@ func BenchmarkMySQLPipelineTx(b *testing.B) {
 								}
 							}
 							b.ResetTimer()
-							before := turns.Load()
+							before, sentBefore := turns.Load(), sent.Load()
 							for i := 0; i < b.N; i++ {
 								if err := w.run(ctx, q, i); err != nil {
 									b.Fatal(err)
 								}
 							}
 							b.ReportMetric(float64(turns.Load()-before)/float64(b.N), "turns/op")
+							b.ReportMetric(float64(sent.Load()-sentBefore)/float64(b.N), "B-sent/op")
 							if st := q.CacheStats(); wire && st.SequentialPipelines != 0 {
 								b.Fatalf("a wire benchmark ran sequentially: %+v", st)
 							}

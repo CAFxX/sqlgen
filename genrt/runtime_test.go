@@ -172,6 +172,7 @@ type mockDriverConfig struct {
 	hinted         atomic.Int64 // those of them that are hot
 	hint           atomic.Int64 // the latest hot one's hint
 	inband         bool         // the driver is marked with MarkInbandPreparer
+	flavor         WireFlavor   // the wire connections' WireFlavor
 	prepareDelay   time.Duration
 	prepareHook    func(query string)                           // optional; runs inside PrepareContext before fault injection
 	stmtExecHook   func(query string, args []driver.NamedValue) // optional; runs on every statement-level ExecContext
@@ -331,6 +332,8 @@ func (w *mockWireConn) DescribeParams(ctx context.Context, sqls []string) ([][]s
 func (w *mockWireConn) RoundsFloat4OnlyInBinary() bool {
 	return w.cfg.describe != nil && w.cfg.describe.RoundsFloat4OnlyInBinary()
 }
+
+func (w *mockWireConn) WireFlavor() WireFlavor { return w.cfg.flavor }
 
 func (w *mockWireConn) ExecPipeline(ctx context.Context, ops []PipelineOp) error {
 	w.cfg.wireCalls.Add(1)

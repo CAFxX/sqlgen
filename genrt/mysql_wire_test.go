@@ -265,6 +265,7 @@ var (
 // transaction brackets and savepoints are what the mode requires.
 func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp, fl *MySQLFlavor, inTx bool) {
 	t.Helper()
+	checkValuesCleared(t, name, b)
 	stmts := strings.Split(strings.TrimSuffix(b.SQL, ";"), ";")
 	assigned := map[string]bool{}
 	nAssign := map[string]int{}
@@ -283,7 +284,7 @@ func checkMySQLBatch(t *testing.T, name string, b *MySQLBatch, ops []PipelineOp,
 		t.Errorf("%s: the batch must start by resetting @sqlgen_p:\n%s", name, b.SQL)
 	}
 	for _, s := range stmts {
-		if m := setVarRe.FindStringSubmatch(s); m != nil && hasTopLevelComma(m[2]) {
+		if m := setVarRe.FindStringSubmatch(s); m != nil && hasTopLevelComma(m[2]) && readsVariable(m[2]) {
 			t.Errorf("%s: more than one assignment in one SET (MySQL evaluates them left to right with the old values): %s", name, s)
 		}
 		rhs := s
@@ -464,6 +465,7 @@ func TestMySQLShapeMatrix(t *testing.T) {
 										}
 									}
 								}
+								checkNamedEquivalent(t, name, ops, MySQLRenderOptions{Flavor: fl, InTx: inTx})
 							}
 						}
 					}
@@ -491,6 +493,63 @@ func repoint(c *PipelineCond, op *PipelineOp) {
 
 // hasTopLevelComma reports whether s has a comma outside parentheses and quotes: in a SET that would be a
 // second assignment.
+var valueVarRe = regexp.MustCompile(`@sqlgen_[av][0-9]+`)
+
+// checkValuesCleared checks that the batch ends, and each of its recoveries too, by setting to NULL every session
+// variable of its that holds an argument or forwarded value, in one statement of constants.
+func checkValuesCleared(t *testing.T, name string, b *MySQLBatch) {
+	t.Helper()
+	body := strings.TrimSuffix(b.SQL, b.clear)
+	if !strings.HasSuffix(b.SQL, b.clear) || strings.Count(b.clear, ";") > 1 {
+		t.Fatalf("%s: the batch does not end with its clearing:\n%s", name, b.SQL)
+	}
+	for _, v := range valueVarRe.FindAllString(body, -1) {
+		if !strings.Contains(b.clear+",", v+"=NULL,") && !strings.Contains(b.clear, v+"=NULL;") {
+			t.Fatalf("%s: %s is not cleared at the end of the batch: %q", name, v, b.clear)
+		}
+	}
+	// only the DEALLOCATE of the batch's end, which fails when the end did not run, may come after the clearing
+	for _, raised := range []int{-1, max(b.firstSP, 0)} {
+		rec := strings.TrimSuffix(b.RecoverySQL(raised), "DEALLOCATE PREPARE sqlgen_s;")
+		if !strings.HasSuffix(rec, b.clear) {
+			t.Fatalf("%s: the recovery does not clear the values before anything that may fail: %s",
+				name, b.RecoverySQL(raised))
+		}
+	}
+}
+
+// readsVariable reports whether a value of the assignments list s (what follows "SET @x=") reads a variable, which
+// an assignment of the same SET may have changed: a list of constants (NULLs, literals) is safe in one SET.
+func readsVariable(s string) bool {
+	for k, a := range splitTop(s, ',') {
+		if k > 0 {
+			_, a, _ = strings.Cut(a, "=")
+		}
+		if strings.Contains(stripQuoted(a), "@") {
+			return true
+		}
+	}
+	return false
+}
+
+// stripQuoted is s without its quoted strings.
+func stripQuoted(s string) string {
+	var b strings.Builder
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote != 0:
+		case c == '\'' || c == '"':
+			quote = c
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 func hasTopLevelComma(s string) bool {
 	depth, quote := 0, byte(0)
 	for i := 0; i < len(s); i++ {

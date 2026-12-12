@@ -141,9 +141,9 @@ type CacheStats struct {
 	// type, a prepared statement disappeared): each was evicted and given a new text.
 	Invalidations uint64
 
-	// InbandPrepares counts the statements a driver that prepares in-band (pgxwire, MarkInbandPreparer) prepared
-	// on a connection: each was sent with its Parse in the write that ran it, so it cost no round trip, and the
-	// server confirmed it. A hot statement is prepared once per connection that runs it, and again after the
+	// InbandPrepares counts the statements a driver that prepares in-band (pgxwire, mysqlwire: MarkInbandPreparer)
+	// prepared on the connection that ran it, never on the pool (pgxwire in the write that ran it), and the server
+	// confirmed it. A hot statement is prepared once per connection that runs it, and again after the
 	// connection let it go (more hot statements than WithMaxPreparedStmts), the server lost it or a schema change
 	// made it stale. It stays 0 on a driver that does not prepare in-band, and on a pool whose connections were
 	// told not to (a QueryExecMode other than pgx's default).
@@ -369,23 +369,10 @@ var renderedKey = VariantKey{inexactKeyBit}
 // stale (replaceStaleWire), and the rendering itself is then kept in renderedSQL. Prepare is 0 and renderedSQL empty
 // on entry, and stay so on a cache that does not prepare.
 func (c *StmtCache) hintRendered(op *PipelineOp) {
-	if c == nil || c.mode.Load() != modeInband || c.unprepared || op.unprepared || c.closed.Load() {
-		return
-	}
 	rendered := op.SQL
-	h := hashString(rendered)
-	var text string
-	var prepare int
-	var err error
-	if op.renderCounted {
-		text, prepare = c.peekHashed(true, false, renderedKey, rendered, h, 0, nil, nil)
-	} else {
-		_, text, prepare, err = c.resolveHashed(context.Background(), nil, nil, true, true, false, renderedKey, rendered,
-			h, 0, 0, 0, nil, 0, nil, nil)
-		if err != nil { // the cache was closed meanwhile: as on a closed cache
-			return
-		}
-		op.renderCounted = true
+	text, prepare, ok := c.countRendered(op, rendered)
+	if !ok {
+		return
 	}
 	op.Prepare = prepare
 	if prepare > 0 || text != rendered {
@@ -394,6 +381,28 @@ func (c *StmtCache) hintRendered(op *PipelineOp) {
 	if text != rendered {
 		op.renderedSQL = rendered
 	}
+}
+
+// countRendered counts a use of rendered, the text of op rendered for its batch (hintRendered; for a driver that
+// renders its batches itself, the text it would prepare: RenderMySQLBatch), once per flush (renderCounted), and
+// returns the cache's copy of the text (or its replacement once stale) and PrepareHint. ok is false on a cache that
+// does not prepare in-band, or for an operation that is never hot.
+func (c *StmtCache) countRendered(op *PipelineOp, rendered string) (text string, prepare int, ok bool) {
+	if c == nil || c.mode.Load() != modeInband || c.unprepared || op.unprepared || c.closed.Load() {
+		return "", 0, false
+	}
+	h := hashString(rendered)
+	if op.renderCounted {
+		text, prepare = c.peekHashed(true, false, renderedKey, rendered, h, 0, nil, nil)
+		return text, prepare, true
+	}
+	_, text, prepare, err := c.resolveHashed(context.Background(), nil, nil, true, true, false, renderedKey, rendered,
+		h, 0, 0, 0, nil, 0, nil, nil)
+	if err != nil { // the cache was closed meanwhile: as on a closed cache
+		return "", 0, false
+	}
+	op.renderCounted = true
+	return text, prepare, true
 }
 
 // peek is resolve on a cache that prepares in-band, for a use of the statement that touch counted already: it

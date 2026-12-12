@@ -202,9 +202,6 @@ type Intent struct {
 	Next Call
 }
 
-// Overdue reports that the window had run out when the payment was read.
-func (i Intent) Overdue() bool { return i.Left <= 0 }
-
 // Call is what an attempt at a payment asks of the provider: secure asks nothing (it confirms the
 // order's stock as the capture begins), notify is not asked (a notification told it).
 type Call string
