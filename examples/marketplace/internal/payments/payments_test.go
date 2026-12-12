@@ -228,7 +228,7 @@ func TestParseNotification(t *testing.T) {
 	want := platform.PublicID{0x01, 0x90, 0xb3, 0xa0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1}
 	c := n.Change("acme")
 	if n.ID() != "evt_1" || n.Status() != payments.Captured || c.Payment != want ||
-		c.To != payments.Captured || c.Amount.Minor() != 1250 || c.Amount.Currency() != "EUR" ||
+		c.To != payments.Captured || n.Amount().Minor() != 1250 || n.Amount().Currency() != "EUR" ||
 		c.Provider != "acme" || c.ProviderPayment != "p_1" || c.Notification != "evt_1" {
 		t.Errorf("read %+v", c)
 	}

@@ -1,8 +1,12 @@
 package app
 
 import (
+	"context"
+	"time"
+
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
 
@@ -21,4 +25,30 @@ func QueueCheckout(p *sqlgen.Pipeline, tenant platform.TenantID, buyer int64,
 	r orders.Request) (*sqlgen.RowFuture[orders.Order], error) {
 	c, err := queueCheckout(p, tenant, buyer, r)
 	return c.order, err
+}
+
+// Advance is one step of the payment, read first: Attempt from the work item of the payment as it
+// is now, returning the payment as the step left it (as it was read when nothing was recorded).
+// The tests drive payments by their id; the worker and reconciliation carry their work items.
+func (s *Payments) Advance(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.Intent, error) {
+	in, err := s.read(ctx, tenant, id)
+	if err != nil || in.Next == payments.CallNone {
+		return in, err
+	}
+	after, _, err := s.attempt(ctx, payments.ItemOf(tenant, in, time.Now()))
+	if after.Version == 0 {
+		return in, err
+	}
+	return after, err
+}
+
+// ItemOf is the sealed work item of the payment as it is now.
+func (s *Payments) ItemOf(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.WorkItem, error) {
+	in, err := s.read(ctx, tenant, id)
+	if err != nil {
+		return payments.WorkItem{}, err
+	}
+	return s.items.Seal(payments.ItemOf(tenant, in, time.Now()))
 }

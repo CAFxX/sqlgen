@@ -72,9 +72,9 @@ type Tally struct{ Ended, Open, Disputed, Declined int }
 // the refund's resolution), is reported, which costs no call to the provider. Then a payment that
 // is not final Grace after its window ended is advanced until it ends or stops moving, whatever
 // was to take it there: a workflow that gave up or that DBOS marked failed, one left to an executor
-// that is gone, or none. It is Advance, under the rules of every attempt: nothing is concluded from
-// an answer that does not show what became of the money, and it is safe beside the payment's own
-// workflow.
+// that is gone, or none. It is Attempt, from the work item the list reads with the payment, under
+// the rules of every attempt: nothing is concluded from an answer that does not show what became of
+// the money, and it is safe beside the payment's own workflow.
 // Last, a refund or payout asked for Grace ago that has not ended is taken one step (AdvanceRefund,
 // AdvancePayout), in the same way. found is called with each thing that remains.
 //
@@ -124,16 +124,16 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 	}
 	if err := walk(ctx, control, r.Page, unfinished, func(u payments.Unfinished) error {
 		f := Finding{Tenant: platform.TenantID(u.TenantID), Payment: u.PublicID}
-		var in payments.Intent
-		in, f.Err = s.finish(ctx, f.Tenant, u, r.Attempt)
-		if in.Status.Final() {
+		var item payments.WorkItem
+		item, f.Err = s.finish(ctx, u, r.Attempt)
+		if item.Status.Final() {
 			tally.Ended++
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
 			return err // the pass was cut short: that says nothing of the payment
 		}
-		if f.Status = in.Status; f.Status == "" { // it could not even be read
+		if f.Status = item.Status; f.Status == "" { // it could not even be read
 			f.Status = payments.Status(u.Status)
 		}
 		tally.Open++
@@ -224,18 +224,21 @@ func walk[T any](ctx context.Context, control *platform.DB, size int,
 	}
 }
 
-// finish advances the payment until it is final or does not move: it changes state a bounded
-// number of times.
-func (s *Payments) finish(ctx context.Context, tenant platform.TenantID, u payments.Unfinished,
-	attempt time.Duration) (payments.Intent, error) {
-	version := int(u.Version)
+// finish takes the payment step after step until it is final or does not move: it changes state a
+// bounded number of times. It starts from the work item the list read, and reads nothing more.
+func (s *Payments) finish(ctx context.Context, u payments.Unfinished,
+	attempt time.Duration) (payments.WorkItem, error) {
+	item, err := s.items.Seal(payments.UnfinishedItem(u, time.Now()))
+	if err != nil {
+		return payments.WorkItem{Status: payments.Status(u.Status)}, err
+	}
 	for {
 		bounded, cancel := context.WithTimeout(ctx, attempt)
-		after, err := s.Advance(bounded, tenant, u.PublicID)
+		next, err := s.attempts(bounded, item)
 		cancel()
-		if err != nil || after.Status.Final() || after.Version <= version {
-			return after, err
+		if err != nil || next.Call == payments.CallNone || next.Seq <= item.Seq {
+			return next, err
 		}
-		version = after.Version
+		item = next
 	}
 }

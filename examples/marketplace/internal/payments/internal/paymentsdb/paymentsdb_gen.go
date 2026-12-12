@@ -154,6 +154,13 @@ func (pl *Pipeline) Try(fn func(*Pipeline)) *sqlgen.Try[*Pipeline] {
 
 func (pl *Pipeline) arm(h *genrt.Pipeline) *Pipeline { return &Pipeline{p: h, q: pl.q} }
 
+// Seen is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type Seen struct {
+	Status  string
+	Version int32
+}
+
 // Row is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
 type Row struct {
@@ -167,6 +174,7 @@ type Row struct {
 	Provider          *string
 	ProviderPaymentID *string
 	LeftUs            int64
+	NextCall          string
 }
 
 // Event is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -200,13 +208,17 @@ type DeliveryRow struct {
 // Unfinished is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
 type Unfinished struct {
-	TenantID  int64
-	ID        int64
-	PublicID  platform.PublicID
-	Status    string
-	Version   int32
-	ExpiresAt time.Time
-	Before    time.Time
+	TenantID    int64
+	ID          int64
+	PublicID    platform.PublicID
+	Status      string
+	Version     int32
+	ExpiresAt   time.Time
+	Before      time.Time
+	AmountMinor int64
+	Currency    string
+	LeftUs      int64
+	NextCall    string
 }
 
 // Dispute is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -339,6 +351,320 @@ func (pl *Pipeline) Open(tenantID int64, reference string, currency string, life
 	return (*sqlgen.ExecFuture)(fut)
 }
 
+// ObserveCols selects output columns of Observe: OR the ObserveCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type ObserveCols uint64
+
+const (
+	ObserveColStatus  ObserveCols = 1 << 0
+	ObserveColVersion ObserveCols = 1 << 1
+	ObserveColsAll    ObserveCols = (1 << 2) - 1
+)
+
+type ObserveParams struct {
+	Call             string
+	Reported         string
+	ReportedMinor    int64
+	ReportedCurrency string
+	Provider         string
+	ProviderPayment  *string
+	Asked            *int32
+	TenantID         int64
+	Payment          platform.PublicID
+	SelectCols       ObserveCols
+}
+
+var descObserve = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "Observe",
+	Package:  "paymentsdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS call, CAST(", " AS text) AS reported,\n         CAST(", " AS bigint) AS reported_minor,\n         CAST(", " AS text) AS reported_currency,\n         CAST(", " AS text) AS provider,\n         CAST(", " AS text) AS provider_payment,\n         CAST(", " AS int) AS asked\n), i AS (\n  SELECT x.status, x.version, x.expires_at <= statement_timestamp() AS overdue,\n         a.asked IS NOT NULL AND x.version <> a.asked AS stale,\n         (x.provider = a.provider) IS NOT FALSE AS provider_ok,\n         (a.reported = 'voided'\n           OR x.amount_minor = a.reported_minor AND x.currency = a.reported_currency)\n         AND (x.provider = a.provider) IS NOT FALSE\n         AND (x.provider_payment_id = a.provider_payment) IS NOT FALSE AS confirms\n  FROM payments.intents x CROSS JOIN a\n  WHERE x.tenant_id = ", " AND x.public_id = ", "\n  FOR UPDATE OF x\n)\nSELECT ", " ", "FROM i CROSS JOIN a", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"i.status", "i.version"},
+	ResultCols:     []string{"status", "version"},
+})
+
+func expandObserveParams(dst *[]any, dialect genrt.Dialect, p ObserveParams) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("paymentsdb.Observe", uint64(p.SelectCols), uint64(ObserveColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Call)
+	*dst = append(*dst, p.Reported)
+	*dst = append(*dst, p.ReportedMinor)
+	*dst = append(*dst, p.ReportedCurrency)
+	*dst = append(*dst, p.Provider)
+	*dst = append(*dst, p.ProviderPayment)
+	*dst = append(*dst, p.Asked)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Payment)
+	return nil
+}
+
+func expandObserveArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandObserveParams(dst, dialect, params.(ObserveParams))
+}
+
+func computeObserveKey(p ObserveParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & ObserveColsAll)
+	if colMask == uint64(ObserveColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 13
+	vk := genrt.MakeVariantKey(descObserve.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ObserveQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ObserveQuery(p ObserveParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeObserveKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descObserve, in, p, expandObserveArgs)
+}
+
+func scanObserveRow(scanner interface{ Scan(...any) error }, dst *Seen, colMask uint64) error {
+	_ = colMask
+	var item Seen
+	var scanBuf [2]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(ObserveColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.Status
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Version
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Observe(ctx context.Context, p ObserveParams) (Seen, error) {
+	var zero Seen
+	vk, colMask, flagMask, approxArgs := computeObserveKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandObserveParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descObserve.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descObserve, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item Seen
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanObserveRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) Observe(p ObserveParams) *sqlgen.RowFuture[Seen] {
+	vk, colMask, flagMask, approxArgs := computeObserveKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandObserveParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueRow(pl.p, descObserve.StmtID, descObserve, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Seen) error { return scanObserveRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[Seen])(fut)
+}
+
+// ObserveConds are the conditions that sqlgen.yaml declares on Observe (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type ObserveConds struct{ f *genrt.RowFuture[Seen] }
+
+// ObserveWhere returns the conditions of Observe for f, the future of a Observe operation. A condition applied to
+// the future of another statement fails the pipeline with sqlgen.ErrInvalidArgument before anything is sent.
+func ObserveWhere(f *sqlgen.RowFuture[Seen]) ObserveConds {
+	return ObserveConds{(*genrt.RowFuture[Seen])(f)}
+}
+
+// Stale is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The payment moved since the call was asked of it, so the answer is no news.
+//
+// SQL:
+//
+//	i.stale
+func (fut ObserveConds) Stale() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "i.stale"))
+}
+
+// Authorizes is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider holds the payment's money, which waited for it; unless it was asked for after the window (a worker's clock ahead of the database's), when it is given up.
+//
+// SQL:
+//
+//	a.reported = 'authorized' AND a.call IN ('authorize', 'retrieve', 'notify')
+//	AND i.status IN ('requires_authorization', 'authorization_pending') AND i.confirms
+//	AND NOT (a.call = 'authorize' AND i.overdue)
+func (fut ObserveConds) Authorizes() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.reported = 'authorized' AND a.call IN ('authorize', 'retrieve', 'notify')\nAND i.status IN ('requires_authorization', 'authorization_pending') AND i.confirms\nAND NOT (a.call = 'authorize' AND i.overdue)"))
+}
+
+// Declines is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider refused the authorization the payment waited for.
+//
+// SQL:
+//
+//	a.reported = 'declined' AND a.call IN ('authorize', 'retrieve', 'notify')
+//	AND i.status IN ('requires_authorization', 'authorization_pending') AND i.confirms
+func (fut ObserveConds) Declines() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.reported = 'declined' AND a.call IN ('authorize', 'retrieve', 'notify')\nAND i.status IN ('requires_authorization', 'authorization_pending') AND i.confirms"))
+}
+
+// Expires is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// Nothing of the payment, which waited for its authorization, can be taken any more.
+//
+// SQL:
+//
+//	a.reported = 'voided' AND a.call IN ('authorize', 'retrieve', 'void')
+//	AND i.status IN ('requires_authorization', 'authorization_pending') AND i.provider_ok
+func (fut ObserveConds) Expires() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.reported = 'voided' AND a.call IN ('authorize', 'retrieve', 'void')\nAND i.status IN ('requires_authorization', 'authorization_pending') AND i.provider_ok"))
+}
+
+// Pends is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider has not decided, and the buyer has a step to take, within the window.
+//
+// SQL:
+//
+//	a.reported = 'pending' AND a.call IN ('authorize', 'retrieve')
+//	AND i.status = 'requires_authorization' AND NOT i.overdue
+//	AND i.confirms
+func (fut ObserveConds) Pends() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.reported = 'pending' AND a.call IN ('authorize', 'retrieve')\nAND i.status = 'requires_authorization' AND NOT i.overdue\nAND i.confirms"))
+}
+
+// Captures is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider took the payment's money.
+//
+// SQL:
+//
+//	a.reported = 'captured' AND a.call IN ('capture', 'notify') AND i.status = 'capturing'
+//	AND i.confirms
+func (fut ObserveConds) Captures() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.reported = 'captured' AND a.call IN ('capture', 'notify') AND i.status = 'capturing'\nAND i.confirms"))
+}
+
+// Fails is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The capture was given up, and the provider confirms nothing of it can be taken.
+//
+// SQL:
+//
+//	a.reported = 'voided' AND a.call = 'void' AND i.status = 'capturing' AND i.confirms
+func (fut ObserveConds) Fails() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.reported = 'voided' AND a.call = 'void' AND i.status = 'capturing' AND i.confirms"))
+}
+
+// Voids is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The authorization was given up, and the provider confirms nothing of it can be taken.
+//
+// SQL:
+//
+//	a.reported = 'voided' AND a.call = 'void' AND i.status = 'authorized' AND i.confirms
+func (fut ObserveConds) Voids() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.reported = 'voided' AND a.call = 'void' AND i.status = 'authorized' AND i.confirms"))
+}
+
+// Secures is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The payment is authorized, and the capture begins with the order's stock.
+//
+// SQL:
+//
+//	a.call = 'secure' AND i.status = 'authorized'
+func (fut ObserveConds) Secures() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.call = 'secure' AND i.status = 'authorized'"))
+}
+
+// GivesUp is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The payment is to be voided: its window ran out with no authorization the answer could record, or the provider refused the capture.
+//
+// SQL:
+//
+//	(a.call IN ('authorize', 'retrieve') AND i.overdue
+//	  AND i.status IN ('requires_authorization', 'authorization_pending'))
+//	OR (a.call = 'capture' AND i.status = 'capturing'
+//	  AND a.reported IN ('declined', 'voided'))
+func (fut ObserveConds) GivesUp() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "(a.call IN ('authorize', 'retrieve') AND i.overdue\n  AND i.status IN ('requires_authorization', 'authorization_pending'))\nOR (a.call = 'capture' AND i.status = 'capturing'\n  AND a.reported IN ('declined', 'voided'))"))
+}
+
+// Waits is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider has not decided yet, within the window.
+//
+// SQL:
+//
+//	a.reported = 'pending' AND a.call IN ('authorize', 'retrieve')
+//	AND i.status = 'authorization_pending' AND NOT i.overdue
+func (fut ObserveConds) Waits() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserve, "a.reported = 'pending' AND a.call IN ('authorize', 'retrieve')\nAND i.status = 'authorization_pending' AND NOT i.overdue"))
+}
+
 type MoveParams struct {
 	Status          string
 	Provider        *string
@@ -346,8 +672,6 @@ type MoveParams struct {
 	TenantID        int64
 	Payment         platform.PublicID
 	From            []string
-	AmountMinor     int64
-	Currency        string
 	Kind            string
 	Event           *string
 }
@@ -357,8 +681,8 @@ var descMove = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "paymentsdb",
 	StmtVerb:   genrt.VerbInsert,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 10, WithEnd: 69, WithMain: 70,
-	Segments: []string{"WITH moved AS (\n  UPDATE payments.intents i\n  SET status = ", ", version = i.version + 1, updated_at = statement_timestamp(),\n      provider = COALESCE(i.provider, CAST(", " AS text)),\n      provider_payment_id =\n        COALESCE(i.provider_payment_id, CAST(", " AS text))\n  WHERE i.tenant_id = ", " AND i.public_id = ", "\n    AND i.status IN (", ")\n    AND i.amount_minor = ", " AND i.currency = ", "\n    AND (i.provider = CAST(", " AS text)) IS NOT FALSE\n    AND (i.provider_payment_id = CAST(", " AS text)) IS NOT FALSE\n  RETURNING i.id, i.version, i.amount_minor\n)\nINSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor,\n  provider_event_id)\nSELECT ", ", m.id, m.version, ", ", m.amount_minor, ", "\nFROM moved m"},
+	HoistWith:  true, WithSeg: 6, WithEnd: 47, WithMain: 48,
+	Segments: []string{"WITH moved AS (\n  UPDATE payments.intents i\n  SET status = ", ", version = i.version + 1, updated_at = statement_timestamp(),\n      provider = COALESCE(i.provider, CAST(", " AS text)),\n      provider_payment_id =\n        COALESCE(i.provider_payment_id, CAST(", " AS text))\n  WHERE i.tenant_id = ", " AND i.public_id = ", "\n    AND i.status IN (", ")\n  RETURNING i.id, i.version, i.amount_minor\n)\nINSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor,\n  provider_event_id)\nSELECT ", ", m.id, m.version, ", ", m.amount_minor, ", "\nFROM moved m"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -366,10 +690,6 @@ var descMove = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSlice},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -391,10 +711,6 @@ func expandMoveParams(dst *[]any, dialect genrt.Dialect, p MoveParams) error {
 	for _, v := range p.From {
 		*dst = append(*dst, v)
 	}
-	*dst = append(*dst, p.AmountMinor)
-	*dst = append(*dst, p.Currency)
-	*dst = append(*dst, p.Provider)
-	*dst = append(*dst, p.ProviderPayment)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Kind)
 	*dst = append(*dst, p.Event)
@@ -408,7 +724,7 @@ func computeMoveKey(p MoveParams) (genrt.VariantKey, uint64, uint64, int) {
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 14
+	approxArgs := 12
 	var d0 uint64
 	d0 = uint64(len(p.From))
 	approxArgs += len(p.From)
@@ -421,12 +737,12 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("paymentsdb.Move", "From")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 12, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)}
+	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 8, 1) {
+		return nil, &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 8, 1)}
 	}
 	_, colMask, flagMask, _ := computeMoveKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 12, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 8, 1)
 	firstChunk := q.cache.PlanBatchChunk(descMove.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -464,8 +780,8 @@ func (pl *Pipeline) Move(p MoveParams) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeMoveKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandMoveParams(argBuf, sqlDialect, p)
-	if len(p.From) > genrt.MaxRowsPerStatement(sqlDialect, 12, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: len(p.From), Limit: genrt.MaxRowsPerStatement(sqlDialect, 12, 1), Pipeline: true}
+	if len(p.From) > genrt.MaxRowsPerStatement(sqlDialect, 8, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: len(p.From), Limit: genrt.MaxRowsPerStatement(sqlDialect, 8, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = len(p.From)
@@ -494,7 +810,8 @@ const (
 	IntentOfColProvider          IntentOfCols = 1 << 7
 	IntentOfColProviderPaymentID IntentOfCols = 1 << 8
 	IntentOfColLeftUs            IntentOfCols = 1 << 9
-	IntentOfColsAll              IntentOfCols = (1 << 10) - 1
+	IntentOfColNextCall          IntentOfCols = 1 << 10
+	IntentOfColsAll              IntentOfCols = (1 << 11) - 1
 )
 
 type paramsIntentOf struct {
@@ -507,7 +824,7 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "IntentOf",
 	Package:   "paymentsdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.refunded_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
+	StaticSQL: "SELECT i.public_id, i.status, i.version, i.amount_minor, i.refunded_minor, i.currency, i.checkout_reference, i.provider, i.provider_payment_id, (extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us, CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call\nFROM payments.intents i\nWHERE i.tenant_id = $1 AND i.public_id = $2",
 	Segments:  []string{"SELECT ", "\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -516,8 +833,8 @@ var descIntentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
-	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us", "next_call"},
 })
 
 func expandIntentOfParams(dst *[]any, dialect genrt.Dialect, p paramsIntentOf) error {
@@ -569,7 +886,7 @@ func IntentOfQuery(tenantID int64, payment platform.PublicID, selectCols ...Inte
 func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
 	_ = colMask
 	var item Row
-	var scanBuf [10]any
+	var scanBuf [11]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -613,6 +930,10 @@ func scanIntentOfRow(scanner interface{ Scan(...any) error }, dst *Row, colMask 
 	}
 	if (effMask & (1 << 9)) != 0 {
 		scanBuf[scanCount] = &item.LeftUs
+		scanCount++
+	}
+	if (effMask & (1 << 10)) != 0 {
+		scanBuf[scanCount] = &item.NextCall
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -693,7 +1014,8 @@ const (
 	PaymentAmongColProvider          PaymentAmongCols = 1 << 7
 	PaymentAmongColProviderPaymentID PaymentAmongCols = 1 << 8
 	PaymentAmongColLeftUs            PaymentAmongCols = 1 << 9
-	PaymentAmongColsAll              PaymentAmongCols = (1 << 10) - 1
+	PaymentAmongColNextCall          PaymentAmongCols = 1 << 10
+	PaymentAmongColsAll              PaymentAmongCols = (1 << 11) - 1
 )
 
 type paramsPaymentAmong struct {
@@ -716,8 +1038,8 @@ var descPaymentAmong = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us"},
-	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us"},
+	SelectColExprs: []string{"i.public_id", "i.status", "i.version", "i.amount_minor", "i.refunded_minor", "i.currency", "i.checkout_reference", "i.provider", "i.provider_payment_id", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call"},
+	ResultCols:     []string{"public_id", "status", "version", "amount_minor", "refunded_minor", "currency", "checkout_reference", "provider", "provider_payment_id", "left_us", "next_call"},
 	NumSubs:        1,
 })
 
@@ -779,7 +1101,7 @@ func PaymentAmongQuery(tenantID int64, payment platform.PublicID, orders sqlgen.
 func scanPaymentAmongRow(scanner interface{ Scan(...any) error }, dst *Row, colMask uint64) error {
 	_ = colMask
 	var item Row
-	var scanBuf [10]any
+	var scanBuf [11]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -823,6 +1145,10 @@ func scanPaymentAmongRow(scanner interface{ Scan(...any) error }, dst *Row, colM
 	}
 	if (effMask & (1 << 9)) != 0 {
 		scanBuf[scanCount] = &item.LeftUs
+		scanCount++
+	}
+	if (effMask & (1 << 10)) != 0 {
+		scanBuf[scanCount] = &item.NextCall
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]
@@ -2183,14 +2509,18 @@ func (pl *Pipeline) DeliveryOf(tenantID int64, provider string, event string, se
 type UnfinishedCols uint64
 
 const (
-	UnfinishedColTenantID  UnfinishedCols = 1 << 0
-	UnfinishedColID        UnfinishedCols = 1 << 1
-	UnfinishedColPublicID  UnfinishedCols = 1 << 2
-	UnfinishedColStatus    UnfinishedCols = 1 << 3
-	UnfinishedColVersion   UnfinishedCols = 1 << 4
-	UnfinishedColExpiresAt UnfinishedCols = 1 << 5
-	UnfinishedColBefore    UnfinishedCols = 1 << 6
-	UnfinishedColsAll      UnfinishedCols = (1 << 7) - 1
+	UnfinishedColTenantID    UnfinishedCols = 1 << 0
+	UnfinishedColID          UnfinishedCols = 1 << 1
+	UnfinishedColPublicID    UnfinishedCols = 1 << 2
+	UnfinishedColStatus      UnfinishedCols = 1 << 3
+	UnfinishedColVersion     UnfinishedCols = 1 << 4
+	UnfinishedColExpiresAt   UnfinishedCols = 1 << 5
+	UnfinishedColBefore      UnfinishedCols = 1 << 6
+	UnfinishedColAmountMinor UnfinishedCols = 1 << 7
+	UnfinishedColCurrency    UnfinishedCols = 1 << 8
+	UnfinishedColLeftUs      UnfinishedCols = 1 << 9
+	UnfinishedColNextCall    UnfinishedCols = 1 << 10
+	UnfinishedColsAll        UnfinishedCols = (1 << 11) - 1
 )
 
 type UnfinishedParams struct {
@@ -2222,7 +2552,7 @@ var descUnfinished = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotSelectGuardHaving},
 		{Kind: genrt.SlotScalar},
 	},
-	SelectColExprs: []string{"i.tenant_id", "i.id", "i.public_id", "i.status", "i.version", "i.expires_at", "w.before"},
+	SelectColExprs: []string{"i.tenant_id", "i.id", "i.public_id", "i.status", "i.version", "i.expires_at", "w.before", "i.amount_minor", "i.currency", "(extract(epoch FROM i.expires_at - statement_timestamp()) * 1000000)::int8\n         AS left_us", "CASE i.status WHEN 'requires_authorization' THEN 'authorize'\n         WHEN 'authorization_pending' THEN 'retrieve' WHEN 'authorized' THEN 'secure'\n         WHEN 'capturing' THEN 'capture' ELSE 'none' END AS next_call"},
 })
 
 func expandUnfinishedParams(dst *[]any, dialect genrt.Dialect, p UnfinishedParams) error {
@@ -2276,7 +2606,7 @@ func UnfinishedQuery(p UnfinishedParams) sqlgen.Query {
 func scanUnfinishedRow(scanner interface{ Scan(...any) error }, dst *Unfinished, colMask uint64) error {
 	_ = colMask
 	var item Unfinished
-	var scanBuf [7]any
+	var scanBuf [11]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -2308,6 +2638,22 @@ func scanUnfinishedRow(scanner interface{ Scan(...any) error }, dst *Unfinished,
 	}
 	if (effMask & (1 << 6)) != 0 {
 		scanBuf[scanCount] = &item.Before
+		scanCount++
+	}
+	if (effMask & (1 << 7)) != 0 {
+		scanBuf[scanCount] = &item.AmountMinor
+		scanCount++
+	}
+	if (effMask & (1 << 8)) != 0 {
+		scanBuf[scanCount] = &item.Currency
+		scanCount++
+	}
+	if (effMask & (1 << 9)) != 0 {
+		scanBuf[scanCount] = &item.LeftUs
+		scanCount++
+	}
+	if (effMask & (1 << 10)) != 0 {
+		scanBuf[scanCount] = &item.NextCall
 		scanCount++
 	}
 	scanSlice := scanBuf[:scanCount]

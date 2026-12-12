@@ -117,20 +117,24 @@ var budgets = map[string]trips{
 	"PayOut: 10 more sellers":           {app: 1},
 	"PayOut: 10 sellers, by 5":          {app: 3},
 
-	// a worker's steps: a read, the provider's call, a write
-	"Advance: authorize":               {app: 2},
-	"Advance: provider slower than 1s": {app: 2},
-	"Advance: confirm":                 {app: 2},
-	"Advance: capture":                 {app: 2},
-	"Advance: authorization declined":  {app: 2},
-	"Advance: capture declined":        {app: 2},
-	"Advance: expired":                 {app: 2},
-	"Advance: hold lapsed":             {app: 3},
-	"Advance: still pending":           {app: 1},
-	"Advance: no answer":               {app: 1},
-	"Advance: unconfirmed answer":      {app: 2},
-	"Advance: final":                   {app: 1},
-	"Advance: unknown payment":         {app: 1},
+	// a worker's steps: from the work item, the provider's call and one write that records the
+	// answer; a second call and write when the database decides to void the payment
+	"Attempt: authorize":               {app: 1},
+	"Attempt: provider slower than 1s": {app: 1},
+	"Attempt: confirm":                 {app: 1},
+	"Attempt: capture":                 {app: 1},
+	"Attempt: authorization declined":  {app: 1},
+	"Attempt: capture declined":        {app: 2},
+	"Attempt: expired":                 {app: 2},
+	"Attempt: hold lapsed":             {app: 2},
+	"Attempt: still pending":           {app: 1},
+	"Attempt: no answer":               {},
+	"Attempt: unconfirmed answer":      {app: 1},
+	"Attempt: final":                   {},
+	"Attempt: forged item":             {},
+	"Begin: unknown payment":           {app: 1},
+	"Begin: authorize":                 {app: 2},
+	"Attempt: moved meanwhile":         {app: 2},
 	"AdvanceRefund: refunded":          {app: 2},
 	"AdvanceRefund: declined":          {app: 2},
 	"AdvanceRefund: pending":           {app: 1},
@@ -154,11 +158,11 @@ var budgets = map[string]trips{
 	// passes over every marketplace
 	"Reconcile: nothing to do":                {control: 5},
 	"Reconcile: 10 payments never authorized": {app: 20, control: 5},
-	"Reconcile: 10 authorized payments":       {app: 40, control: 5},
+	"Reconcile: 10 authorized payments":       {app: 20, control: 5},
 	"Reconcile: 10 refunds":                   {app: 20, control: 5},
 	"Reconcile: 10 payouts":                   {app: 20, control: 5},
 	"Reconcile: 10 declined refunds":          {control: 5},
-	"Reconcile: 10 payments, no answer":       {app: 10, control: 5},
+	"Reconcile: 10 payments, no answer":       {control: 5},
 	"Sweep: nothing to do":                    {control: 2},
 	"Sweep: 10 shipments and 10 returns":      {app: 20, control: 2},
 	"PayOutAll: 5 marketplaces":               {app: 5, control: 1},
@@ -166,16 +170,16 @@ var budgets = map[string]trips{
 	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step,
 	// 4 to complete, and 4 to send a message
 	"DBOS: one poll of an idle queue":         {dbos: 4},
-	"workflow: checkout to captured":          {app: 7, dbos: 34},
-	"workflow: nothing to pay, to captured":   {app: 7, dbos: 34},
+	"workflow: checkout to captured":          {app: 5, dbos: 34},
+	"workflow: nothing to pay, to captured":   {app: 5, dbos: 34},
 	"workflow: checkout to waiting":           {app: 4, dbos: 35},
-	"workflow: notified to captured":          {app: 5, dbos: 34},
+	"workflow: notified to captured":          {app: 4, dbos: 34},
 	"workflow: notified again":                {app: 1, dbos: 4},
 	"workflow: notified without a workflow":   {app: 1, dbos: 3},
 	"workflow: canceled to refunded":          {app: 3, dbos: 18},
 	"workflow: 10 payouts":                    {app: 21, dbos: 126},
-	"workflow: no answer once, then captured": {app: 8, dbos: 64},
-	"workflow: gives up after 2 attempts":     {app: 3, dbos: 70},
+	"workflow: no answer once, then captured": {app: 5, dbos: 64},
+	"workflow: gives up after 2 attempts":     {app: 2, dbos: 70},
 }
 
 // measured are the rows of budgets a test held a count to.
@@ -635,36 +639,61 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 	t.Parallel()
 	m := newMeter(t, testpg.Get(t))
 	sell := func() sale { return m.sell(t, "", map[int]int64{0: 1}) }
-	advance := func(row string, s sale, want payments.Status, fault error) {
+	// attempt is the step of the work item, which the worker would carry from the step before.
+	attempt := func(row string, item payments.WorkItem, want payments.Status, fault error) {
 		t.Helper()
 		m.fails(t, row, fault, func() error {
-			got, err := m.pay.Advance(ctx, m.Tenant, s.Payment)
+			got, err := m.pay.Attempt(ctx, item)
 			if got.Status != want {
 				t.Errorf("%s: %s, want %s", row, got.Status, want)
 			}
 			return err
 		})
 	}
+	advance := func(row string, s sale, want payments.Status, fault error) {
+		t.Helper()
+		attempt(row, get(m.pay.ItemOf(ctx, m.Tenant, s.Payment))(t), want, fault)
+	}
 
 	s := sell()
-	advance("Advance: authorize", s, payments.Authorized, nil)
-	advance("Advance: confirm", s, payments.Capturing, nil)
-	advance("Advance: capture", s, payments.Captured, nil)
-	advance("Advance: final", s, payments.Captured, nil)
-	m.fails(t, "Advance: unknown payment", app.ErrNotFound, func() error {
-		_, err := m.pay.Advance(ctx, m.Tenant, unknown)
+	advance("Attempt: authorize", s, payments.Authorized, nil)
+	advance("Attempt: confirm", s, payments.Capturing, nil)
+	advance("Attempt: capture", s, payments.Captured, nil)
+	advance("Attempt: final", s, payments.Captured, nil)
+	forged := get(m.pay.ItemOf(ctx, m.Tenant, sell().Payment))(t)
+	forged.Payment = unknown
+	m.fails(t, "Attempt: forged item", payments.ErrForged, func() error {
+		_, err := m.pay.Attempt(ctx, forged)
 		return err
 	})
+	m.fails(t, "Begin: unknown payment", app.ErrNotFound, func() error {
+		_, err := m.pay.Begin(ctx, m.Tenant, unknown)
+		return err
+	})
+	begun := sell()
+	m.fails(t, "Begin: authorize", nil, func() error {
+		got, err := m.pay.Begin(ctx, m.Tenant, begun.Payment)
+		if got.Status != payments.Authorized {
+			t.Errorf("begun: %s", got.Status)
+		}
+		return err
+	})
+	// An item of a payment that moved since (a notification, another worker) is no news: the step
+	// goes on from the payment's own.
+	s = sell()
+	old := get(m.pay.ItemOf(ctx, m.Tenant, s.Payment))(t)
+	m.advance(t, s)
+	attempt("Attempt: moved meanwhile", old, payments.Capturing, nil)
 
 	// A provider that takes over a second to answer leaves the connection idle between the
 	// transactions that surround its call.
-	slow := sell()
+	slow := get(m.pay.ItemOf(ctx, m.Tenant, sell().Payment))(t)
 	m.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
 		time.Sleep(pgxPingAfter + pgxPingAfter/10)
 		return fakepay.OK
 	})
-	m.idled(t, "Advance: provider slower than 1s", func() error {
-		got, err := m.pay.Advance(ctx, m.Tenant, slow.Payment)
+	m.idled(t, "Attempt: provider slower than 1s", func() error {
+		got, err := m.pay.Attempt(ctx, slow)
 		if got.Status != payments.Authorized {
 			t.Errorf("a slow provider: %s", got.Status)
 		}
@@ -674,28 +703,28 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 
 	s = sell()
 	m.refusing(fakepay.Authorize)
-	advance("Advance: authorization declined", s, payments.Declined, nil)
+	advance("Attempt: authorization declined", s, payments.Declined, nil)
 	s = sell()
 	m.met(fakepay.Authorize, fakepay.Unreachable)
-	advance("Advance: no answer", s, payments.RequiresAuthorization, fakepay.ErrNoAnswer)
+	advance("Attempt: no answer", s, payments.RequiresAuthorization, fakepay.ErrNoAnswer)
 	m.met(fakepay.Authorize, fakepay.Pend)
-	get(m.pay.Advance(ctx, m.Tenant, s.Payment))(t)
-	advance("Advance: still pending", s, payments.AuthorizationPending, nil)
+	m.advance(t, s)
+	advance("Attempt: still pending", s, payments.AuthorizationPending, nil)
 
 	m.fake.Script(nil)
 	s = sell()
 	m.overdue(t, s)
-	advance("Advance: expired", s, payments.Expired, nil)
+	advance("Attempt: expired", s, payments.Expired, nil)
 	s = sell()
 	m.advance(t, s)
 	m.lapse(t, s)
 	m.sweep(t)
-	advance("Advance: hold lapsed", s, payments.Voided, nil)
+	advance("Attempt: hold lapsed", s, payments.Voided, nil)
 	s = sell()
 	m.advance(t, s)
 	m.advance(t, s)
 	m.refusing(fakepay.Capture)
-	advance("Advance: capture declined", s, payments.Failed, nil)
+	advance("Attempt: capture declined", s, payments.Failed, nil)
 
 	m.fake.Script(nil)
 	s = sell()
@@ -705,7 +734,7 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 		r.Amount = eur(t, r.Amount.Minor()+1)
 		return r
 	}})
-	advance("Advance: unconfirmed answer", s, payments.RequiresAuthorization, app.ErrUnconfirmed)
+	advance("Attempt: unconfirmed answer", s, payments.RequiresAuthorization, app.ErrUnconfirmed)
 	m.pay = honest
 
 	_, parts := m.both(t)

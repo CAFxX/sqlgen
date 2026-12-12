@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
@@ -151,22 +152,38 @@ func (a advancing) Notify(ctx context.Context, tenant platform.TenantID, body []
 	return a.m.pay.Notify(ctx, tenant, body, signature)
 }
 
-func (a advancing) Advance(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (payments.Intent, error) {
+func (a advancing) Begin(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.WorkItem, error) {
+	return a.step(ctx, id, payments.WorkItem{}, func(p *app.Payments) (payments.WorkItem, error) {
+		return p.Begin(ctx, tenant, id)
+	})
+}
+
+func (a advancing) Attempt(ctx context.Context,
+	item payments.WorkItem) (payments.WorkItem, error) {
+	return a.step(ctx, item.Payment, item, func(p *app.Payments) (payments.WorkItem, error) {
+		return p.Attempt(ctx, item)
+	})
+}
+
+// step is an attempt at the payment with its points, which returns the item given when it is
+// stopped.
+func (a advancing) step(ctx context.Context, id platform.PublicID, item payments.WorkItem,
+	attempt func(*app.Payments) (payments.WorkItem, error)) (payments.WorkItem, error) {
 	status := a.m.state(a.t, id).payment
 	if r := a.runs[id]; r.pending != nil && status == string(payments.AuthorizationPending) {
 		r.pending(a.m, a.t, id)
 	}
 	if err := a.at(ctx, id, "entering "+status); err != nil {
-		return payments.Intent{}, err
+		return item, err
 	}
-	in, err := a.m.through(provider{a.harness}).Advance(ctx, tenant, id)
+	next, err := attempt(a.m.through(provider{a.harness}))
 	if err == nil {
-		if err := a.at(ctx, id, "recorded "+string(in.Status)); err != nil {
-			return payments.Intent{}, err
+		if err := a.at(ctx, id, "recorded "+string(next.Status)); err != nil {
+			return item, err
 		}
 	}
-	return in, err
+	return next, err
 }
 
 func (a advancing) AdvanceRefund(ctx context.Context, tenant platform.TenantID,

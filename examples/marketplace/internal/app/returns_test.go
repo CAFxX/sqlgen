@@ -690,7 +690,8 @@ func TestTheReleaseMarksOnlyWhatStillHoldsNothing(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	db, sent := w.d.PlatformRecording(t, platform.RoleApp)
-	get(app.NewPayments(db, w.fake, nil).PayOut(ctx, w.Tenant, 10, time.Minute))(t)
+	payOut := app.NewPayments(db, w.fake, nil, items)
+	get(payOut.PayOut(ctx, w.Tenant, 10, time.Minute))(t)
 	var lock, mark testpg.Statement
 	for _, s := range sent.Take() {
 		switch {
@@ -1159,7 +1160,8 @@ func TestAPageOfAPayoutRunReadsItsSellersOnly(t *testing.T) {
 	a := newAudited(t)
 	a.d.Freeze(t)
 	db, sent := a.d.PlatformRecording(t, platform.RoleApp)
-	get(app.NewPayments(db, a.fake, nil).PayOut(ctx, a.Tenant, 2, time.Minute))(t)
+	payOut := app.NewPayments(db, a.fake, nil, items)
+	get(payOut.PayOut(ctx, a.Tenant, 2, time.Minute))(t)
 	const sellers = 2000
 	a.superExec(t, `WITH p AS (
 			INSERT INTO tenants.parties (tenant_id, kind, display_name)

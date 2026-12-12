@@ -1804,20 +1804,29 @@ func (pl *Pipeline) LockPicked(picked sqlgen.Query, tenantID int64) *sqlgen.RowF
 type paramsConfirm struct {
 	TenantID int64
 	Picked   string
+	Expected int64
+	Most     int64
 }
 
 var descConfirm = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "Confirm",
-	Package:   "inventorydb",
-	StmtVerb:  genrt.VerbUpdate,
-	StaticSQL: "UPDATE inventory.reservations r SET status = 'confirmed'\nWHERE r.tenant_id = $1 AND r.status = 'active'\n  AND r.expires_at > statement_timestamp()\n  AND r.id = ANY(CAST($2 AS bigint[]))",
-	Segments:  []string{"UPDATE inventory.reservations r SET status = 'confirmed'\nWHERE ", "r.tenant_id = ", " AND r.status = 'active'\n  AND r.expires_at > statement_timestamp()\n  AND r.id = ANY(CAST(", " AS bigint[]))", ""},
+	Name:       "Confirm",
+	Package:    "inventorydb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 2, WithEnd: 30, WithMain: 31,
+	StaticSQL: "WITH confirmed AS (\n  UPDATE inventory.reservations r SET status = 'confirmed'\n  WHERE r.tenant_id = $1 AND r.status = 'active'\n    AND r.expires_at > statement_timestamp()\n    AND r.id = ANY(CAST($2 AS bigint[]))\n  RETURNING 1\n)\nSELECT count(*) AS confirmed FROM confirmed\nHAVING count(*) = $3 AND count(*) BETWEEN 1 AND $4",
+	Segments:  []string{"WITH confirmed AS (\n  UPDATE inventory.reservations r SET status = 'confirmed'\n  WHERE r.tenant_id = ", " AND r.status = 'active'\n    AND r.expires_at > statement_timestamp()\n    AND r.id = ANY(CAST(", " AS bigint[]))\n  RETURNING 1\n)\nSELECT count(*) AS confirmed ", "FROM confirmed\nHAVING ", "count(*) = ", " AND count(*) BETWEEN 1 AND ", "", ""},
 	Slots: []genrt.Slot{
-		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotBranchGuardClose},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardClose},
 	},
+	ResultCols: []string{"confirmed"},
+	ResultExpr: "count(*)",
 })
 
 func expandConfirmParams(dst *[]any, dialect genrt.Dialect, p paramsConfirm) error {
@@ -1825,15 +1834,23 @@ func expandConfirmParams(dst *[]any, dialect genrt.Dialect, p paramsConfirm) err
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Picked)
+	*dst = append(*dst, p.Expected)
+	*dst = append(*dst, p.Most)
 	return nil
 }
 
-func expandConfirmPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsConfirm, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+func expandConfirmPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsConfirm, h *genrt.Pipeline, fwd0 sqlgen.Arg[string], fwd1 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, genrt.BindArg(h, "inventorydb.Confirm", "Picked", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "inventorydb.Confirm", "Expected", fwd1))
+	*dst = append(*dst, p.Most)
 	return nil
+}
+
+func expandConfirmArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandConfirmParams(dst, dialect, params.(paramsConfirm))
 }
 
 func computeConfirmKey(p paramsConfirm) (genrt.VariantKey, uint64, uint64, int) {
@@ -1843,17 +1860,49 @@ func computeConfirmKey(p paramsConfirm) (genrt.VariantKey, uint64, uint64, int) 
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
+	approxArgs := 8
 	vk := genrt.MakeVariantKey(descConfirm.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) Confirm(ctx context.Context, tenantID int64, picked string) (sql.Result, error) {
+// ConfirmQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ConfirmQuery(tenantID int64, picked string, expected int64, most int64) sqlgen.Query {
 	p := paramsConfirm{
 		TenantID: tenantID,
 		Picked:   picked,
+		Expected: expected,
+		Most:     most,
+	}
+	_, colMask, flagMask, _ := computeConfirmKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descConfirm, in, p, expandConfirmArgs)
+}
+
+func scanConfirmRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Confirm(ctx context.Context, tenantID int64, picked string, expected int64, most int64) (int64, error) {
+	var zero int64
+	p := paramsConfirm{
+		TenantID: tenantID,
+		Picked:   picked,
+		Expected: expected,
+		Most:     most,
 	}
 	vk, colMask, flagMask, approxArgs := computeConfirmKey(p)
+	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandConfirmParams(argBuf, sqlDialect, p)
@@ -1861,16 +1910,27 @@ func (q *Queries) Confirm(ctx context.Context, tenantID int64, picked string) (s
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descConfirm.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descConfirm, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descConfirm.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descConfirm, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanConfirmRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
 }
 
-func (pl *Pipeline) Confirm(tenantID int64, picked sqlgen.Arg[string]) *sqlgen.ExecFuture {
+func (pl *Pipeline) Confirm(tenantID int64, picked sqlgen.Arg[string], expected sqlgen.Arg[int64], most int64) *sqlgen.RowFuture[int64] {
 	p := paramsConfirm{
 		TenantID: tenantID,
+		Most:     most,
 	}
 	vk, colMask, flagMask, approxArgs := computeConfirmKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandConfirmPipelineParams(argBuf, sqlDialect, p, pl.p, picked)
+	expandErr := expandConfirmPipelineParams(argBuf, sqlDialect, p, pl.p, picked, expected)
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1879,9 +1939,11 @@ func (pl *Pipeline) Confirm(tenantID int64, picked sqlgen.Arg[string]) *sqlgen.E
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[3]
 	}
-	fut := pl.p.QueueExec(descConfirm.StmtID, descConfirm, in, vk, slot, argBuf, expandErr)
+	fut := genrt.QueueRow(pl.p, descConfirm.StmtID, descConfirm, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanConfirmRow(rs, dst, colMask) },
+	)
 	pl.p.BindForwarded()
-	return (*sqlgen.ExecFuture)(fut)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsSettle struct {
