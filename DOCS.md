@@ -1096,7 +1096,7 @@ cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error)
 db := pgxwire.OpenDBConfig(cfg)
 ```
 
-`internal/testdb/turns.go` is this counter, and `internal/integration/wire_roundtrip_test.go` runs it against PostgreSQL 15, 18 and CockroachDB. Warm the connections first (the startup/authentication handshake is turns too: 3 on PostgreSQL 18, so the first `PipelineTx` on a new `pgxwire` connection costs 4; and a statement run in a transaction is prepared on a second connection), then take them from the pool once more without using them, so that the ping a slow warm-up write leaves (above) is not measured. A connection unused for over a minute is pinged before reuse (above): one extra turn, so such a `PipelineTx` costs 2; within the minute it costs 1, also after more than a second idle (`TestReadmeTraces` checks it).
+`internal/testdb/turns.go` is this counter, and `internal/integration/wire_roundtrip_test.go` runs it against PostgreSQL 15, 18 and CockroachDB. Warm the connections first (the startup/authentication handshake is turns too: 3 on PostgreSQL 18, so the first `PipelineTx` on a new `pgxwire` connection costs 4), then take them from the pool once more without using them, so that the ping a slow warm-up write leaves (above) is not measured. A connection unused for over a minute is pinged before reuse (above): one extra turn, so such a `PipelineTx` costs 2; within the minute it costs 1, also after more than a second idle (`TestReadmeTraces` checks it).
 
 **Measured round-trips** (network turns per `PipelineTx`, established connections; `internal/integration/wire_roundtrip_test.go`):
 
