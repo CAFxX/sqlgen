@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
@@ -105,7 +106,7 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 			t.Fatalf("%v left of a window of %v", of, orders.PaymentWindow)
 		}
 		got := slices.Sorted(maps.Keys(recorded))
-		if !slices.Equal(got, []string{"Final", "Left", "Status", "Version"}) {
+		if !slices.Equal(got, []string{"Final", "Item", "Left", "Status", "Version"}) {
 			t.Fatalf("an attempt recorded %v", recorded)
 		}
 	}
@@ -145,7 +146,8 @@ func TestANotificationWithoutAWorkflowIsHandled(t *testing.T) {
 	id := m.order(t)
 	m.exec(t, `DELETE FROM dbos.workflow_status`)
 	w := m.start(t, nil)
-	amount := get(m.pay.Advance(ctx, m.Tenant, id))(t).Amount // authorizes, and notifies
+	// authorizes, and notifies
+	amount := get(get(m.pay.Begin(ctx, m.Tenant, id))(t).Amount())(t)
 	mail := m.fake.Mail()
 	if _, err := w.Notify(ctx, m.Tenant, mail[0].Body, "forged"); err == nil {
 		t.Fatal("a forged signature was accepted")
@@ -228,6 +230,70 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 	}
 }
 
+// forging is the market's Payments, whose first attempt leaves the item forge makes of the
+// payment's own, as a step output written into DBOS's tables would: it asks nothing itself.
+type forging struct {
+	Payments
+	m     *market
+	forge func(t testing.TB, own payments.WorkItem) payments.WorkItem
+	t     testing.TB
+}
+
+func (f forging) Begin(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.WorkItem, error) {
+	var reading payments.Reading
+	if err := f.m.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		reading = payments.In(p, tenant).Payment(id)
+		return nil
+	}); err != nil {
+		return payments.WorkItem{}, err
+	}
+	in, err := reading.Get()
+	if err != nil {
+		return payments.WorkItem{}, err
+	}
+	return f.forge(f.t, get(items.Seal(payments.ItemOf(tenant, in, time.Now())))(f.t)), nil
+}
+
+// A work item a workflow did not leave itself, changed or sealed for another payment, ends the
+// workflow before anything is asked; reconciliation, which reads the payment, still ends it.
+func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	ids := m.orders(t, 3)
+	changed, theirs, another := ids[0], ids[1], ids[2]
+	m.exec(t, `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`,
+		payments.WorkflowID(m.Tenant, another)) // only its item is used
+	asked := m.calls(fakepay.Authorize, fakepay.OK)
+	forge := func(t testing.TB, own payments.WorkItem) payments.WorkItem {
+		if own.Payment == changed {
+			own.AmountMinor++
+			return own
+		}
+		own.Payment = another
+		return get(items.Seal(own))(t) // sealed, but of another payment
+	}
+	w := m.start(t, forging{Payments: m.pay, m: m, t: t, forge: forge})
+	for _, id := range []platform.PublicID{changed, theirs} {
+		_, err := ended(w, payments.WorkflowID(m.Tenant, id))
+		if err == nil || !strings.Contains(err.Error(), payments.ErrForged.Error()) {
+			t.Errorf("%v: ended with %v", id, err)
+		}
+	}
+	if n := asked(); n != 0 {
+		t.Fatalf("%d calls", n)
+	}
+	for _, id := range []platform.PublicID{changed, theirs} {
+		m.overdue(t, id)
+	}
+	m.start(t, nil, m.reconciling(t))
+	m.becomes(t, changed, "expired")
+	m.becomes(t, theirs, "expired")
+	if got := m.state(t, another).payment; got != "requires_authorization" {
+		t.Fatalf("the other payment is %s", got)
+	}
+}
+
 func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 	t.Parallel()
 	d := testpg.Fresh(t)
@@ -277,15 +343,15 @@ func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 	}
 }
 
-// answering is a Payments of which only Advance is called.
+// answering is a Payments of which only Begin is called.
 type answering struct {
 	Payments
-	advance func(context.Context) (payments.Intent, error)
+	attempt func(context.Context) (payments.WorkItem, error)
 }
 
-func (a answering) Advance(ctx context.Context, _ platform.TenantID,
-	_ platform.PublicID) (payments.Intent, error) {
-	return a.advance(ctx)
+func (a answering) Begin(ctx context.Context, _ platform.TenantID,
+	_ platform.PublicID) (payments.WorkItem, error) {
+	return a.attempt(ctx)
 }
 
 // Concurrency bounds the attempts under way, and the wait for a turn is none of an attempt's time.
@@ -308,7 +374,7 @@ func TestAttemptsTakeTurns(t *testing.T) {
 			}
 			w := &Worker{cfg: Config{AttemptTimeout: time.Minute},
 				turns: make(chan struct{}, bound)}
-			w.payments = answering{advance: func(ctx context.Context) (payments.Intent, error) {
+			w.payments = answering{attempt: func(ctx context.Context) (payments.WorkItem, error) {
 				deadline, _ := ctx.Deadline()
 				if has := time.Until(deadline); has != time.Minute {
 					t.Errorf("an attempt began with %v of its minute", has)
@@ -316,12 +382,13 @@ func TestAttemptsTakeTurns(t *testing.T) {
 				count(1)
 				defer count(-1)
 				time.Sleep(40 * time.Second) // of the bubble's clock
-				return payments.Intent{Version: 1, Left: time.Second}, nil
+				return payments.WorkItem{Version: payments.WorkItemVersion, Seq: 1,
+					LeftUs: time.Second.Microseconds(), At: time.Now()}, nil
 			}}
 			var all sync.WaitGroup
 			for range attempts {
 				all.Go(func() {
-					at, err := w.attempt(t.Context(), w.paying(payments.WorkflowInput{}))
+					at, err := w.attempt(t.Context(), w.paying(payments.WorkflowInput{}), found{})
 					if err != nil || at.Left != time.Second {
 						t.Errorf("found %+v, %v", at, err)
 					}
@@ -338,7 +405,7 @@ func TestAttemptsTakeTurns(t *testing.T) {
 			stopping, stop := context.WithCancel(t.Context())
 			stopped := make(chan error)
 			go func() {
-				_, err := w.attempt(stopping, w.paying(payments.WorkflowInput{}))
+				_, err := w.attempt(stopping, w.paying(payments.WorkflowInput{}), found{})
 				stopped <- err
 			}()
 			synctest.Wait()

@@ -347,17 +347,16 @@ func (o Ops) Release(holder sqlgen.Query, seller int64) *sqlgen.SliceFuture[Sett
 	return o.settle(o.held(holder, seller), "released")
 }
 
-// Confirm confirms the holder's n holds (the lines of its order): from then on they do not expire,
-// and their units, those not received yet included, stay promised until they ship or are released.
-// It is all or nothing (the pipeline is rolled back otherwise): NothingToConfirm if the holder does
-// not have exactly n holds that have not expired (by the database's clock).
-func (o Ops) Confirm(holder Holder, n int) (*sqlgen.ExecFuture, error) {
-	if n < 1 || n > MaxLines {
-		return nil, bad("%d reservations to confirm (1 to %d allowed)", n, MaxLines)
-	}
+// Confirm confirms the n holds (the lines of its order, a value the pipeline may compute) of the
+// holder that holder names (as for Release): from then on they do not expire, and their units,
+// those not received yet included, stay promised until they ship or are released. It is all or
+// nothing (the pipeline, or the Try block around it, is rolled back otherwise): NothingToConfirm if
+// the holder does not have exactly n holds that have not expired (by the database's clock), or n
+// is not 1 to MaxLines.
+func (o Ops) Confirm(holder sqlgen.Query, n sqlgen.Arg[int64]) *sqlgen.RowFuture[int64] {
 	o.requireReadCommitted()
-	picked := o.lock(o.held(holder.Query(), EverySeller))
-	return o.pl.Confirm(o.tenant, picked).AssertRows(int64(n)).Label(labelConfirm), nil
+	picked := o.lock(o.held(holder, EverySeller))
+	return o.pl.Confirm(o.tenant, picked, n, MaxLines).AssertFound().Label(labelConfirm)
 }
 
 // Commit ships what the holder that holder names (as for Release) holds of the seller's items: the

@@ -7,7 +7,9 @@ package pgxwire_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"fmt"
 	"maps"
 	"net"
 	"slices"
@@ -130,6 +132,15 @@ func execSimple(t *testing.T, ctx context.Context, x interface {
 	}
 }
 
+// heldOn is how many statements a connection to e holds once n are hot: none on CockroachDB, which prepares nothing
+// (named.go, TestHotStatementReadsTheTypeAColumnChangedTo).
+func heldOn(e testEngine, n int) int {
+	if e.crdb {
+		return 0
+	}
+	return n
+}
+
 func hotKV(t *testing.T, db *sql.DB, limit int) *kv {
 	t.Helper()
 	k := newKVTable(t, db)
@@ -140,7 +151,8 @@ func hotKV(t *testing.T, db *sql.DB, limit int) *kv {
 }
 
 // The first use sends the statement unprepared, the second prepares it and the third only binds it: one turn
-// each, and fewer bytes once prepared. CacheStats.InbandPrepares counts the one prepare.
+// each, and fewer bytes once prepared (on CockroachDB every use sends it unprepared). CacheStats.InbandPrepares
+// counts the one prepare.
 func TestHotStatementsArePreparedInBand(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
@@ -157,12 +169,14 @@ func TestHotStatementsArePreparedInBand(t *testing.T) {
 			}
 			turns, sizes = append(turns, turn), append(sizes, size)
 			held := checkPrepared(t, ctx, db, 256)
-			if want := min(i, 1); len(held) != want {
+			if want := heldOn(e, min(i, 1)); len(held) != want {
 				t.Fatalf("call %d: the server holds %v", i+1, held)
 			}
 		}
 		t.Logf("bytes per call: %v", sizes)
-		if !slices.Equal(turns, []int64{1, 1, 1, 1}) || sizes[2] >= sizes[0] || sizes[3] != sizes[2] {
+		prepared := heldOn(e, 1) == 1
+		smaller := sizes[2] < sizes[0]
+		if !slices.Equal(turns, []int64{1, 1, 1, 1}) || smaller != prepared || sizes[3] != sizes[2] {
 			t.Fatalf("turns %v, bytes %v", turns, sizes)
 		}
 	})
@@ -202,6 +216,9 @@ func TestHotStatementsUnderABoundOfOne(t *testing.T) {
 func TestRenderedOperationsArePrepared(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
+		if heldOn(e, 1) == 0 {
+			t.Skip("nothing is prepared here")
+		}
 		ctx := ctxT(t)
 		db, n := onePool(t, e, 0)
 		k := hotKV(t, shared, 256)
@@ -261,6 +278,9 @@ func TestRenderedOperationsArePrepared(t *testing.T) {
 func TestDeallocateAllBehindTheDriversBack(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, plain *sql.DB) {
+		if heldOn(e, 1) == 0 {
+			t.Skip("nothing is prepared here")
+		}
 		ctx := ctxT(t)
 		db, n := onePool(t, e, 0)
 		k := hotKV(t, shared, 256)
@@ -358,7 +378,8 @@ func TestResultTypeChangeOfAPreparedStatement(t *testing.T) {
 		}
 		switch code := pgCode(ferr); {
 		case code == "0A000":
-		case e.crdb || e.yb: // they may plan the statement again by themselves
+		case e.crdb && ferr == nil: // nothing is prepared there
+		case e.yb: // it may plan the statement again by itself
 			t.Logf("in the caller's transaction: %v", ferr)
 		default:
 			t.Fatalf("in the caller's transaction: %v", ferr)
@@ -368,6 +389,134 @@ func TestResultTypeChangeOfAPreparedStatement(t *testing.T) {
 		}
 		checkPrepared(t, ctx, db, 256)
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 20}, {3, 30}, {20, 20}, {22, 22}})
+	})
+}
+
+// idValuer is an argument pgxwire leaves to pgx (a driver.Valuer of the application's own).
+type idValuer int64
+
+func (v idValuer) Value() (driver.Value, error) { return int64(v), nil }
+
+// A hot statement reads columns that a schema change gave other types (dropped and added again) as values of the
+// new types, exactly, on the pipeline and the sequential path, and on pgx's when an argument takes the call there:
+// never decoded as the old type, which would fail (a BIGINT beyond INT4) or, worse, silently round (a DOUBLE
+// PRECISION read as a REAL). PostgreSQL holds the statement prepared and answers its next use with 0A000;
+// CockroachDB keeps announcing the old types for a prepared statement while it returns the new values, so nothing
+// of sqlgen's is prepared there, by pgxwire or by pgx's statement cache. One table and one round of DDL serve
+// every path (YugabyteDB's DDL takes seconds, and its subtests take turns: no parallel subtests here).
+func TestHotStatementReadsTheTypeAColumnChangedTo(t *testing.T) {
+	t.Parallel()
+	changes := []struct {
+		from, old string
+		oldValue  any
+		to, new   string
+		newValue  any
+	}{
+		{"INT4", "1", int64(1), "BIGINT", "3000000000", int64(3_000_000_000)},
+		{"REAL", "0.5", 0.5, "DOUBLE PRECISION", "0.1", 0.1},
+		{"NUMERIC(10,2)", "1.25", "1.25", "NUMERIC(12,4)", "1.2345", "1.2345"},
+		{"INT4", "1", int64(1), "TEXT", "'x'", "x"},
+	}
+	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
+		ctx := ctxT(t)
+		cols, olds := make([]string, len(changes)), make([]string, len(changes))
+		var defs strings.Builder
+		for i, c := range changes {
+			cols[i], olds[i] = fmt.Sprintf("v%d", i), c.old
+			fmt.Fprintf(&defs, ", %s %s NOT NULL", cols[i], c.from)
+		}
+		table := newTable(t, shared, "CREATE TABLE %s (id BIGINT PRIMARY KEY"+defs.String()+")")
+		execSimple(t, ctx, shared, "INSERT INTO "+table+" VALUES (1, "+strings.Join(olds, ", ")+")")
+		get := &genrt.QueryDescriptor{
+			Name: "GetV", StmtID: 1, StmtVerb: genrt.VerbSelect,
+			StaticSQL:      "SELECT " + strings.Join(cols, ", ") + " FROM " + table + " WHERE id = $1",
+			Segments:       []string{"SELECT ", " FROM " + table + " WHERE id = ", ""},
+			Slots:          []genrt.Slot{{Kind: genrt.SlotSelectCols}, {Kind: genrt.SlotScalar}},
+			SelectColExprs: cols,
+		}
+		key := genrt.MakeVariantKey(1, 0, 0, 0)
+		type reader struct {
+			path  string
+			db    *sql.DB
+			cache *genrt.StmtCache
+		}
+		// read reads the row on r's path, and fails unless its values are want's.
+		read := func(r reader, want func(i int) any) error {
+			got := make([]any, len(changes))
+			dest := make([]any, len(got))
+			for i := range got {
+				dest[i] = &got[i]
+			}
+			var err error
+			if r.path == "pipeline" {
+				build := func(p *genrt.Pipeline) error {
+					genrt.QueueRow[any](p, 1, get, genrt.RenderInput{}, key, nil, args(int64(1)), nil,
+						func(s genrt.RowScanner, _ *any) error { return s.Scan(dest...) })
+					return nil
+				}
+				err = genrt.RunPipelineTx(ctx, r.db, r.cache, nil, true, genrt.EnginePostgres, nil, nil, build)
+			} else {
+				var id any = int64(1)
+				if r.path == "pgx" {
+					id = idValuer(1)
+				}
+				in := genrt.RenderInput{}
+				row, call, qerr := r.cache.QueryRow(ctx, r.db, nil, true, key, 1, genrt.ComputeBatchShapeTag(0, 0), 0,
+					nil, genrt.DialectDollar, get, &in, id)
+				if err = qerr; err == nil {
+					err = call.EndRow(ctx, nil, genrt.EnginePostgres, row, row.Scan(dest...))
+				}
+			}
+			if err != nil {
+				return err
+			}
+			for i, v := range got {
+				if v != want(i) {
+					return fmt.Errorf("%s to %s: read %#v, want %#v", changes[i].from, changes[i].to, v, want(i))
+				}
+			}
+			return nil
+		}
+		var readers []reader
+		for _, path := range []string{"pipeline", "sequential", "pgx"} {
+			db, _ := onePool(t, e, 0)
+			cache := genrt.NewStmtCache(genrt.WithMaxPreparedStmts(256))
+			t.Cleanup(func() { _ = cache.Close() })
+			r := reader{path, db, cache}
+			readers = append(readers, r)
+			for i := range 3 { // cold, prepared, then bound by name
+				if err := read(r, func(i int) any { return changes[i].oldValue }); err != nil {
+					t.Fatalf("%s path, call %d: %v", path, i+1, err)
+				}
+			}
+			want := heldOn(e, 1)
+			if path == "pgx" {
+				want = 0
+			}
+			if held := checkPrepared(t, ctx, db, 256); len(held) != want {
+				t.Fatalf("%s path: the server holds %v", path, held)
+			}
+		}
+		drops, adds := make([]string, len(changes)), make([]string, len(changes))
+		for i, c := range changes {
+			drops[i] = "DROP COLUMN " + cols[i]
+			adds[i] = "ADD COLUMN " + cols[i] + " " + c.to + " NOT NULL DEFAULT " + c.new
+		}
+		execSimple(t, ctx, shared, "ALTER TABLE "+table+" "+strings.Join(drops, ", "))
+		execSimple(t, ctx, shared, "ALTER TABLE "+table+" "+strings.Join(adds, ", "))
+		for _, r := range readers {
+			for i := range 2 {
+				err := read(r, func(i int) any { return changes[i].newValue })
+				if err != nil && i == 0 && e.yb { // it may give no proof that the read did not run
+					t.Logf("%s path, call after the change: %v", r.path, err)
+					continue
+				}
+				if err != nil {
+					t.Fatalf("%s path, call %d after the change: %v", r.path, i+1, err)
+				}
+			}
+			checkPrepared(t, ctx, r.db, 256)
+		}
 	})
 }
 

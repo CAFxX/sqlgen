@@ -937,7 +937,7 @@ func TestACheckoutThatDoesNotCommitEnqueuesNothing(t *testing.T) {
 	err := w.db.Write(ctx, w.Tenant, func(p *sqlgen.Pipeline) error {
 		_, err := app.QueueCheckout(p, w.Tenant, sold.buyer, sold.request)
 		// a step of the same transaction that fails, after the checkout's
-		payments.In(p, w.Tenant).Move(payments.Change{To: payments.Authorized, Amount: sold.shown})
+		payments.In(p, w.Tenant).Move(payments.Change{To: payments.Authorized})
 		return err
 	})
 	if r, _ := payments.AsRefusal(err); r != payments.Stale {

@@ -39,7 +39,7 @@ type Payout struct {
 // payments.WorkflowInputVersion).
 const PayoutWorkflowName = "marketplace.payout"
 
-// PayoutWorkflowInput is all the workflow of a payout is told, as payments.WorkflowInput.
+// PayoutWorkflowInput is all the workflow of a payout is told: whose payout, and which.
 type PayoutWorkflowInput struct {
 	Version int               `json:"v"`
 	Tenant  platform.TenantID `json:"tenant"`

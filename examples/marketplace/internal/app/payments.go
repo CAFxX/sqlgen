@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/fulfillment"
@@ -18,23 +19,30 @@ import (
 
 // Payments takes the money of orders through a provider. A payment moves on in two ways, which may
 // race each other and themselves, and which are safe to repeat: a worker asks the provider and
-// records the answer (Advance), and the provider notifies (Notify). Each change is one transaction
-// that also does what it means for the order (queueChange), and the provider is never called inside
-// one: what an unanswered call did is unknown, so nothing is concluded from it and the call is made
-// again under the same idempotency key. Money goes back the same way (AdvanceRefund), and out to
-// the sellers (PayOut, AdvancePayout).
+// records the answer (Attempt), and the provider notifies (Notify). Either way the answer
+// goes to the database once, in one transaction and one round trip that locks the payment, decides
+// in SQL what the answer means where the payment stands now (payments.Seen), and makes the move
+// that follows with what it means for the order (settle). The provider is never called inside a
+// transaction: what an unanswered call did is unknown, so nothing is concluded from it and the call
+// is made again under the same idempotency key. Money goes back the same way (AdvanceRefund), and
+// out to the sellers (PayOut, AdvancePayout).
 type Payments struct {
 	db       *platform.DB
 	provider payments.Provider
 	secret   func(platform.TenantID) []byte
+	items    payments.ItemKey
 	runPages int // MaxRunPages, which a test lowers
 }
 
 // NewPayments returns the payments of the marketplaces on db. secret is the key each marketplace's
-// notifications are signed with (an empty one: the marketplace takes none).
+// notifications are signed with (an empty one: the marketplace takes none), items the key work
+// items are sealed with, without which it panics (payments.ItemKey.IsZero).
 func NewPayments(db *platform.DB, provider payments.Provider,
-	secret func(platform.TenantID) []byte) *Payments {
-	return &Payments{db, provider, secret, MaxRunPages}
+	secret func(platform.TenantID) []byte, items payments.ItemKey) *Payments {
+	if items.IsZero() {
+		panic("app: NewPayments without the key of the work items")
+	}
+	return &Payments{db, provider, secret, items, MaxRunPages}
 }
 
 // ErrUnconfirmed is the error of an answer of the provider that confirms nothing the payment can
@@ -45,15 +53,6 @@ var ErrUnconfirmed = errors.New("app: the provider's answer does not move the pa
 // ErrUnrecorded is the error of a refund or payout the provider says it sent and whose record
 // failed: the money has moved and the marketplace's books may not show it.
 var ErrUnrecorded = errors.New("app: the money was sent and recording it failed")
-
-// paying is a payment under way: what was read of it, and who is asked.
-type paying struct {
-	*Payments
-	tenant   platform.TenantID
-	intent   payments.Intent
-	goods    goods
-	provider taker
-}
 
 // taker is what takes the money of one payment: the provider, or free.
 type taker interface {
@@ -66,229 +65,269 @@ type taker interface {
 	Retrieve(ctx context.Context, payment platform.PublicID) (payments.Report, error)
 }
 
-// goods is the stock held for the order: for whom, in how many reservations.
-type goods struct {
-	holder       inventory.Holder
-	reservations int
+// Begin is the first Attempt of a payment's workflow, which is told the payment's id alone: it
+// reads the payment in the tenant's scope, attempts its work item, and returns the sealed item of
+// the next attempt (the one read when nothing was recorded). ErrNotFound when the tenant has no
+// such payment.
+func (s *Payments) Begin(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.WorkItem, error) {
+	in, err := s.read(ctx, tenant, id)
+	if err != nil {
+		return payments.WorkItem{}, err
+	}
+	item, err := s.items.Seal(payments.ItemOf(tenant, in, time.Now()))
+	if err != nil {
+		return payments.WorkItem{}, err
+	}
+	return s.attempts(ctx, item)
 }
 
-// Advance takes the payment one step further, by what its state asks: authorize it (or ask where
-// the authorization stands, and give it up once its window has run out), confirm the order's stock
-// to it, or capture. It returns the payment as it then is, which may be as it was (the provider has
-// not decided, or a call went unanswered: an error). A final payment is returned as it is.
-// Repeating it until the payment is final is all a worker does; any number of workers may do so at
-// once. ErrNotFound when there is no such payment, ErrUnconfirmed when the provider's answer makes
-// no sense.
-func (s *Payments) Advance(ctx context.Context, tenant platform.TenantID,
+// read reads the payment in the tenant's scope: ErrNotFound when it has none of that id.
+func (s *Payments) read(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (payments.Intent, error) {
-	p, err := s.read(ctx, tenant, id)
-	if err != nil {
+	var reading payments.Reading
+	if err := s.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		reading = payments.In(p, tenant).Payment(id)
+		return nil
+	}); err != nil {
 		return payments.Intent{}, err
 	}
-	after, err := p.step(ctx)
-	if errors.Is(err, ErrUnconfirmed) {
-		// An answer can only be judged against the state it was asked in: if the payment has moved
-		// meanwhile (another worker, a notification), it is no news.
-		if now, rerr := s.read(ctx, tenant, id); rerr == nil &&
-			now.intent.Version != p.intent.Version {
-			return now.intent, nil
+	in, err := reading.Get()
+	if errors.Is(err, sql.ErrNoRows) {
+		return payments.Intent{}, ErrNotFound
+	}
+	return in, err
+}
+
+// Attempt takes the payment a work item is about one step further, by what the item says its state
+// asks, without reading it first: authorize it (or ask where the authorization stands, and give it
+// up once its window has run out), confirm the order's stock to it, or capture. The database judges
+// the answer against the payment as it is now: an item the payment has moved past since is
+// replaced by the payment's own at once (once), as nothing the answer said can be recorded. It
+// returns the work item of the next attempt, the same one when nothing was recorded (the provider
+// has not decided, or a call went unanswered: an error). An item with nothing to ask is returned as
+// it is. Repeating it with the item it returns until there is nothing to ask is all a worker does;
+// any number of workers may do so at once. payments.ErrForged, before anything is asked, for an
+// item this application did not seal (Begin and Attempt seal every item they return), ErrNotFound
+// when there is no such payment, ErrUnconfirmed when the provider's answer makes no sense.
+func (s *Payments) Attempt(ctx context.Context,
+	item payments.WorkItem) (payments.WorkItem, error) {
+	if err := s.items.Verify(item); err != nil {
+		return item, err
+	}
+	return s.attempts(ctx, item)
+}
+
+// attempts is Attempt of an item known to be sealed.
+func (s *Payments) attempts(ctx context.Context,
+	item payments.WorkItem) (payments.WorkItem, error) {
+	for range 2 {
+		if item.Call == payments.CallNone {
+			return item, nil
 		}
+		after, v, err := s.attempt(ctx, item)
+		if after.Version == 0 {
+			return item, err
+		}
+		next, sealErr := s.items.Seal(payments.ItemOf(item.Tenant, after, time.Now()))
+		if sealErr != nil { // not with the key the item was sealed or verified with
+			return item, sealErr
+		}
+		if err != nil || v != stale {
+			return next, err
+		}
+		item = next
 	}
-	return after, err
+	return item, nil
 }
 
-func (p paying) step(ctx context.Context) (payments.Intent, error) {
-	switch p.intent.Status {
-	case payments.RequiresAuthorization, payments.AuthorizationPending:
-		return p.authorize(ctx)
-	case payments.Authorized:
-		return p.secure(ctx)
-	case payments.Capturing:
-		return p.capture(ctx)
-	}
-	return p.intent, nil
-}
-
-// read reads the payment and the stock held for its order on one snapshot.
-func (s *Payments) read(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (paying, error) {
-	var (
-		intent payments.Reading
-		items  *sqlgen.RowFuture[int64]
-	)
-	err := s.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
-		intent = payments.In(p, tenant).Payment(id)
-		items = orders.In(p, tenant).ItemCount(payments.CheckoutOf(tenant, id))
-		return nil
-	})
+// attempt makes the item's call and records the answer; when the database decides that the payment
+// is to be given up, it voids it and records that answer too. It returns the payment as the last
+// record left it (the zero Intent when nothing was recorded), and what the answer meant.
+func (s *Payments) attempt(ctx context.Context,
+	item payments.WorkItem) (payments.Intent, verdict, error) {
+	amount, err := item.Amount()
 	if err != nil {
-		return paying{}, err
+		return payments.Intent{}, unconfirmed, err
 	}
-	p := paying{Payments: s, tenant: tenant, provider: s.provider}
-	if p.intent, err = intent.Get(); errors.Is(err, sql.ErrNoRows) {
-		return paying{}, ErrNotFound
-	} else if err != nil {
-		return paying{}, err
+	var t taker = s.provider
+	if amount.Minor() == 0 { // the database confirms the amount: an item cannot make it free
+		t = free{}
 	}
-	if p.intent.Amount.Minor() == 0 {
-		p.provider = free{}
+	answer := payments.Answer{Call: item.CallAt(time.Now()), Provider: t.Name(), Asked: item.Seq}
+	if answer.Report, err = ask(ctx, t, answer.Call, item.Payment, amount); err != nil {
+		return payments.Intent{}, unconfirmed, err
 	}
-	n, err := items.Get()
-	if err != nil {
-		return paying{}, err
+	after, v, err := s.apply(ctx, item, answer)
+	if err == nil && v == givenUp {
+		answer.Call = payments.CallVoid
+		if answer.Report, err = t.Void(ctx, key(item.Payment, answer.Call),
+			item.Payment); err != nil {
+			return after, v, err
+		}
+		after, v, err = s.apply(ctx, item, answer)
 	}
-	p.goods.reservations = int(n)
-	p.goods.holder, err = inventory.NewHolder(p.intent.Reference)
-	return p, err
+	if err == nil && v == unconfirmed {
+		err = fmt.Errorf("%w: payment %v is %s and %s says %q of %v to %s", ErrUnconfirmed,
+			item.Payment, after.Status, t.Name(), answer.Report.State, answer.Report.Amount,
+			answer.Call)
+	}
+	return after, v, err
 }
 
 // key is the idempotency key of the payment's one call of a kind.
-func (p paying) key(call string) string { return fmt.Sprintf("payment:%v:%s", p.intent.ID, call) }
-
-func (p paying) authorize(ctx context.Context) (payments.Intent, error) {
-	in := p.intent
-	var report payments.Report
-	var err error
-	// Past the window nothing new is asked for: only what the provider already has counts.
-	if in.Status == payments.RequiresAuthorization && !in.Overdue() {
-		report, err = p.provider.Authorize(ctx, p.key("authorize"), in.ID, in.Amount)
-	} else {
-		report, err = p.provider.Retrieve(ctx, in.ID)
-	}
-	if err != nil {
-		return in, err
-	}
-	var to payments.Status
-	switch {
-	case report.State == payments.StateAuthorized:
-		to = payments.Authorized
-	case report.State == payments.StateDeclined:
-		to = payments.Declined
-	case report.State == payments.StateVoided:
-		to = payments.Expired
-	case in.Overdue():
-		return p.abandon(ctx, payments.Expired)
-	case report.State == payments.StatePending && in.Status == payments.RequiresAuthorization:
-		to = payments.AuthorizationPending
-	case report.State == payments.StatePending:
-		return in, nil
-	default:
-		return in, p.unconfirmed(report)
-	}
-	after, err := p.record(ctx, to, report)
-	if in.Overdue() && errors.Is(err, ErrUnconfirmed) {
-		// An answer that cannot be recorded is, past the window, given up like no answer: nothing
-		// is taken on it, and the order does not hold its coupon for ever.
-		return p.abandon(ctx, payments.Expired)
-	}
-	return after, err
+func key(payment platform.PublicID, call payments.Call) string {
+	return fmt.Sprintf("payment:%v:%s", payment, call)
 }
 
-// secure confirms the order's units to it as the capture begins, backordered ones included: from
-// then on their hold does not run out. If it already has, they are no longer the order's and the
-// authorization is given up instead: no money is taken for units that may be someone else's.
-func (p paying) secure(ctx context.Context) (payments.Intent, error) {
-	after, err := p.change(ctx, payments.Change{Payment: p.intent.ID, To: payments.Capturing,
-		Amount: p.intent.Amount})
-	if r, _ := inventory.AsRefusal(err); r == inventory.NothingToConfirm {
-		return p.abandon(ctx, payments.Voided)
+// ask makes the call (secure asks nothing).
+func ask(ctx context.Context, t taker, call payments.Call, id platform.PublicID,
+	amount orders.Money) (payments.Report, error) {
+	switch call {
+	case payments.CallAuthorize:
+		return t.Authorize(ctx, key(id, call), id, amount)
+	case payments.CallRetrieve:
+		return t.Retrieve(ctx, id)
+	case payments.CallCapture:
+		return t.Capture(ctx, key(id, call), id, amount)
+	case payments.CallSecure:
+		return payments.Report{}, nil
 	}
-	return after, err
+	return payments.Report{}, fmt.Errorf("app: payment %v: nothing asks %q", id, call)
 }
 
-func (p paying) capture(ctx context.Context) (payments.Intent, error) {
-	in := p.intent
-	report, err := p.provider.Capture(ctx, p.key("capture"), in.ID, in.Amount)
-	if err != nil {
-		return in, err
-	}
-	switch report.State {
-	case payments.StateCaptured:
-		return p.record(ctx, payments.Captured, report)
-	case payments.StateDeclined, payments.StateVoided:
-		return p.abandon(ctx, payments.Failed)
-	}
-	return in, p.unconfirmed(report)
-}
+// verdict is what the database decided an answer means.
+type verdict int
 
-// abandon gives the payment up: only once the provider confirms that nothing of it can be taken is
-// the payment moved to to, which cancels the order.
-func (p paying) abandon(ctx context.Context, to payments.Status) (payments.Intent, error) {
-	report, err := p.provider.Void(ctx, p.key("void"), p.intent.ID)
-	if err != nil {
-		return p.intent, err
-	}
-	if report.State != payments.StateVoided {
-		return p.intent, p.unconfirmed(report)
-	}
-	return p.record(ctx, to, report)
-}
+const (
+	unconfirmed verdict = iota // it confirms nothing: an error
+	moved                      // the payment moved
+	stale                      // the payment moved since the call was asked: no news
+	noNews                     // the provider has not decided
+	givenUp                    // the payment is to be voided
+)
 
-func (p paying) unconfirmed(report payments.Report) error {
-	return fmt.Errorf("%w: payment %v is %s and %s says %q of %v", ErrUnconfirmed, p.intent.ID,
-		p.intent.Status, p.provider.Name(), report.State, report.Amount)
-}
-
-// record moves the payment on the provider's answer, which must be about the payment's money (an
-// answer that voids it is about none) and, once one is known, its provider payment.
-func (p paying) record(ctx context.Context, to payments.Status,
-	report payments.Report) (payments.Intent, error) {
-	if report.State != payments.StateVoided && report.Amount != p.intent.Amount {
-		return p.intent, p.unconfirmed(report)
-	}
-	c := payments.Change{Payment: p.intent.ID, To: to, Amount: p.intent.Amount,
-		Provider: p.provider.Name(), ProviderPayment: report.ID}
-	// An authorization given up expires whatever the provider calls the payment it voided (nothing
-	// of it can be taken after that): the id recorded before does not have to agree.
-	if to == payments.Expired && p.intent.ProviderPayment != "" {
-		c.ProviderPayment = ""
-	}
-	after, err := p.change(ctx, c)
-	if err == nil && after.Status.CanBecome(to) {
-		// Refused although nothing moved it: the answer is about another provider payment.
-		return after, p.unconfirmed(report)
-	}
-	return after, err
-}
-
-// change makes one change of the payment, with what it means (queueChange), in one transaction and
-// one round trip, and returns the payment as it is then. A change that another worker or a
-// notification made first, or made impossible, is no error: the payment says where it stands. Any
-// other refusal rolls the change back and is returned.
-func (p paying) change(ctx context.Context, c payments.Change) (payments.Intent, error) {
+// apply records the answer to the item's call in one transaction and one round trip, and returns
+// the payment as it then is and what the answer meant.
+func (s *Payments) apply(ctx context.Context, item payments.WorkItem,
+	a payments.Answer) (payments.Intent, verdict, error) {
 	var (
-		changed *sqlgen.Try[*sqlgen.Pipeline]
+		decided settling
 		after   payments.Reading
 	)
-	err := p.db.Write(ctx, p.tenant, func(pl *sqlgen.Pipeline) (err error) {
-		changed = pl.Try(func(pl *sqlgen.Pipeline) {
-			err = queueChange(pl, p.tenant, c, p.goods)
-		})
-		after = payments.In(pl, p.tenant).Payment(c.Payment)
-		return err
-	})
-	if err != nil {
-		return p.intent, err
+	if err := s.db.Write(ctx, item.Tenant, func(p *sqlgen.Pipeline) error {
+		ops := payments.In(p, item.Tenant)
+		decided = settle(p, item.Tenant, ops.Observe(item.Payment, a), payments.Change{
+			Payment: item.Payment, Provider: a.Provider, ProviderPayment: a.Report.ID})
+		after = ops.Payment(item.Payment)
+		return nil
+	}); err != nil {
+		return payments.Intent{}, unconfirmed, err
 	}
-	now, err := after.Get()
-	if err != nil {
-		return p.intent, err
+	in, err := after.Get()
+	if errors.Is(err, sql.ErrNoRows) {
+		return payments.Intent{}, unconfirmed, ErrNotFound
+	} else if err != nil {
+		return payments.Intent{}, unconfirmed, err
 	}
-	return now, unlessStale(changed.Err())
+	v, err := decided.verdict()
+	return in, v, err
 }
 
-func unlessStale(err error) error {
-	if r, _ := payments.AsRefusal(err); r == payments.Stale {
-		return nil
+// arms are the outcomes of an answer, in the order the database tries their conditions (each one
+// means "and none of those above"; see Observe in payments/sqlgen.yaml), with the move each makes,
+// if any. No condition holding is unconfirmed.
+var arms = [...]struct {
+	holds   func(payments.Seen) sqlgen.PipelineCond
+	to      payments.Status
+	verdict verdict
+}{
+	{payments.Seen.Stale, "", stale},
+	{payments.Seen.Authorizes, payments.Authorized, moved},
+	{payments.Seen.Declines, payments.Declined, moved},
+	{payments.Seen.Expires, payments.Expired, moved},
+	{payments.Seen.Pends, payments.AuthorizationPending, moved},
+	{payments.Seen.Captures, payments.Captured, moved},
+	{payments.Seen.Fails, payments.Failed, moved},
+	{payments.Seen.Voids, payments.Voided, moved},
+	{payments.Seen.Secures, payments.Capturing, moved},
+	{payments.Seen.GivesUp, "", givenUp},
+	{payments.Seen.Waits, "", noNews},
+}
+
+// settling is the outcome of an answer, as the pipeline that settles it decides it.
+type settling struct {
+	chain *sqlgen.IfChain[*sqlgen.Pipeline]        // which arm's condition holds (no operations)
+	moves [len(arms)]*sqlgen.Try[*sqlgen.Pipeline] // each move, in its block
+}
+
+// errOtherArm undoes the block of a move whose arm is not the answer's.
+var errOtherArm = errors.New("app: the answer means another move")
+
+// settle queues every outcome of the answer the payment was seen with: the arm whose condition
+// holds makes its move with what it means for the order (queueChange), made of c, and the block of
+// every other move undoes itself. (A move is a block rather than an If arm because its statements
+// write in data-modifying CTEs, which no gate can hold back on the single-round-trip path.) The
+// capture begins in its block too: when the order's stock is no longer held for it, nothing of it
+// stays, and the payment is to be given up instead.
+func settle(p *sqlgen.Pipeline, tenant platform.TenantID, seen payments.Seen,
+	c payments.Change) settling {
+	var s settling
+	s.chain = p.If(arms[0].holds(seen), nil)
+	for _, a := range arms[1:] {
+		s.chain = s.chain.ElseIf(a.holds(seen), nil)
 	}
-	return err
+	earlier := arms[0].holds(seen)
+	for i, a := range arms[1:] {
+		holds := a.holds(seen)
+		if a.to != "" {
+			s.moves[i+1] = move(p, tenant, holds.And(earlier.Not()), a.to, c)
+		}
+		earlier = earlier.Or(holds)
+	}
+	return s
+}
+
+// move queues the block of the move of c's payment to the state, which undoes itself unless taken.
+func move(p *sqlgen.Pipeline, tenant platform.TenantID, taken sqlgen.PipelineCond,
+	to payments.Status, c payments.Change) *sqlgen.Try[*sqlgen.Pipeline] {
+	c.To = to
+	if to == payments.Capturing { // the payment has its provider and provider payment
+		c.Provider, c.ProviderPayment = "", ""
+	}
+	return p.Try(func(p *sqlgen.Pipeline) {
+		p.If(taken.Not(), func(p *sqlgen.Pipeline) { p.Abort(errOtherArm) })
+		queueChange(p, tenant, c)
+	})
+}
+
+// verdict is what the run of the pipeline decided.
+func (s settling) verdict() (verdict, error) {
+	for i, a := range arms {
+		if !s.chain.Taken(i) {
+			continue
+		}
+		if a.to == "" {
+			return a.verdict, nil
+		}
+		err := s.moves[i].Err()
+		switch r, _ := inventory.AsRefusal(err); {
+		case err == nil:
+			return a.verdict, nil
+		case a.to == payments.Capturing && r == inventory.NothingToConfirm:
+			return givenUp, nil
+		}
+		return unconfirmed, fmt.Errorf("app: the move to %s: %w", a.to, err)
+	}
+	return unconfirmed, nil
 }
 
 // queueChange queues a change of a payment and what it means for the order, in the module order of
 // the checkout's locks (the coupon before the stock). This is the one place that says what a state
 // does:
 //
-//   - capturing confirms the order's reservations (g), which then do not expire;
+//   - capturing confirms the order's reservations, as many as it has items (counted in the
+//     pipeline), which then do not expire;
 //   - captured makes the order paid (the units leave the shelf when they ship, not here), posts
 //     the money to the ledger, owed to each seller less the commission, and opens a shipment for
 //     each seller to ship (Fulfillment);
@@ -298,15 +337,14 @@ func unlessStale(err error) error {
 //     transitions.)
 //
 // The change itself is what makes all of it happen once: it leaves a state that is never entered
-// again. g is read by capturing only, which notifications never ask for.
-func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change,
-	g goods) error {
+// again.
+func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change) {
 	payments.In(p, tenant).Move(c)
 	of := payments.CheckoutOf(tenant, c.Payment)
 	switch {
 	case c.To == payments.Capturing:
-		_, err := inventory.In(p, tenant).Confirm(g.holder, g.reservations)
-		return err
+		items := orders.In(p, tenant).ItemCount(of)
+		inventory.In(p, tenant).Confirm(of, items.Arg())
 	case c.To == payments.Captured:
 		orders.In(p, tenant).Conclude(of, orders.Paid)
 		ledger.In(p, tenant).PostCapture(c.Payment)
@@ -316,7 +354,13 @@ func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change
 		inventory.In(p, tenant).Release(of, inventory.EverySeller)
 		orders.In(p, tenant).Conclude(of, orders.Canceled)
 	}
-	return nil
+}
+
+func unlessStale(err error) error {
+	if r, _ := payments.AsRefusal(err); r == payments.Stale {
+		return nil
+	}
+	return err
 }
 
 // AdvanceRefund takes a requested refund one step further: it asks the provider, which returns the
@@ -413,9 +457,10 @@ func (a *App) Payment(ctx context.Context, tenant platform.TenantID, buyer int64
 
 // Notify handles one delivery of a provider's notification, in one transaction and one round trip:
 // it verifies the signature (payments.ErrSignature, payments.ErrNotification: nothing is stored),
-// records the event once, and applies the change it asks for if the payment can still take it, with
-// what that means for the order. The delivery says what came of it; every outcome, a repeat and a
-// rejection included, is a delivery handled (an error is for the provider to deliver again).
+// records the event once, and settles it as an answer of the provider (settle): the move it asks
+// for, if the payment can still take it, with what that means for the order. The delivery says
+// what came of it; every outcome, a repeat and a rejection included, is a delivery handled (an
+// error is for the provider to deliver again).
 //
 // A notification changes the payment without asking the provider: its signature is its authority.
 func (s *Payments) Notify(ctx context.Context, tenant platform.TenantID, body []byte,
@@ -426,19 +471,19 @@ func (s *Payments) Notify(ctx context.Context, tenant platform.TenantID, body []
 	}
 	name := s.provider.Name()
 	var (
-		received, changed *sqlgen.Try[*sqlgen.Pipeline]
-		came              payments.DeliveryReading
+		received *sqlgen.Try[*sqlgen.Pipeline]
+		settled  settling
+		came     payments.DeliveryReading
 	)
-	err = s.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) (err error) {
+	err = s.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		received = p.Try(func(p *sqlgen.Pipeline) {
-			payments.In(p, tenant).Receive(name, n)
-			changed = p.Try(func(p *sqlgen.Pipeline) {
-				err = queueChange(p, tenant, n.Change(name), goods{})
-			})
-			payments.In(p, tenant).Classify(name, n)
+			ops := payments.In(p, tenant)
+			ops.Receive(name, n)
+			settled = settle(p, tenant, ops.ObserveNotification(name, n), n.Change(name))
+			ops.Classify(name, n)
 		})
 		came = payments.In(p, tenant).Delivery(name, n)
-		return err
+		return nil
 	})
 	if err != nil {
 		return payments.Delivery{}, err
@@ -449,8 +494,8 @@ func (s *Payments) Notify(ctx context.Context, tenant platform.TenantID, body []
 			return payments.Delivery{}, err
 		}
 		duplicate = true
-	} else if err := unlessStale(changed.Err()); err != nil {
-		return payments.Delivery{}, err
+	} else if _, err := settled.verdict(); err != nil {
+		return payments.Delivery{}, err // the move was refused by what it means for the order
 	}
 	d, err := came.Get()
 	d.Duplicate = duplicate

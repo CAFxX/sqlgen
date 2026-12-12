@@ -27,6 +27,15 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
+// items is the key the work items of the tests are sealed with.
+var items = func() payments.ItemKey {
+	k, err := payments.NewItemKey(1, []byte("the key of the tests' work items, 32+ bytes"))
+	if err != nil {
+		panic(err)
+	}
+	return k
+}()
+
 const (
 	secret = "a marketplace's notification secret"
 	coupon = "TENOFF"
@@ -92,7 +101,8 @@ func get[T any](v T, err error) func(testing.TB) T {
 }
 
 func (m *market) through(p payments.Provider) *app.Payments {
-	return app.NewPayments(m.db, p, func(platform.TenantID) []byte { return []byte(secret) })
+	return app.NewPayments(m.db, p, func(platform.TenantID) []byte { return []byte(secret) },
+		items)
 }
 
 func (m *market) write(t testing.TB, queue func(p *sqlgen.Pipeline) error) {
@@ -112,8 +122,8 @@ func (m *market) canceled(t testing.TB, n int) []refunding {
 	all := make([]refunding, n)
 	ful := app.NewFulfillment(m.db)
 	for i, id := range m.orders(t, n) {
-		for status := payments.Status(""); status != payments.Captured; {
-			status = get(m.pay.Advance(ctx, m.Tenant, id))(t).Status
+		for item := get(m.pay.Begin(ctx, m.Tenant, id))(t); item.Status != payments.Captured; {
+			item = get(m.pay.Attempt(ctx, item))(t)
 		}
 		var suborder platform.PublicID
 		if err := m.super.QueryRow(`SELECT s.public_id FROM payments.intents i

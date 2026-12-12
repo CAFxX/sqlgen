@@ -111,10 +111,11 @@ func TestSequentialCallsAreOneTurn(t *testing.T) {
 		}
 		get := func() error { _, err := k.seqGet(ctx, db, nil, 1); return err }
 		sizes := measure("calls", 4, get)
-		if sizes[2] >= sizes[0] || sizes[3] != sizes[2] {
-			t.Errorf("a prepared call is not smaller: bytes %v", sizes)
+		prepared := heldOn(e, 1) == 1 // else every call is sent alike after the first, which checks the settings
+		if prepared && sizes[2] >= sizes[0] || !prepared && sizes[2] != sizes[1] || sizes[3] != sizes[2] {
+			t.Errorf("a prepared call is not smaller, or an unprepared one is: bytes %v", sizes)
 		}
-		if held := checkPrepared(t, ctx, db, 256); len(held) != 1 {
+		if held := checkPrepared(t, ctx, db, 256); len(held) != heldOn(e, 1) {
 			t.Fatalf("the server holds %v", held)
 		}
 		measure("InTx", 3, func() error {
@@ -129,7 +130,7 @@ func TestSequentialCallsAreOneTurn(t *testing.T) {
 			t.Fatalf("closing the cache: %d turns, %v", turns, err)
 		}
 		// the names die with the connection, or are closed when a cache in use evicts them
-		if held := checkPrepared(t, ctx, db, 256); len(held) != 2 {
+		if held := checkPrepared(t, ctx, db, 256); len(held) != heldOn(e, 2) {
 			t.Fatalf("the server holds %v", held)
 		}
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 20}, {3, 33}})
@@ -157,6 +158,9 @@ func TestSequentialCallsAreOneTurn(t *testing.T) {
 func TestSequentialDeallocateAll(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, plain *sql.DB) {
+		if heldOn(e, 1) == 0 {
+			t.Skip("nothing is prepared here")
+		}
 		ctx := ctxT(t)
 		db, n := onePool(t, e, 0)
 		k := hotKV(t, shared, 256)
@@ -167,13 +171,7 @@ func TestSequentialDeallocateAll(t *testing.T) {
 		}
 		execSimple(t, ctx, db, "DEALLOCATE ALL")
 		turns, _, err := n.measure(func() error { return k.seqUpd(ctx, db, nil, 1, 1) })
-		switch {
-		case err == nil && turns == 2:
-		case e.crdb && pgCode(err) == "26000": // no proof that it did not run: the caller decides
-			if err := k.seqUpd(ctx, db, nil, 1, 1); err != nil {
-				t.Fatal(err)
-			}
-		default:
+		if err != nil || turns != 2 {
 			t.Fatalf("%d turns, %v", turns, err)
 		}
 		checkPrepared(t, ctx, db, 256)
@@ -231,7 +229,7 @@ func TestSequentialResultTypeChange(t *testing.T) {
 			}
 		}
 		alter("numeric")
-		if err := get(nil); err != nil && !(e.crdb || e.yb) {
+		if err := get(nil); err != nil && !e.yb {
 			t.Fatal(err) // (they may give no proof that it did not run)
 		}
 		if err := get(nil); err != nil {
@@ -254,7 +252,8 @@ func TestSequentialResultTypeChange(t *testing.T) {
 		}
 		switch code := pgCode(gerr); {
 		case code == "0A000":
-		case e.crdb || e.yb: // they may plan the statement again by themselves
+		case e.crdb && gerr == nil: // nothing is prepared there
+		case e.yb: // it may plan the statement again by itself
 			t.Logf("in the caller's transaction: %v", gerr)
 		default:
 			t.Fatalf("in the caller's transaction: %v", gerr)
