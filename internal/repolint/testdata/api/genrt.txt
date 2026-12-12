@@ -270,6 +270,7 @@ func NewTurnCounter(ctx context.Context) *TurnCounter
 func NewTxStmtCache(tx *sql.Tx) *TxStmtCache
 func NotApplicable(reason FallbackReason, format string, args ...any) error
 func NotApplicableCause(reason FallbackReason, err error, format string, args ...any) error
+func NoteInbandPrepare(ctx context.Context)
 func OpenDB(db *sql.DB, opts []CacheOption) DB
 func OrCols[T ~uint64](cols []T) T
 func PackOrder[T ~uint8](numCols int, terms ...T) Order
@@ -357,6 +358,7 @@ type CacheStats struct {
 	WireDescribes		uint64
 	SQLKeyed		uint64
 	Invalidations		uint64
+	InbandPrepares		uint64
 }
 type Call struct{}
 type ChunkRun struct{}

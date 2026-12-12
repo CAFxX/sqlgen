@@ -199,7 +199,7 @@ func (b *batchBuilder) send(ctx context.Context, pg *pgconn.PgConn, refs []stmtR
 			results = append(results, skipped)
 			continue
 		}
-		res, rerr := b.read(pl, refs, i)
+		res, rerr := b.read(ctx, pl, refs, i)
 		results = append(results, res)
 		stale = stale || rerr != nil && b.stmts[i].name != "" && staleNamed(rerr)
 		if ref.role == roleCommit && doomed {
@@ -256,7 +256,7 @@ func noSavepoint(err error) bool {
 
 // read reads the answers to the statement refs[i] off pl: those to its Close and Parse first when it was sent with
 // them, which the connection's named statements record, then its own (readPipelined).
-func (b *batchBuilder) read(pl *pgconn.Pipeline, refs []stmtRef, i int) (*pgconn.Result, error) {
+func (b *batchBuilder) read(ctx context.Context, pl *pgconn.Pipeline, refs []stmtRef, i int) (*pgconn.Result, error) {
 	if s := &b.stmts[i]; s.parse {
 		if err := expect[*pgconn.CloseComplete](pl, "Close"); err != nil {
 			return &pgconn.Result{Err: err}, err
@@ -265,7 +265,7 @@ func (b *batchBuilder) read(pl *pgconn.Pipeline, refs []stmtRef, i int) (*pgconn
 		if err := expect[*pgconn.StatementDescription](pl, "Parse"); err != nil {
 			return &pgconn.Result{Err: err}, err
 		}
-		b.named.parsed(s.name, s.sql)
+		b.named.parsed(ctx, s.name, s.sql)
 	}
 	return readPipelined(pl, refs, i)
 }

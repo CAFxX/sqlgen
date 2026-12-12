@@ -15,25 +15,47 @@
 // # Statement typing
 //
 // A first-seen pipeline must not cost an extra describe round-trip, so statements are sent with
-// pgx's QueryExecModeExec semantics: unnamed Parse/Bind/Execute, parameters in text format and without
+// pgx's QueryExecModeExec semantics: Parse/Bind/Execute, parameters in text format and without
 // declared types (the server infers them from context), results in text format decoded here. Where
 // sqlgen's rewrite of a statement takes a placeholder out of the context that typed it (a forwarded value,
 // the rows of a gated multi-row INSERT), the runtime casts it to the type the server describes for the
 // plain statement (DescribeParams: one extra round trip the first time a statement shape is seen, cached
 // afterwards). The consequences:
 //
-//   - pgx's statement cache is not used for sqlgen's statements, but for the sequential calls sequential.go
-//     leaves to pgx. The ones sqlgen's statement cache finds hot
-//     are prepared in the batch or call that runs them, without a round trip of their own (named.go); the
-//     others are parsed by the server each time, which costs server CPU, never a round trip. With a
-//     DefaultQueryExecMode other than CacheStatement (a transaction-mode pooler) nothing
-//     is prepared.
+//   - pgx's statement cache is not used for sqlgen's statements (only for the sequential calls sequential.go
+//     leaves to pgx): a statement is prepared as described next, or parsed by the server each time, which
+//     costs server CPU, never a round trip.
 //   - A Go value is resolved to a form the server reads correctly whatever type it infers for the
 //     placeholder (times keep their own offset, []byte travels as raw binary, maps and structs as JSON,
 //     ...) and is otherwise converted by pgx's default type mapping, like QueryExecModeExec. See args.go
 //     and the sqlgen DOCS.md, section 3.4, "Argument types on the single-round-trip path".
 //   - pgx query tracers do not observe pipeline batches (they run below pgx.Conn); use
 //     sqlgen.CacheStats.WirePipelines to confirm the path.
+//
+// # Prepared statements
+//
+// A statement that sqlgen's statement cache finds hot (its second use, within WithMaxPreparedStmts) is prepared
+// by the driver on the connection that runs it, in the write that runs it: no round trip of its own and no second
+// connection, on every path (a pipeline of any kind, a sequential call, a transaction, a stream). The runtime
+// says which statements are hot (genrt.PipelineOp.Prepare, genrt.PrepareHint) and how many a connection may
+// keep. Only connections whose DefaultQueryExecMode is pgx's default, CacheStatement, prepare anything: any
+// other mode is that of a statement-unaware pooler, where a name may not be found on the next transaction's
+// server connection. The state is per connection (named.go):
+//
+//   - The first use on a connection sends Close(name), Parse(name) and Describe(name) right before the
+//     statement's Bind (so that the statements ahead of it in the batch have run when the server resolves its
+//     names); the later ones send Bind alone, so the text is neither sent nor parsed again. The name is "sqlgen_"
+//     and a 128-bit hash of the text, and the Close makes the Parse succeed whatever the server holds under it.
+//   - A statement is bound by name only once the server confirmed (its ParseComplete was read) that it holds that
+//     very text under that name on this connection, so wrong SQL cannot run, a hash collision included.
+//   - A connection holds at most the hint's number of statements. To make room the least recently used one that
+//     the batch does not use is closed at the head of the batch (ahead of any Parse); when there is no room (every
+//     statement held is in use, or as many Closes are pending) the statement is sent unnamed.
+//   - When the server no longer holds what the connection believes (26000 after DEALLOCATE ALL or DISCARD ALL) or
+//     a schema change altered a result type (0A000 from the plan cache), the connection forgets every name and
+//     prepares again on the next use. A batch in a transaction of its own that was rolled back is sent once more;
+//     in the caller's transaction the error is the caller's.
+//   - sqlgen.CacheStats.InbandPrepares counts the statements the server confirmed.
 package pgxwire
 
 import (

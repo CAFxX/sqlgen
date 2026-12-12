@@ -379,7 +379,7 @@ func (c *conn) start(ctx context.Context, query string, prepare int, check bool)
 		if err := expect[*pgconn.StatementDescription](a.pl, "Parse"); err != nil {
 			return fail(err)
 		}
-		c.named.parsed(a.name, query)
+		c.named.parsed(ctx, a.name, query)
 	}
 	r, err := a.pl.GetResults()
 	if err != nil {

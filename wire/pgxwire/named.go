@@ -19,6 +19,7 @@ package pgxwire
 //     is not confirmed (it is sent with Close and Parse again), a Close that went unanswered is sent again.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -26,6 +27,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // namedStmts is a connection's state of named statements (one goroutine at a time uses a connection).
@@ -168,11 +171,13 @@ func (s *namedStmts) closed(name string) {
 	}
 }
 
-// parsed records the ParseComplete of text under name. The statement is one the batch uses, which nothing evicts
-// or takes over before the batch's answers are read (forget waits for them).
-func (s *namedStmts) parsed(name, text string) {
+// parsed records the ParseComplete of text under name, and counts it (CacheStats.InbandPrepares) for the call whose
+// context is ctx. The statement is one the batch uses, which nothing evicts or takes over before the batch's
+// answers are read (forget waits for them).
+func (s *namedStmts) parsed(ctx context.Context, name, text string) {
 	if e := s.byName[name]; e != nil && e.text == text {
 		e.confirmed = true
+		genrt.NoteInbandPrepare(ctx)
 	}
 }
 
