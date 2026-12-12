@@ -385,16 +385,6 @@ func myErrKind(err error) string {
 	return "other: " + err.Error()
 }
 
-// myLiteralScenarios are the scenarios none of whose statements is ever hot: every one is gated on a condition the
-// batch evaluates (a predicate on a future), so the batch renders its text, and such a use does not count towards
-// making the statement hot (genrt, renderedHint). They run literal on every engine.
-var myLiteralScenarios = map[string]bool{
-	"cond predicate true -> then":        true,
-	"cond predicate false -> else":       true,
-	"cond bound arguments true -> then":  true,
-	"cond bound arguments false -> else": true,
-}
-
 // compareMyWireSeq (the sg_items table must exist: setupItems) runs sc in mode on the sequential fallback (plain
 // go-sql-driver) and on the single-round-trip path (mysqlwire), each from the same fixture rows, and fails unless
 // both observe the same myOutcome. The wire path runs it twice on one Queries: cold, then with its statements hot,
@@ -436,10 +426,10 @@ func compareMyWireSeq(t *testing.T, pr myPair, mode myRunMode, sc myScenario) {
 	cold := run(wq, pr.wire)
 	coldPrepared := prepared.Load()
 	hot := run(wq, pr.wire)
-	hotPrepared, want := prepared.Load()-coldPrepared, pr.prepares && !myLiteralScenarios[sc.name]
-	if hotPrepared > 0 != want || !pr.prepares && coldPrepared > 0 {
+	hotPrepared := prepared.Load() - coldPrepared
+	if hotPrepared > 0 != pr.prepares || !pr.prepares && coldPrepared > 0 {
 		t.Fatalf("the wire runs sent %d (cold) and %d (hot) statements prepared; want some when hot: %v",
-			coldPrepared, hotPrepared, want)
+			coldPrepared, hotPrepared, pr.prepares)
 	}
 	t.Logf("sequential: %+v", seq)
 	t.Logf("wire:       %+v", cold)

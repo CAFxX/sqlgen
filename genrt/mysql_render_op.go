@@ -265,12 +265,15 @@ const mysqlMaxPlaceholders = 65535
 // could after doing some of its work.
 func (r *mysqlBatchRender) statement(i int, op *PipelineOp, failGate bool, s opStatement) error {
 	r.batch.stmtAt[i] = r.b.Len()
-	if op.Prepare > 0 && r.o.Preparer != nil && op.Desc.StmtVerb != VerbOther {
+	if (op.Prepare > 0 || op.renderHint != nil) && r.o.Preparer != nil && op.Desc.StmtVerb != VerbOther {
 		r.sb.Reset()
 		if err := r.writeStatement(&r.sb, i, op, failGate, s, true); err != nil {
 			return err
 		}
-		if r.named(i, op) {
+		if op.Prepare == 0 { // the text rendered for the batch is the statement its hotness counts
+			_, op.Prepare, _ = op.renderHint.countRendered(op, r.sb.String())
+		}
+		if op.Prepare > 0 && r.named(i, op) {
 			return nil
 		}
 	}

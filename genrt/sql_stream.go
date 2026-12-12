@@ -1413,34 +1413,22 @@ func writeCheckSQL(b *strings.Builder, op *PipelineOp, tryRecord int) {
 	b.WriteString(" ELSE 1 END")
 }
 
-// plain reports whether op runs its statement's text as the cache holds it: no gate, predicate, guard or
-// forwarded value of the batch's makes the runtime render it for the batch.
-func (op *PipelineOp) plain() bool {
-	return !op.Decorators.IsAbort &&
-		!op.Decorators.guarded() &&
-		len(op.Input.BranchGates) == 0 &&
-		len(op.Input.ColPreds) == 0 &&
-		op.nRefs == 0
-}
-
 // hintPipelineOps sets PipelineOp.Prepare for a batch its driver renders itself (mysqlwire), as
-// renderPipelineBatch does for one the runtime renders, and leaves op.SQL alone. An operation whose input is its
-// statement's own counts towards making the statement hot (touch), guarded or not: a guard only adds statements
-// of its own around it, and touch caches the text of the input, which is the plain statement's. One whose input
-// carries the batch's gates, predicates or forwarded values only reads the cache (renderedHint).
+// renderPipelineBatch does for one the runtime renders, and leaves op.SQL alone. A plain operation counts towards
+// making its statement hot (touch). One the batch renders a text of its own for is counted by that text, as
+// renderPipelineBatch counts it (hintRendered), once the driver renders it: RenderMySQLBatch asks renderHint.
 func hintPipelineOps(cache *StmtCache, dialect Dialect, ops []PipelineOp) {
 	if cache == nil || cache.mode.Load() != modeInband {
 		return
 	}
 	for i := range ops {
 		op := &ops[i]
+		op.Prepare, op.renderHint = 0, nil
 		switch {
-		case op.Decorators.IsAbort:
-			op.Prepare = 0
-		case len(op.Input.BranchGates) == 0 && len(op.Input.ColPreds) == 0 && op.nRefs == 0:
+		case op.plain():
 			_, op.Prepare, _ = cache.touch(op, dialect)
-		default:
-			op.Prepare = cache.renderedHint(op)
+		case !op.Decorators.IsAbort:
+			op.renderHint = cache
 		}
 	}
 }

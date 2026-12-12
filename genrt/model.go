@@ -284,6 +284,9 @@ type PipelineOp struct {
 	// renderCounted is set once hintRendered counted the use of the text rendered for the batch: a batch rendered
 	// again for the same flush is the same use. (counted stays the plain statement's, for the sequential path.)
 	renderCounted bool
+	// renderHint is the cache that counts the text a driver that renders its batches itself renders for the
+	// operation, when it is not plain (hintPipelineOps, RenderMySQLBatch); nil otherwise.
+	renderHint *StmtCache
 	// nRefs is the number of forwarded values among Args (BindForwarded).
 	nRefs int
 	// described is the cached description of the parameter types the operation was last rendered with, nil
