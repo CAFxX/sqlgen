@@ -1015,7 +1015,8 @@ func TestABackorderIsPaidForAndStaysPromised(t *testing.T) {
 }
 
 // A marketplace without terms takes no capture: neither a worker's record nor a notification's
-// changes anything, and once the terms are there the capture is recorded and posted.
+// changes anything, and nothing of the notification is kept, so that once the terms are there its
+// redelivery records and posts the capture.
 func TestACaptureWaitsForTheMarketplacesTerms(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
@@ -1037,17 +1038,24 @@ func TestACaptureWaitsForTheMarketplacesTerms(t *testing.T) {
 	refused(err)
 	mail := w.fake.Mail()
 	m := mail[len(mail)-1]
-	_, err = w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature)
-	refused(err)
-	// the notification is kept, as one that could not be applied
-	if d := w.notify(t, m); told(d) != (payments.Delivery{Outcome: payments.Rejected,
-		Duplicate: true, Reason: d.Reason}) {
-		t.Errorf("redelivery: %+v", d)
+	for range 2 {
+		_, err = w.pay.Notify(ctx, w.Tenant, m.Body, m.Signature)
+		refused(err)
+		if n := w.count(t, `SELECT count(*) FROM payments.inbox WHERE tenant_id = $1`,
+			w.Tenant); n != 0 {
+			t.Fatalf("%d notifications kept", n)
+		}
 	}
 	w.superExec(t, `INSERT INTO ledger.terms (tenant_id, commission_bps) VALUES ($1, $2)`,
 		w.Tenant, rateOfTill)
-	if got := w.advance(t, s); got != payments.Captured {
-		t.Fatalf("advanced to %s", got)
+	if d := w.notify(t, m); told(d) != (payments.Delivery{Outcome: payments.Applied}) {
+		t.Errorf("redelivery: %+v", d)
+	}
+	if in, _ := w.intent(t, s.Payment); in.Status != payments.Captured {
+		t.Fatalf("the payment is %s", in.Status)
+	}
+	if n := w.messages(t, s.Payment); n != 1 {
+		t.Errorf("%d messages to the workflow", n)
 	}
 	w.check(t)
 }
@@ -1684,6 +1692,145 @@ func TestNotificationsAreVerifiedBeforeAnythingIsStored(t *testing.T) {
 	w.check(t)
 }
 
+// count is the one count the query reads, as the superuser.
+func (w *till) count(t testing.TB, query string, args ...any) (n int) {
+	t.Helper()
+	if err := w.super.QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return n
+}
+
+// messages counts the messages the workflow of the payment was sent.
+func (w *till) messages(t testing.TB, payment platform.PublicID) int {
+	t.Helper()
+	return w.count(t, `SELECT count(*) FROM dbos.notifications WHERE destination_uuid = $1`,
+		payments.WorkflowID(w.Tenant, payment))
+}
+
+// pending is a sale whose payment waits for the buyer, and the provider's notification that the
+// buyer approved it.
+func (w *till) pending(t testing.TB) (sale, fakepay.Message) {
+	t.Helper()
+	s := w.sell(t, "", map[int]int64{0: 1})
+	w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Pend })
+	defer w.fake.Script(nil)
+	if got := w.advance(t, s); got != payments.AuthorizationPending {
+		t.Fatalf("advanced to %s", got)
+	}
+	w.fake.Resolve(s.Payment, true)
+	mail := w.fake.Mail()
+	return s, mail[len(mail)-1]
+}
+
+// A notification that moves its payment wakes the payment's workflow, in its transaction, with one
+// message on payments.Topic, the event's id, however often it is delivered; one that moves nothing
+// wakes nothing.
+func TestANotificationThatMovesThePaymentWakesItsWorkflowOnce(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	s, approved := w.pending(t)
+	var event struct{ ID string }
+	if err := json.Unmarshal(approved.Body, &event); err != nil {
+		t.Fatal(err)
+	}
+	in, _ := w.intent(t, s.Payment)
+	moving := func(id string, amount int64) fakepay.Message {
+		return notification(t, secret, map[string]any{"id": id, "type": "authorized",
+			"payment": s.Payment, "provider_payment": in.ProviderPayment,
+			"amount_minor": amount, "currency": "EUR"})
+	}
+	for _, tc := range []struct {
+		m        fakepay.Message
+		want     payments.Delivery
+		messages int
+	}{
+		{moving("other-money", 1), payments.Delivery{Outcome: payments.Rejected,
+			Reason: "another amount or currency"}, 0},
+		{approved, payments.Delivery{Outcome: payments.Applied}, 1},
+		{approved, payments.Delivery{Outcome: payments.Applied, Duplicate: true}, 1},
+		{moving("again", in.Amount.Minor()), payments.Delivery{Outcome: payments.Ignored}, 1},
+	} {
+		if got := w.notify(t, tc.m); told(got) != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.m.Body, got, tc.want)
+		}
+		if n := w.messages(t, s.Payment); n != tc.messages {
+			t.Errorf("%s: %d messages, want %d", tc.m.Body, n, tc.messages)
+		}
+	}
+	var topic, message, serialization string
+	if err := w.super.QueryRow(`SELECT topic, message::text, serialization
+		FROM dbos.notifications WHERE destination_uuid = $1`,
+		payments.WorkflowID(w.Tenant, s.Payment)).Scan(&topic, &message,
+		&serialization); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%q", event.ID); topic != payments.Topic || message != want ||
+		serialization != "portable_json" {
+		t.Errorf("sent %q on %q as %s, want %s on %q", message, topic, serialization, want,
+			payments.Topic)
+	}
+	w.check(t)
+}
+
+// A notification moves its payment whatever became of the payment's workflow: one that does not
+// exist, ended, or is deleted while the notification is recorded fails nothing, and is sent a
+// message only if it is still there to read it.
+func TestANotificationIsHandledWhateverBecameOfItsWorkflow(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	for _, tc := range []struct {
+		name     string
+		before   string // run on the workflow's row before the notification
+		meantime string // run on it in a transaction the notification waits for
+		messages int
+	}{
+		{"none", `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`, "", 0},
+		{"ended", `UPDATE dbos.workflow_status SET status = 'SUCCESS' WHERE workflow_uuid = $1`,
+			"", 1},
+		{"deleted meanwhile", "", `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`,
+			0},
+	} {
+		s, approved := w.pending(t)
+		workflow := payments.WorkflowID(w.Tenant, s.Payment)
+		if tc.before != "" {
+			w.superExec(t, tc.before, workflow)
+		}
+		var got payments.Delivery
+		if tc.meantime == "" {
+			got = w.notify(t, approved)
+		} else {
+			tx, pid := testpg.BeginScoped(t, w.super, w.Tenant, nil)
+			if _, err := tx.Exec(tc.meantime, workflow); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				got, err = w.pay.Notify(ctx, w.Tenant, approved.Body, approved.Signature)
+				done <- err
+			}()
+			testpg.WaitBlockedBy(t, w.DB(), pid, 1, done)
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+		}
+		if told(got) != (payments.Delivery{Outcome: payments.Applied}) {
+			t.Errorf("%s: %+v", tc.name, got)
+		}
+		if in, _ := w.intent(t, s.Payment); in.Status != payments.Authorized {
+			t.Errorf("%s: the payment is %s", tc.name, in.Status)
+		}
+		if n := w.messages(t, s.Payment); n != tc.messages {
+			t.Errorf("%s: %d messages, want %d", tc.name, n, tc.messages)
+		}
+	}
+	// No w.check: it holds every payment to the workflow its checkout handed it to.
+}
+
 // ---- Concurrency ----
 
 // held runs the participants while a transaction of the test holds the row that lock selects, each
@@ -1912,7 +2059,8 @@ func TestMoveAllowsWhatTheTableAllows(t *testing.T) {
 			w.superExec(t, `UPDATE payments.intents SET status = $3, version = $4
 				WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, s.Payment, from, version)
 			err := w.db.Write(ctx, w.Tenant, func(p *sqlgen.Pipeline) error {
-				payments.In(p, w.Tenant).Move(payments.Change{Payment: s.Payment, To: to})
+				ops := payments.In(p, w.Tenant)
+				ops.Move(ops.Observe(s.Payment, payments.Answer{Call: payments.CallNotify}), to)
 				return nil
 			})
 			refusal, _ := payments.AsRefusal(err)

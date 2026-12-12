@@ -96,11 +96,11 @@ pay := app.NewPayments(db, provider, secrets) // secrets: a marketplace's notifi
 worker, err := payflow.Start(pool, pay,
     payflow.Config{ExecutorID: "payments-0", Control: operatorDB})
 defer worker.Close()
-delivery, err := worker.Notify(ctx, tenant, body, signature) // a notification of the provider
+delivery, err := pay.Notify(ctx, tenant, body, signature) // a notification; wakes the workflow
 
 // the same over HTTP; the marketplace is chosen by the host name
 api := httpapi.New(httpapi.Config{App: a, Tenant: httpapi.Hosts(shops), Timeout: 5 * time.Second,
-    Notifications: worker, Buyer: signedInBuyer})
+    Notifications: pay, Buyer: signedInBuyer})
 err = httpapi.NewServer(":8080", api).ListenAndServe()
 // GET /v1/search?q=phone&opt.os=ios&range.storage_gb=128..&sort=price_asc
 // GET /v1/products/{id}

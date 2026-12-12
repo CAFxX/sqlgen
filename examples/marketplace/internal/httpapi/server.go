@@ -54,8 +54,8 @@ func Hosts(tenants map[string]platform.TenantID) TenantResolver {
 // own, which the deployment brings.
 type BuyerResolver func(*http.Request) (int64, bool)
 
-// Notifications takes what the payment provider delivers: app.Payments, or payflow.Worker, which
-// also wakes the payment's workflow. It must verify the signature before it reads anything else of
+// Notifications takes what the payment provider delivers: app.Payments, which also wakes the
+// payment's workflow. It must verify the signature before it reads anything else of
 // the body, and change only what belongs to the tenant whose secret signed.
 type Notifications interface {
 	Notify(ctx context.Context, tenant platform.TenantID, body []byte,

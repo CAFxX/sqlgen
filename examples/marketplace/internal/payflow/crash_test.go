@@ -172,11 +172,6 @@ type advancing struct {
 	Payments // not reconciled: the workers here have no control plane
 }
 
-func (a advancing) Notify(ctx context.Context, tenant platform.TenantID, body []byte,
-	signature string) (payments.Delivery, error) {
-	return a.m.pay.Notify(ctx, tenant, body, signature)
-}
-
 // Begin has no points: it reads, and asks nothing.
 func (a advancing) Begin(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (payments.WorkItem, error) {
