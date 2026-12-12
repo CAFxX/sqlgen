@@ -464,6 +464,7 @@ func TestMySQLShapeMatrix(t *testing.T) {
 										}
 									}
 								}
+								checkNamedEquivalent(t, name, ops, MySQLRenderOptions{Flavor: fl, InTx: inTx})
 							}
 						}
 					}

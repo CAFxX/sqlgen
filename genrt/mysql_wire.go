@@ -370,6 +370,26 @@ type mysqlArgs struct {
 	fl   *MySQLFlavor
 	args []any
 	err  error
+	// placeholders: the statement is rendered to be prepared, with a '?' where a value goes; bind collects the
+	// values in the order of the '?' (an argument, a forwarded value's *argRef, a condition's literal).
+	placeholders bool
+	bind         []any
+}
+
+// writeValue writes v, a value that normalize returned (or an *argRef), as a literal or, when the statement is
+// rendered to be prepared, as a placeholder bound to it.
+func (st *mysqlArgs) writeValue(b *strings.Builder, v any) {
+	if st.placeholders {
+		st.bind = append(st.bind, v)
+		b.WriteByte('?')
+		return
+	}
+	if r, ok := v.(*argRef); ok {
+		b.WriteString("@sqlgen_v")
+		b.WriteString(strconv.Itoa(r.id))
+		return
+	}
+	st.fl.writeLiteral(b, v)
 }
 
 // mysqlCursor is the MySQL-flavor part of a streamCursor.
@@ -407,12 +427,7 @@ func (m *mysqlCursor) writeArg(b *strings.Builder, idx int) {
 		}
 		return // the error discards the text
 	}
-	if r, ok := m.st.args[idx-1].(*argRef); ok {
-		b.WriteString("@sqlgen_v")
-		b.WriteString(strconv.Itoa(r.id))
-		return
-	}
-	m.st.fl.writeLiteral(b, m.st.args[idx-1])
+	m.st.writeValue(b, m.st.args[idx-1])
 }
 
 func (m *mysqlCursor) writeGates(b *strings.Builder, gates []BranchGate, numBuf []byte) {
@@ -475,6 +490,24 @@ type MySQLRenderOptions struct {
 	// TxOpts are the isolation level and read-only mode of the transaction the batch begins (own
 	// transaction only).
 	TxOpts *sql.TxOptions
+	// Preparer, when set, is asked for every hot operation (PipelineOp.Prepare > 0), in the order of the batch,
+	// whether and under which name the operation runs as a statement prepared on the connection. nil: every
+	// statement is sent with its values as literals.
+	Preparer MySQLPreparer
+}
+
+// MySQLPreparer keeps the statements a connection holds prepared for its batches (MySQLRenderOptions.Preparer).
+//
+// Plan is called once per hot operation of the batch being rendered, in the order of its text, with the operation's
+// index, its statement text (a placeholder '?' for every value) and the most statements the connection may keep
+// (PipelineOp.Prepare). It returns the statement's name, a plain identifier, and whether the batch prepares text
+// under it (PREPARE name FROM 'text', right before its EXECUTE). It must answer prepare false only for a name under
+// which the server holds exactly text when the EXECUTE runs: one the connection prepared with text and still holds,
+// or one the same batch prepares with text earlier on and does not prepare again before. ok false runs the operation
+// with its values as literals. The batch prepares and executes in its text order, and stops at the first statement
+// that fails: what the server ran is known from where the batch stopped (StatementAt).
+type MySQLPreparer interface {
+	Plan(op int, text string, limit int) (name string, prepare, ok bool)
 }
 
 // mysqlAutocommitCheck fails (1242, a subquery of two rows) in a session with autocommit off, and does nothing
@@ -515,7 +548,8 @@ type MySQLBatch struct {
 	nOps     int
 	own      bool // the batch begins and ends its own transaction
 	sets     []int
-	flags    []uint8 // per operation: opTrim, opSavepoint
+	flags    []uint8 // per operation: opTrim, opSavepoint, opTrimVal, opNamed
+	stmtAt   []int   // per operation: where its statement begins in SQL (StatementAt)
 	extra    []uint8 // per operation (nil when none): hidden condition columns after the result's own
 	prepared bool    // the end of the batch is a server-side prepared statement (sqlgen_s)
 	resetsID bool    // an operation sets LAST_INSERT_ID() to mysqlNoID around its statement (writeLastIDReset)
@@ -546,7 +580,17 @@ const (
 	opTrim      uint8 = 1 << iota // the result set has the RETURNING counter as an extra column
 	opSavepoint                   // a savepoint is taken right before the operation
 	opTrimVal                     // the result set has a forwarded value's assignment as an extra column
+	opNamed                       // the statement runs prepared on the connection (MySQLRenderOptions.Preparer)
 )
+
+// Named reports whether operation i runs as a statement prepared on the connection (MySQLPreparer): its PREPARE,
+// if any, and its EXECUTE are where the literal statement would be.
+func (m *MySQLBatch) Named(i int) bool { return m.flags[i]&opNamed != 0 }
+
+// StatementAt returns where operation i's statement (or its PREPARE, SET of the values and EXECUTE) begins in SQL.
+// Everything of the operation ahead of it has run when the batch stops there, and nothing of it: a batch rendered
+// again without a preparer goes on from that point of its own text with the same effect as this one's.
+func (m *MySQLBatch) StatementAt(i int) int { return m.stmtAt[i] }
 
 // ResultSetOps returns the indices of the operations whose rows the server returns, in the order of the
 // result sets that carry them. The summary row (if HasSummary) is the result set after the last of them.
@@ -843,6 +887,7 @@ func (op *PipelineOp) mysqlNeedsCount() bool {
 
 type mysqlBatchRender struct {
 	b      strings.Builder
+	sb     strings.Builder // the text of a statement to prepare (statement)
 	o      *MySQLRenderOptions
 	ops    []PipelineOp
 	args   [][]any
@@ -937,6 +982,7 @@ func RenderMySQLBatch(ops []PipelineOp, o MySQLRenderOptions) (*MySQLBatch, erro
 			nOps:     len(ops),
 			own:      !o.InTx,
 			flags:    make([]uint8, len(ops)),
+			stmtAt:   make([]int, len(ops)),
 			batchNum: o.Batch,
 			firstSP:  -1,
 		},

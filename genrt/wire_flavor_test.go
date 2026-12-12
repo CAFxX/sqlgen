@@ -80,7 +80,7 @@ func (c *flavoredWireConn) WireFlavor() WireFlavor { return c.flavor }
 // Only a pipeliner of the PostgreSQL flavor gets op.SQL pre-rendered by the runtime.
 func TestPrerendersFollowsFlavor(t *testing.T) {
 	t.Parallel()
-	if !prerenders(&mockWireTxConn{}) {
+	if !prerenders(&mockConn{}) {
 		t.Fatal("a pipeliner without wireFlavored must be pre-rendered")
 	}
 	if !prerenders(&flavoredWireConn{flavor: WireFlavorPostgres}) {
