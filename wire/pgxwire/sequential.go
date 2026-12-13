@@ -116,8 +116,12 @@ func (c *conn) pgxArgs(ctx context.Context, args []driver.NamedValue) []driver.N
 	return append([]driver.NamedValue{{Value: pgx.QueryExecModeDescribeExec}}, args...)
 }
 
-// PrepareContext is pgx's. What the statement runs is not seen (appStmt).
+// PrepareContext is pgx's. What the statement runs is not seen (appStmt). In a transaction its BEGIN goes first: a
+// Parse the server rejects aborts the transaction, as it does on pgx's stdlib driver.
 func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
+	if err := c.sendBegin(ctx); err != nil {
+		return nil, err
+	}
 	st, err := c.Conn.PrepareContext(ctx, query)
 	if err != nil {
 		return nil, err

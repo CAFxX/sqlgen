@@ -9,12 +9,15 @@ import (
 	"database/sql/driver"
 	"errors"
 	"io"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/wire"
 	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
@@ -222,6 +225,232 @@ func TestTransactionNeverRunsOutsideIt(t *testing.T) {
 		sameRows(t, k.rows(t, plain), []row{{1, 10}, {2, 20}, {3, 30}})
 		poolIdle(t, db)
 	})
+}
+
+// A failure of the first thing a transaction sends to pgx (a statement the server rejects as it parses it, one
+// prepared) happens inside the transaction, its BEGIN sent first: the transaction is aborted, the next statement
+// fails and the COMMIT rolls back, as on pgx's stdlib driver, which sends its BEGIN at BeginTx.
+func TestAFailureFirstAbortsTheTransaction(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e testEngine, _, plain *sql.DB) {
+		ctx := ctxT(t)
+		db, _ := onePool(t, e, 0)
+		const bad = "SELECT nosuchcol FROM nosuchtable"
+		firsts := map[string]func(tx *sql.Tx) error{
+			"PrepareContext": func(tx *sql.Tx) error {
+				st, err := tx.PrepareContext(ctx, bad)
+				if err == nil {
+					_ = st.Close()
+				}
+				return err
+			},
+			"ExecContext": func(tx *sql.Tx) error { _, err := tx.ExecContext(ctx, bad); return err },
+			"ExecContext with an argument": func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, bad+" WHERE nosuchcol = $1", 1)
+				return err
+			},
+			"QueryContext": func(tx *sql.Tx) error {
+				rows, err := tx.QueryContext(ctx, bad)
+				if err == nil {
+					err = rows.Close()
+				}
+				return err
+			},
+		}
+		// outcome is what the transaction answers: the code of the failure, of the next statement's, and the
+		// COMMIT's error.
+		type outcome struct {
+			first, next   string
+			commitRefused bool
+		}
+		on := func(pool *sql.DB, first func(tx *sql.Tx) error) (o outcome) {
+			tx, err := pool.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.first = pgCode(first(tx))
+			var one int
+			o.next = pgCode(tx.QueryRowContext(ctx, "SELECT 1").Scan(&one))
+			o.commitRefused = errors.Is(tx.Commit(), pgx.ErrTxCommitRollback)
+			return o
+		}
+		for name, first := range firsts {
+			want := on(plain, first)
+			if got := on(db, first); got != want {
+				t.Errorf("%s: %+v, pgx's stdlib driver %+v", name, got, want)
+			}
+			if !e.crdb && !e.yb && want != (outcome{"42P01", "25P02", true}) {
+				t.Errorf("%s: pgx's stdlib driver %+v", name, want)
+			}
+		}
+		poolIdle(t, db)
+	})
+}
+
+// Every entry point of a pgxwire connection that the application reaches while a transaction's BEGIN is still to be
+// sent, and what it sends: nothing, the BEGIN ahead of anything that runs (riding in the same write, or on its own
+// before what pgx runs), or what has no effect and cannot fail in a way the transaction would see (database/sql's
+// ping, a describe that only parses). CheckNamedValue and IsValid send nothing; ResetSession, which database/sql calls
+// only once the transaction ended, refuses one still open (TestTransactionStatesSendNothing); sql.Conn.Raw offers no
+// pgx connection (TestThePgxConnectionIsNotOffered).
+func TestEntryPointsWhileTheBeginIsPending(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
+		ctx := ctxT(t)
+		db, n := onePool(t, e, 0)
+		k := hotKV(t, shared, 256)
+		set := "UPDATE " + k.table + " SET v = v + 100 WHERE id = 1"
+		const (
+			nothing    = "nothing"
+			beginFirst = "the BEGIN first"
+			ping       = "an empty statement"
+			describe   = "a describe, nothing run"
+		)
+		// onConn runs entry in a transaction BeginTx began on a connection of db, recording what entry sends.
+		onConn := func(entry func(conn *sql.Conn, tx *sql.Tx) error) (sent []string, err error) {
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			prepared, err := conn.PrepareContext(ctx, set)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.Close()
+			tx, err := conn.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			sent = n.record(func() { err = entry(conn, tx) })
+			return sent, err
+		}
+		// inSqlgenTx runs entry in a transaction of InTx, recording what entry sends.
+		inSqlgenTx := func(entry func(tc *genrt.TxStmtCache) error) (sent []string, err error) {
+			_ = inTx(ctx, db, nil, func(tc *genrt.TxStmtCache) error {
+				sent = n.record(func() { err = entry(tc) })
+				return errCallback
+			})
+			return sent, err
+		}
+		raw := func(conn *sql.Conn, fn func(dc any) error) error { return conn.Raw(fn) }
+		entries := []struct {
+			name, want string
+			fails      bool
+			run        func() ([]string, error)
+		}{
+			{"PrepareContext", beginFirst, false, func() ([]string, error) {
+				return onConn(func(_ *sql.Conn, tx *sql.Tx) error {
+					st, err := tx.PrepareContext(ctx, set+" AND v >= 0") // not the one the connection holds
+					if err == nil {
+						err = st.Close()
+					}
+					return err
+				})
+			}},
+			{"ExecContext without arguments", beginFirst, false, func() ([]string, error) {
+				return onConn(func(_ *sql.Conn, tx *sql.Tx) error { _, err := tx.ExecContext(ctx, set); return err })
+			}},
+			{"ExecContext with an argument", beginFirst, false, func() ([]string, error) {
+				return onConn(func(_ *sql.Conn, tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, "UPDATE "+k.table+" SET v = v + $1 WHERE id = 1", 100)
+					return err
+				})
+			}},
+			{"QueryContext", beginFirst, false, func() ([]string, error) {
+				return onConn(func(_ *sql.Conn, tx *sql.Tx) error {
+					var v int64
+					return tx.QueryRowContext(ctx, set+" RETURNING v").Scan(&v)
+				})
+			}},
+			{"a statement prepared before, executed", beginFirst, false, func() ([]string, error) {
+				return onConn(func(conn *sql.Conn, tx *sql.Tx) error {
+					st, err := conn.PrepareContext(ctx, set) // the connection's statement: no Parse in the transaction
+					if err != nil {
+						return err
+					}
+					defer st.Close()
+					_, err = tx.StmtContext(ctx, st).ExecContext(ctx)
+					return err
+				})
+			}},
+			{"a statement prepared before, queried", beginFirst, false, func() ([]string, error) {
+				return onConn(func(conn *sql.Conn, tx *sql.Tx) error {
+					st, err := conn.PrepareContext(ctx, set+" RETURNING v")
+					if err != nil {
+						return err
+					}
+					defer st.Close()
+					var v int64
+					return tx.StmtContext(ctx, st).QueryRowContext(ctx).Scan(&v)
+				})
+			}},
+			{"Ping", ping, false, func() ([]string, error) {
+				return onConn(func(conn *sql.Conn, _ *sql.Tx) error { return conn.PingContext(ctx) })
+			}},
+			{"DescribeParams", describe, false, func() ([]string, error) {
+				return onConn(func(conn *sql.Conn, _ *sql.Tx) error {
+					return raw(conn, func(dc any) error {
+						_, err := dc.(wire.ParamDescriber).DescribeParams(ctx, []string{set + " AND v = $1"})
+						return err
+					})
+				})
+			}},
+			{"ExecTxPipeline", nothing, true, func() ([]string, error) {
+				return onConn(func(conn *sql.Conn, _ *sql.Tx) error {
+					return raw(conn, func(dc any) error {
+						return dc.(wire.TxPipeliner).ExecTxPipeline(ctx, nil, []genrt.PipelineOp{{SQL: set}})
+					})
+				})
+			}},
+			{"Commit", nothing, false, func() ([]string, error) {
+				return onConn(func(_ *sql.Conn, tx *sql.Tx) error { return tx.Commit() })
+			}},
+			{"Rollback", nothing, false, func() ([]string, error) {
+				return onConn(func(_ *sql.Conn, tx *sql.Tx) error { return tx.Rollback() })
+			}},
+			{"a statement of sqlgen's", beginFirst, false, func() ([]string, error) {
+				return inSqlgenTx(func(tc *genrt.TxStmtCache) error { return k.seqUpd(ctx, db, tc, 100, 1) })
+			}},
+			{"a pipeline", beginFirst, false, func() ([]string, error) {
+				return inSqlgenTx(func(tc *genrt.TxStmtCache) error {
+					return k.run(ctx, db, tc, func(p *genrt.Pipeline) { k.Upd(p, 100, 1) })
+				})
+			}},
+		}
+		for _, entry := range entries {
+			sent, err := entry.run()
+			if (err != nil) != entry.fails {
+				t.Errorf("%s: %v", entry.name, err)
+			}
+			if got := sentKind(sent); got != entry.want {
+				t.Errorf("%s sent %s, want %s: %q", entry.name, got, entry.want, sent)
+			}
+		}
+		sameRows(t, k.rows(t, shared), []row{{1, 10}, {2, 20}, {3, 30}})
+		poolIdle(t, db)
+	})
+}
+
+// sentKind classifies the messages a call sent while a transaction's BEGIN was pending (sentMessages): what runs
+// (a simple Query, an Execute) or binds a statement held before must come after a BEGIN.
+func sentKind(sent []string) string {
+	if len(sent) == 0 {
+		return "nothing"
+	}
+	if slices.Equal(sent, []string{"Q --"}) {
+		return "an empty statement"
+	}
+	for _, m := range sent {
+		switch {
+		case m == "Q BEGIN" || m == "P BEGIN":
+			return "the BEGIN first"
+		case m == "E" || m == "B" || strings.HasPrefix(m, "Q "):
+			return "something run before the BEGIN"
+		}
+	}
+	return "a describe, nothing run"
 }
 
 // A context that ends between BeginTx and the first statement sends nothing: the statement fails with the context's
@@ -461,6 +690,37 @@ func TestBeginThatRodeFails(t *testing.T) {
 	}
 	if q, s := backend.queries.Load(), backend.syncs.Load(); q != 0 || s != 1 {
 		t.Fatalf("%d queries, %d Syncs", q, s)
+	}
+}
+
+// A pipeline of Try blocks whose riding BEGIN fails runs nothing outside a transaction: its first segment stops at
+// the BEGIN, and every later one starts with a ROLLBACK TO SAVEPOINT that fails outside a transaction block
+// (genrt/try_wire.go), before anything of the segment runs.
+func TestBeginThatRodeFailsBeforeTryBlocks(t *testing.T) {
+	t.Parallel()
+	backend := failingBegin("23505")
+	backend.blocks = true
+	db, cache := backend.pool(t, true)
+	ctx := ctxT(t)
+	same := func(p *genrt.Pipeline) *genrt.Pipeline { return p }
+	err := inTx(ctx, db, nil, func(tc *genrt.TxStmtCache) error {
+		p := genrt.NewPipeline(ctx, db, cache, tc, true, genrt.EnginePostgres)
+		queueInsert(p)
+		genrt.QueueTry(p, func(p *genrt.Pipeline) {
+			queueInsert(p)
+			p.Abort(errCallback)
+		}, same).Else(func(p *genrt.Pipeline) {
+			queueInsert(p)
+			genrt.QueueTry(p, queueInsert, same).Else(queueInsert)
+		})
+		queueInsert(p)
+		return p.Flush()
+	})
+	if pgCode(err) != "23505" {
+		t.Fatal(err)
+	}
+	if out, s := backend.outside.Load(), backend.syncs.Load(); out != 0 || s < 2 || backend.commits.Load() != 0 {
+		t.Fatalf("%d statements run outside a transaction, %d Syncs, %d commits", out, s, backend.commits.Load())
 	}
 }
 

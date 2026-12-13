@@ -42,11 +42,16 @@ type fakeBackend struct {
 	// failing is the first word of the statement that fails, with SQLSTATE failingCode, ahead of the COMMIT ("":
 	// none). The server then skips to the next Sync, and answers a COMMIT of the aborted transaction with ROLLBACK.
 	failing, failingCode string
-	cockroach            bool         // announces itself as CockroachDB
-	commits              atomic.Int64 // COMMITs answered with the tag COMMIT that ended a transaction
-	rollbacks            atomic.Int64 // ROLLBACKs received
-	syncs                atomic.Int64 // Syncs received
-	queries              atomic.Int64 // simple-protocol queries received
+	cockroach            bool // announces itself as CockroachDB
+	// blocks answers a savepoint statement outside a transaction block with an error, as PostgreSQL does.
+	blocks bool
+	// outside counts the statements of the extended protocol run outside a transaction block, but for those that
+	// start or end one.
+	outside   atomic.Int64
+	commits   atomic.Int64 // COMMITs answered with the tag COMMIT that ended a transaction
+	rollbacks atomic.Int64 // ROLLBACKs received
+	syncs     atomic.Int64 // Syncs received
+	queries   atomic.Int64 // simple-protocol queries received
 }
 
 // healthy is the severity of a commitFault under which nothing fails.
@@ -161,6 +166,11 @@ func (f *fakeBackend) serve(c net.Conn) error {
 				be.Send(&pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: f.failingCode,
 					Message: "scripted failure of " + word})
 				skip, aborted = true, inTx
+			case f.blocks && !inTx && (word == "SAVEPOINT" || word == "RELEASE" ||
+				strings.HasPrefix(last, "ROLLBACK TO")):
+				be.Send(&pgproto3.ErrorResponse{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "25P01",
+					Message: word + " can only be used in transaction blocks"})
+				skip = true
 			case word == "COMMIT" && (aborted || !inTx):
 				if f.fault == (commitFault{}) {
 					return nil // the connection is lost before the answer
@@ -176,8 +186,11 @@ func (f *fakeBackend) serve(c net.Conn) error {
 				commit()
 				skip = !f.fault.answered // the failure takes the place of the answer
 			default:
-				if word == "BEGIN" {
+				switch {
+				case word == "BEGIN":
 					inTx = true
+				case !inTx && word != "ROLLBACK":
+					f.outside.Add(1)
 				}
 				if word == "INSERT" {
 					word = "INSERT 0 1"

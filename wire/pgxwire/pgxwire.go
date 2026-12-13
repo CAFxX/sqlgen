@@ -5,7 +5,7 @@
 // statements, and for PipelineTx and standalone flushes also BEGIN and COMMIT, to the server in ONE
 // network round-trip (one write). sqlgen's sequential calls run the same way, each in one round trip, a hot
 // statement prepared in it (sequential.go). A transaction database/sql begins sends its BEGIN in the write of its
-// first statement (tx.go). Everything else (the application's own SQL, COPY, LISTEN, a transaction's COMMIT)
+// first statement (tx.go). Everything else (the application's own SQL, a transaction's COMMIT)
 // behaves exactly as with pgx's stdlib driver. See the sqlgen DOCS.md, section 3.4, for when that path is taken and
 // how to verify it.
 //
