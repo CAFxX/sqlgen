@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 
+	"github.com/CAFxX/sqlgen/wire"
 	"github.com/CAFxX/sqlgen/wire/pgxwire"
 )
 
@@ -367,14 +368,14 @@ func TestServerClosedIdleConnectionIsReplaced(t *testing.T) {
 	}
 }
 
-// OpenDBConfig keeps DefaultMaxIdleConns connections idle: the ones a burst opened beyond that are closed.
+// OpenDBConfig keeps wire.DefaultMaxIdleConns connections idle: the ones a burst opened beyond that are closed.
 func TestOpenDBKeepsIdleConnections(t *testing.T) {
 	t.Parallel()
 	b := &idleBackend{}
 	db, _ := b.start(t, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	keep := pgxwire.DefaultMaxIdleConns()
+	keep := wire.DefaultMaxIdleConns()
 	if keep < 4 {
 		t.Fatalf("DefaultMaxIdleConns %d, want at least 4", keep)
 	}
