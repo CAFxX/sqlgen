@@ -472,11 +472,11 @@ schema `dbos` of the same database, which is what lets a checkout enqueue one in
 `bootstrap.Migrate` runs DBOS's own migrations (`dbos.Migrate`, as the owner) before the modules', and the application
 launches it without migrating. What that installs is third-party infrastructure, not part of the example's rules, and
 includes stored code: the plpgsql functions `dbos.enqueue_workflow` (which the checkout calls) and
-`dbos.send_message`, and a trigger with its function on `dbos.notifications` (`TestMigrationsStoreNoCode` lists
-exactly these, so anything more fails). DBOS would grant an application role every privilege on every table of the
-schema; the example grants instead what a checkout and a worker use (`bootstrap/migrations/001_dbos_grants.sql`,
-pinned by `TestWhatTheApplicationMayDoWithDBOS`; each was found necessary by revoking it), nothing to `PUBLIC` or the
-operator. A DBOS upgrade is a deliberate change that may need a grant.
+`dbos.send_message` (which a notification calls), and a trigger with its function on `dbos.notifications`
+(`TestMigrationsStoreNoCode` lists exactly these, so anything more fails). DBOS would grant an application role every
+privilege on every table of the schema; the example grants instead what a checkout, a notification and a worker use
+(`bootstrap/migrations/001_dbos_grants.sql`, pinned by `TestWhatTheApplicationMayDoWithDBOS`; each was found necessary
+by revoking it), nothing to `PUBLIC` or the operator. A DBOS upgrade is a deliberate change that may need a grant.
 
 ### What the database guarantees
 
@@ -893,9 +893,15 @@ other and themselves and are safe to repeat:
   out it is voided instead. A capturing one is captured, so money is taken only for units that are the order's to
   keep.
 - `app.Payments.Notify`, a provider's notification: HMAC-SHA256 over the raw bytes, then one round trip that keeps
-  the event once, applies it if the payment can still take it, says what came of it and does what follows. The whole
-  delivery is a `p.Try` block (a repeat is refused by the inbox's key and rolled back), and the change is a block
-  inside it (a stale or ill-fitting one is undone while the notification is kept).
+  the event once, applies it if the payment can still take it, says what came of it, does what follows and wakes the
+  payment's workflow. The whole delivery is a `p.Try` block (a repeat is refused by the inbox's key and rolled back),
+  and the change is a block inside it (a stale or ill-fitting one is undone while the notification is kept). A change
+  that a module refuses for what it means for the order (`settling.refused`, decided in SQL) aborts the delivery's
+  block too: nothing of the notification is kept, the provider is answered with the error, and its redelivery tries
+  the change again instead of finding the event received. The wake-up is `payments.Ops.Wake`: DBOS's
+  `dbos.send_message` in the same transaction, for a notification classified `applied`, keyed by the event, to the
+  workflow's row locked first (`FOR KEY SHARE`), so that a workflow that does not exist, or is deleted meanwhile, is
+  not sent a message (DBOS would raise a foreign key violation) and the notification is handled all the same.
 
 What a state means is in one function, `queueChange`, queued in the transaction of the change: `captured` makes the
 order paid, posts the money to the ledger (below) and opens the shipments (7.12); `declined`, `expired`, `voided` and
@@ -959,11 +965,12 @@ final or waiting, for the provider (`authorization_pending`: retrieve), for time
 checkout is captured in one step, the read and three attempts (DBOS: 18 round trips), and a pending authorization goes
 to its wait without a step that asks at once what was just answered. The workflow returns when the payment is final;
 otherwise it waits (`dbos.Recv`, a durable wait) 1s, doubling to 15m, from 1s again after a step that moved the
-payment, cut short when the payment window ends or when a notification arrives. `payflow.Worker.Notify` is
-`app.Payments.Notify` followed, for a notification that moved the payment, by a durable message to its workflow, best
-effort: a lost one delays the workflow to the end of its wait. What a state means stays in `queueChange`: the workflow
-writes nothing of its own to the application's tables. It is not DBOS's transactional step (`RunAsTransaction`, which
-cannot run sqlgen's statements: DOGFOOD D1) that makes this safe, but that `Attempt` may be repeated.
+payment, cut short when the payment window ends or when a notification arrives: `app.Payments.Notify` sends the
+workflow a durable message (`payments.Topic`) in the transaction that applies the notification, so the message is
+sent exactly when the payment moved, and costs DBOS's pool nothing. What a state means stays in `queueChange`: the
+workflow writes nothing of its own to the application's tables. It is not DBOS's transactional step
+(`RunAsTransaction`, which cannot run sqlgen's statements: DOGFOOD D1) that makes this safe, but that `Attempt` may be
+repeated.
 
 **Guaranteed**, given a provider that keeps its contract (idempotency keys, a final void):
 
@@ -1063,8 +1070,9 @@ looked for (stages 5 and 6).
   (at most 16 KiB) is read as bytes and nothing is made of them until their HMAC under **that marketplace's** secret
   matches the `Payment-Signature` header, so a refusal costs no round trip and a sender reaches only the marketplace
   whose secret it holds (which must therefore differ between marketplaces). 200 with the outcome for everything
-  handled, repeats included; 401, 400, 413 for what will not be handled; 500 or 503 to be delivered again. With a
-  `payflow.Worker` as `Config.Notifications` it also wakes the workflow.
+  handled, repeats included; 401, 400, 413 for what will not be handled; 500 or 503 to be delivered again (of which a
+  change refused by what it means for the order, kept nowhere so that the redelivery tries it again). It also wakes
+  the payment's workflow, which may or may not exist.
 - `GET /v1/payments/{id}` is the buyer's: status, amount, currency, in one round trip. Another buyer's, another
   marketplace's and an unknown one are the same 404. Who the buyer is comes from `Config.Buyer`, the deployment's
   authentication: the example has none, and without one the endpoint is not served.

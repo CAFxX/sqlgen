@@ -51,11 +51,11 @@ func (n Notification) Status() Status { return n.status }
 // Amount is the money the provider says the payment's state is about.
 func (n Notification) Amount() orders.Money { return n.amount }
 
-// Change is the move of the payment the notification asks for.
-func (n Notification) Change(provider string) Change {
-	return Change{Payment: n.payment, To: n.status, Provider: provider,
-		ProviderPayment: n.providerPayment, Notification: n.id}
-}
+// Payment is the payment the notification is about.
+func (n Notification) Payment() platform.PublicID { return n.payment }
+
+// ProviderPayment is the provider's id of the payment.
+func (n Notification) ProviderPayment() string { return n.providerPayment }
 
 // token is what a provider's ids may be: 1 to 255 printable ASCII characters.
 var token = regexp.MustCompile(`^[!-~]{1,255}$`)

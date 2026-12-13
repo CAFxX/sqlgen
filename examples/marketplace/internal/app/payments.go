@@ -212,8 +212,7 @@ func (s *Payments) apply(ctx context.Context, item payments.WorkItem,
 	)
 	if err := s.db.Write(ctx, item.Tenant, func(p *sqlgen.Pipeline) error {
 		ops := payments.In(p, item.Tenant)
-		decided = settle(p, item.Tenant, ops.Observe(item.Payment, a), payments.Change{
-			Payment: item.Payment, Provider: a.Provider, ProviderPayment: a.Report.ID})
+		decided = settle(p, item.Tenant, ops.Observe(item.Payment, a))
 		after = ops.Payment(item.Payment)
 		return nil
 	}); err != nil {
@@ -254,45 +253,51 @@ var arms = [...]struct {
 type settling struct {
 	chain *sqlgen.IfChain[*sqlgen.Pipeline]        // which arm's condition holds (no operations)
 	moves [len(arms)]*sqlgen.Try[*sqlgen.Pipeline] // each move, in its block
+	// refused holds, after the moves, when the arm's move was undone by what it means for the
+	// order: a refusal of a module (verdict says which).
+	refused sqlgen.PipelineCond
 }
 
 // errOtherArm undoes the block of a move whose arm is not the answer's.
 var errOtherArm = errors.New("app: the answer means another move")
 
 // settle queues every outcome of the answer the payment was seen with: the arm whose condition
-// holds makes its move with what it means for the order (queueChange), made of c, and the block of
-// every other move undoes itself. (A move is a block rather than an If arm because its statements
+// holds makes its move with what it means for the order (queueChange), and the block of every
+// other move undoes itself. (A move is a block rather than an If arm because its statements
 // write in data-modifying CTEs, which no gate can hold back on the single-round-trip path.) The
 // capture begins in its block too: when the order's stock is no longer held for it, nothing of it
 // stays, and the payment is to be given up instead.
-func settle(p *sqlgen.Pipeline, tenant platform.TenantID, seen payments.Seen,
-	c payments.Change) settling {
+func settle(p *sqlgen.Pipeline, tenant platform.TenantID, seen payments.Observation) settling {
 	var s settling
-	s.chain = p.If(arms[0].holds(seen), nil)
+	s.chain = p.If(arms[0].holds(seen.Seen), nil)
 	for _, a := range arms[1:] {
-		s.chain = s.chain.ElseIf(a.holds(seen), nil)
+		s.chain = s.chain.ElseIf(a.holds(seen.Seen), nil)
 	}
-	earlier := arms[0].holds(seen)
+	earlier := arms[0].holds(seen.Seen)
+	var refusals []sqlgen.PipelineCond
 	for i, a := range arms[1:] {
-		holds := a.holds(seen)
+		holds := a.holds(seen.Seen)
 		if a.to != "" {
-			s.moves[i+1] = move(p, tenant, holds.And(earlier.Not()), a.to, c)
+			taken := holds.And(earlier.Not())
+			s.moves[i+1] = move(p, tenant, taken, a.to, seen)
+			refusals = append(refusals, taken.And(s.moves[i+1].RolledBack()))
 		}
 		earlier = earlier.Or(holds)
+	}
+	s.refused = refusals[0]
+	for _, r := range refusals[1:] {
+		s.refused = s.refused.Or(r)
 	}
 	return s
 }
 
-// move queues the block of the move of c's payment to the state, which undoes itself unless taken.
+// move queues the block of the move of the observed payment to the state, which undoes itself
+// unless taken.
 func move(p *sqlgen.Pipeline, tenant platform.TenantID, taken sqlgen.PipelineCond,
-	to payments.Status, c payments.Change) *sqlgen.Try[*sqlgen.Pipeline] {
-	c.To = to
-	if to == payments.Capturing { // the payment has its provider and provider payment
-		c.Provider, c.ProviderPayment = "", ""
-	}
+	to payments.Status, seen payments.Observation) *sqlgen.Try[*sqlgen.Pipeline] {
 	return p.Try(func(p *sqlgen.Pipeline) {
 		p.If(taken.Not(), func(p *sqlgen.Pipeline) { p.Abort(errOtherArm) })
-		queueChange(p, tenant, c)
+		queueChange(p, tenant, seen, to)
 	})
 }
 
@@ -317,9 +322,24 @@ func (s settling) verdict() (verdict, error) {
 	return unconfirmed, nil
 }
 
-// queueChange queues a change of a payment and what it means for the order, in the module order of
-// the checkout's locks (the coupon before the stock). This is the one place that says what a state
-// does:
+// refusal is the error of the move that was taken and refused (settling.refused held), which a
+// block around the moves that was rolled back keeps: every other move undid itself as another
+// arm's.
+func (s settling) refusal() error {
+	for i, m := range s.moves {
+		if m == nil {
+			continue
+		}
+		if err := m.Err(); err != nil && !errors.Is(err, errOtherArm) {
+			return fmt.Errorf("app: the move to %s: %w", arms[i].to, err)
+		}
+	}
+	return fmt.Errorf("%w, and no move says why", errRefused)
+}
+
+// queueChange queues the move of the observed payment to the state and what it means for the
+// order, in the module order of the checkout's locks (the coupon before the stock). This is the one
+// place that says what a state does:
 //
 //   - capturing confirms the order's reservations, as many as it has items (counted in the
 //     pipeline), which then do not expire;
@@ -333,18 +353,20 @@ func (s settling) verdict() (verdict, error) {
 //
 // The change itself is what makes all of it happen once: it leaves a state that is never entered
 // again.
-func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, c payments.Change) {
-	payments.In(p, tenant).Move(c)
-	of := payments.CheckoutOf(tenant, c.Payment)
+func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, seen payments.Observation,
+	to payments.Status) {
+	payments.In(p, tenant).Move(seen, to)
+	id := seen.Payment()
+	of := payments.CheckoutOf(tenant, id)
 	switch {
-	case c.To == payments.Capturing:
+	case to == payments.Capturing:
 		items := orders.In(p, tenant).ItemCount(of)
 		inventory.In(p, tenant).Confirm(of, items.Arg())
-	case c.To == payments.Captured:
+	case to == payments.Captured:
 		orders.In(p, tenant).Conclude(of, orders.Paid)
-		ledger.In(p, tenant).PostCapture(c.Payment)
-		fulfillment.In(p, tenant).Open(payments.CaptureOf(tenant, c.Payment))
-	case c.To.Unpaid():
+		ledger.In(p, tenant).PostCapture(id)
+		fulfillment.In(p, tenant).Open(payments.CaptureOf(tenant, id))
+	case to.Unpaid():
 		pricing.In(p, tenant).Unredeem(of)
 		inventory.In(p, tenant).Release(of, inventory.EverySeller)
 		orders.In(p, tenant).Conclude(of, orders.Canceled)
@@ -450,12 +472,19 @@ func (a *App) Payment(ctx context.Context, tenant platform.TenantID, buyer int64
 	return in, err
 }
 
+// errRefused undoes the record of a notification whose move was refused by what it means for the
+// order (settling.refused).
+var errRefused = errors.New("app: the move the notification asks for was refused")
+
 // Notify handles one delivery of a provider's notification, in one transaction and one round trip:
 // it verifies the signature (payments.ErrSignature, payments.ErrNotification: nothing is stored),
-// records the event once, and settles it as an answer of the provider (settle): the move it asks
-// for, if the payment can still take it, with what that means for the order. The delivery says
-// what came of it; every outcome, a repeat and a rejection included, is a delivery handled (an
-// error is for the provider to deliver again).
+// records the event once, settles it as an answer of the provider (settle): the move it asks for,
+// if the payment can still take it, with what that means for the order, and wakes the payment's
+// workflow when it moved the payment (payments.Ops.Wake: a payment without one is not woken, and
+// is still moved). The delivery says what came of it; every outcome, a repeat and a rejection
+// included, is a delivery handled. An error is for the provider to deliver again: a move refused
+// by what it means for the order (a module's refusal) leaves no record of the notification, so
+// that a redelivery tries the move again.
 //
 // A notification changes the payment without asking the provider: its signature is its authority.
 func (s *Payments) Notify(ctx context.Context, tenant platform.TenantID, body []byte,
@@ -474,8 +503,10 @@ func (s *Payments) Notify(ctx context.Context, tenant platform.TenantID, body []
 		received = p.Try(func(p *sqlgen.Pipeline) {
 			ops := payments.In(p, tenant)
 			ops.Receive(name, n)
-			settled = settle(p, tenant, ops.ObserveNotification(name, n), n.Change(name))
+			settled = settle(p, tenant, ops.ObserveNotification(name, n))
+			p.If(settled.refused, func(p *sqlgen.Pipeline) { p.Abort(errRefused) })
 			ops.Classify(name, n)
+			ops.Wake(name, n)
 		})
 		came = payments.In(p, tenant).Delivery(name, n)
 		return nil
@@ -483,18 +514,19 @@ func (s *Payments) Notify(ctx context.Context, tenant platform.TenantID, body []
 	if err != nil {
 		return payments.Delivery{}, err
 	}
-	duplicate := false
-	if err := received.Err(); err != nil {
-		if r, _ := payments.AsRefusal(err); r != payments.Duplicate {
-			return payments.Delivery{}, err
-		}
-		duplicate = true
-	} else if _, err := settled.verdict(); err != nil {
-		return payments.Delivery{}, err // the move was refused by what it means for the order
+	err = received.Err()
+	switch r, _ := payments.AsRefusal(err); {
+	case err == nil:
+		return came.Get()
+	case r == payments.Duplicate:
+		d, err := came.Get()
+		d.Duplicate = true
+		return d, err
+	case errors.Is(err, errRefused): // the database found the move refused (settling.refused)
+		return payments.Delivery{}, settled.refusal()
+	default:
+		return payments.Delivery{}, err
 	}
-	d, err := came.Get()
-	d.Duplicate = duplicate
-	return d, err
 }
 
 // free is the provider of an order that costs nothing: its payment passes the same states, and

@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[5]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[6]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([5]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([6]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -2338,6 +2338,91 @@ func (pl *Pipeline) Classify(tenantID int64, provider string, event string) *sql
 	return (*sqlgen.ExecFuture)(fut)
 }
 
+type paramsWake struct {
+	TenantID int64
+	Provider string
+	Event    string
+	Topic    string
+}
+
+var descWake = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "Wake",
+	Package:   "paymentsdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "WITH w AS MATERIALIZED (\n  SELECT s.workflow_uuid, n.provider_event_id\n  FROM payments.inbox n\n  JOIN dbos.workflow_status s ON s.workflow_uuid = 'pay:' || n.tenant_id || ':' || n.payment\n  WHERE n.tenant_id = $1 AND n.provider = $2\n    AND n.provider_event_id = $3 AND n.outcome = 'applied'\n  FOR KEY SHARE OF s\n)\nSELECT dbos.send_message(w.workflow_uuid, to_json(w.provider_event_id), $4,\n         w.workflow_uuid || ':' || w.provider_event_id)\nFROM w",
+	Segments:  []string{"WITH w AS MATERIALIZED (\n  SELECT s.workflow_uuid, n.provider_event_id\n  FROM payments.inbox n\n  JOIN dbos.workflow_status s ON s.workflow_uuid = 'pay:' || n.tenant_id || ':' || n.payment\n  WHERE n.tenant_id = ", " AND n.provider = ", "\n    AND n.provider_event_id = ", " AND n.outcome = 'applied'\n  FOR KEY SHARE OF s\n)\nSELECT dbos.send_message(w.workflow_uuid, to_json(w.provider_event_id), ", ",\n         w.workflow_uuid || ':' || w.provider_event_id)\n", "FROM w", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+})
+
+func expandWakeParams(dst *[]any, dialect genrt.Dialect, p paramsWake) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Provider)
+	*dst = append(*dst, p.Event)
+	*dst = append(*dst, p.Topic)
+	return nil
+}
+
+func computeWakeKey(p paramsWake) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 8
+	vk := genrt.MakeVariantKey(descWake.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func (q *Queries) Wake(ctx context.Context, tenantID int64, provider string, event string, topic string) (sql.Result, error) {
+	p := paramsWake{
+		TenantID: tenantID,
+		Provider: provider,
+		Event:    event,
+		Topic:    topic,
+	}
+	vk, colMask, flagMask, approxArgs := computeWakeKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandWakeParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descWake.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descWake, &in, (*argBuf)...)
+}
+
+func (pl *Pipeline) Wake(tenantID int64, provider string, event string, topic string) *sqlgen.ExecFuture {
+	p := paramsWake{
+		TenantID: tenantID,
+		Provider: provider,
+		Event:    event,
+		Topic:    topic,
+	}
+	vk, colMask, flagMask, approxArgs := computeWakeKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandWakeParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[4]
+	}
+	fut := pl.p.QueueExec(descWake.StmtID, descWake, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
 // DeliveryOfCols selects output columns of DeliveryOf: OR the DeliveryOfCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // sqlgen.ErrInvalidArgument.
@@ -2467,7 +2552,7 @@ func (q *Queries) DeliveryOf(ctx context.Context, tenantID int64, provider strin
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descDeliveryOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[4]), sqlDialect, descDeliveryOf, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descDeliveryOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descDeliveryOf, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2495,7 +2580,7 @@ func (pl *Pipeline) DeliveryOf(tenantID int64, provider string, event string, se
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := genrt.QueueRow(pl.p, descDeliveryOf.StmtID, descDeliveryOf, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *DeliveryRow) error { return scanDeliveryOfRow(rs, dst, colMask) },

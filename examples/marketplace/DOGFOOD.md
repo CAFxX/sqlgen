@@ -537,6 +537,9 @@ annotation types the Go argument, not the SQL parameter. `sqlgen-verify` reports
   the same way, so the use case has one path: read the order, else report what refused it.
 - Nested `p.Try` blocks made a webhook one round trip with no read before it: the outer block turns a repeat into an
   answer (the inbox's key refuses it), the inner one undoes a change the payment cannot take while the notification
-  stays, and the statements after them classify and read what came of it (`app.Payments.Notify`).
+  stays, and the statements after them classify, wake the workflow and read what came of it (`app.Payments.Notify`).
+  An inner block's `RolledBack()` in an `If` after it lets the server abort the outer block when the change was
+  refused; the futures of the rolled-back outer block keep each inner block's own error (`Try.Err`), but its `If`
+  chains forget which arm was taken, so the use case finds the refusal by its error, not by the chain.
 - `testpg.Rehearsal`: a write case that ends with `p.Abort` runs every statement and leaves the data as it was, so
   the plan test measures the checkout on the cart it reads, not on the closed cart it leaves.
