@@ -82,8 +82,9 @@ func (f hFixture) n(t *testing.T, db *sql.DB, id int) (n int64) {
 type hUse struct {
 	name string
 	run  func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error
-	// trips is the network round trips it costs on pgxwire and on mysqlwire once warm, for two rows.
-	trips int64
+	// trips is the network round trips it costs on pgxwire once warm, for two rows; myTrips on mysqlwire, where it
+	// differs (0: the same).
+	trips, myTrips int64
 }
 
 var hUses = []hUse{
@@ -105,8 +106,8 @@ var hUses = []hUse{
 			return nil
 		}, scopeRetry)
 	}},
-	// BEGIN, the batch, COMMIT; mysqlwire runs a batch inside a transaction statement by statement
-	{name: "InTx", trips: 3, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+	// the batch, which carries the BEGIN on pgxwire, and the COMMIT; mysqlwire sends START TRANSACTION on its own
+	{name: "InTx", trips: 2, myTrips: 3, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
 		return d.InTx(ctx, func(tx *sqlgen.Tx) error {
 			attempt()
 			return tx.Run(ctx, func(p *sqlgen.Pipeline) {
@@ -116,8 +117,8 @@ var hUses = []hUse{
 			})
 		}, scopeRetry)
 	}},
-	// the SAVEPOINT travels with the batch on pgxwire; the COMMIT covers its release
-	{name: "InTx nested", trips: 3, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
+	// the BEGIN and the SAVEPOINT travel with the batch on pgxwire; the COMMIT covers its release
+	{name: "InTx nested", trips: 2, myTrips: 3, run: func(ctx context.Context, d *sqlgen.DB, f hFixture, attempt func(), ids ...int) error {
 		return d.InTx(ctx, func(tx *sqlgen.Tx) error {
 			attempt()
 			return tx.InTx(ctx, func(in *sqlgen.Tx) error {
@@ -252,8 +253,12 @@ func TestRealEngineHandles(t *testing.T) {
 						t.Fatalf("%s: %v", u.name, err)
 					}
 				}
-				if cost != u.trips {
-					t.Errorf("%s: %d network round trips, want %d", u.name, cost, u.trips)
+				want := u.trips
+				if !e.isPG() && u.myTrips != 0 {
+					want = u.myTrips
+				}
+				if cost != want {
+					t.Errorf("%s: %d network round trips, want %d", u.name, cost, want)
 				}
 			}
 			if st := d.CacheStats(); st.WirePipelines == 0 {

@@ -104,7 +104,7 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 				p.AddScoreOne(1, 1)
 				p.InsertItem(1, 1, "dup", 0, "x")
 				return p.Flush()
-			}, duplicateKey, 3}, // the caller's BEGIN and ROLLBACK, and the batch
+			}, duplicateKey, 2}, // the batch, which carries the caller's BEGIN, and the ROLLBACK
 		}
 		for _, f := range failures {
 			before := turns.Load()

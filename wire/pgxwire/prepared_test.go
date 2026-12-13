@@ -25,8 +25,8 @@ import (
 )
 
 // wireCounter counts what a pool's connections write: the batches, and their bytes. A simple Query (the ping of
-// database/sql's session reset) does not count.
-type wireCounter struct{ writes, bytes atomic.Int64 }
+// database/sql's session reset) does not count, but in all, which counts every write.
+type wireCounter struct{ writes, bytes, all atomic.Int64 }
 
 type countedConn struct {
 	net.Conn
@@ -34,6 +34,7 @@ type countedConn struct {
 }
 
 func (c countedConn) Write(p []byte) (int, error) {
+	c.n.all.Add(1)
 	if len(p) > 0 && p[0] != 'Q' {
 		c.n.writes.Add(1)
 		c.n.bytes.Add(int64(len(p)))

@@ -582,7 +582,7 @@ func (f nestedFixture) serialization(t *testing.T, admin *sql.DB, d *sqlgen.DB, 
 }
 
 // nestedUses are the ways to write two rows, ids[0] and ids[1], through nested transactions, with the network
-// round trips each costs on pgxwire and on mysqlwire once warm.
+// round trips each costs on pgxwire once warm; on mysqlwire, whose START TRANSACTION is a turn of its own, one more.
 var nestedUses = []struct {
 	name  string
 	trips int64
@@ -590,16 +590,16 @@ var nestedUses = []struct {
 	keeps int  // how many of the two rows are there afterwards
 	run   func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error
 }{
-	// BEGIN, the batch, COMMIT; mysqlwire runs a batch inside a transaction statement by statement
-	{name: "flat", trips: 3, keeps: 2, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
+	// the batch, which carries the BEGIN on pgxwire, and the COMMIT
+	{name: "flat", trips: 2, keeps: 2, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
 		return f.run(ctx, tx, f.insert, ids...)
 	}},
-	// SAVEPOINT travels with the batch on pgxwire; its release is left to the COMMIT
-	{name: "nested", trips: 3, keeps: 2, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
+	// BEGIN and SAVEPOINT travel with the batch on pgxwire; its release is left to the COMMIT
+	{name: "nested", trips: 2, keeps: 2, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
 		return tx.InTx(ctx, func(in *sqlgen.Tx) error { return f.run(ctx, in, f.insert, ids...) })
 	}},
 	// the second batch carries the first one's RELEASE too
-	{name: "two nested", trips: 4, keeps: 2, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
+	{name: "two nested", trips: 3, keeps: 2, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
 		for _, id := range ids {
 			if err := tx.InTx(ctx, func(in *sqlgen.Tx) error { return f.run(ctx, in, f.insert, id) }); err != nil {
 				return err
@@ -607,7 +607,7 @@ var nestedUses = []struct {
 		}
 		return nil
 	}},
-	{name: "nested and undone", trips: 4, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
+	{name: "nested and undone", trips: 3, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
 		stop := errors.New("stop")
 		if err := tx.InTx(ctx, func(in *sqlgen.Tx) error {
 			if err := f.run(ctx, in, f.insert, ids...); err != nil {
@@ -620,7 +620,7 @@ var nestedUses = []struct {
 		return nil
 	}},
 	// a transaction of the caller's own: the release is sent at once
-	{name: "joined and nested", trips: 4, join: true, keeps: 2, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
+	{name: "joined and nested", trips: 3, join: true, keeps: 2, run: func(ctx context.Context, f nestedFixture, tx *sqlgen.Tx, ids []int) error {
 		return tx.InTx(ctx, func(in *sqlgen.Tx) error { return f.run(ctx, in, f.insert, ids...) })
 	}},
 }
@@ -721,8 +721,12 @@ func (f nestedFixture) roundTrips(t *testing.T, admin, db *sql.DB, d *sqlgen.DB,
 		if err != nil {
 			t.Fatalf("%s: %v", u.name, err)
 		}
-		if got := f.ids(t, admin, at, at+9); cost != u.trips || len(got) != u.keeps {
-			t.Errorf("%s: %d network round trips, want %d; rows %v", u.name, cost, u.trips, got)
+		want := u.trips
+		if !f.e.isPG() {
+			want++
+		}
+		if got := f.ids(t, admin, at, at+9); cost != want || len(got) != u.keeps {
+			t.Errorf("%s: %d network round trips, want %d; rows %v", u.name, cost, want, got)
 		}
 	}
 }

@@ -88,6 +88,9 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		}
 		c.releaseArgs() // declined before they were sent
 	}
+	if err := c.sendBegin(ctx); err != nil {
+		return nil, err
+	}
 	return c.Conn.QueryContext(ctx, query, c.pgxArgs(ctx, args))
 }
 
@@ -95,6 +98,9 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 func (c *conn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	if prepare, ok := c.inBand(ctx, query, args, false); ok {
 		return c.execInBand(ctx, query, prepare)
+	}
+	if err := c.sendBegin(ctx); err != nil {
+		return nil, err
 	}
 	return c.Conn.ExecContext(ctx, query, c.pgxArgs(ctx, args))
 }
@@ -119,16 +125,11 @@ func (c *conn) PrepareContext(ctx context.Context, query string) (driver.Stmt, e
 	return &appStmt{Stmt: st.(*stdlib.Stmt), c: c}, nil
 }
 
-// BeginTx is pgx's; the transaction under way before, if any, has ended.
-func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	c.settings.at('I')
-	return c.Conn.BeginTx(ctx, opts)
-}
-
 // unseen records that the connection runs something the driver does not see into.
-func (c *conn) unseen() { c.settings.unseen(c.Conn.Conn().PgConn().TxStatus() != 'I') }
+func (c *conn) unseen() { c.settings.unseen(c.txStatus() != 'I') }
 
-// appStmt is a statement the application prepared, which runs as pgx runs it.
+// appStmt is a statement the application prepared, which runs as pgx runs it (in the transaction under way: its
+// BEGIN goes first, tx.go).
 type appStmt struct {
 	*stdlib.Stmt
 	c *conn
@@ -136,11 +137,17 @@ type appStmt struct {
 
 func (s *appStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
 	s.c.unseen()
+	if err := s.c.sendBegin(ctx); err != nil {
+		return nil, err
+	}
 	return s.Stmt.ExecContext(ctx, args)
 }
 
 func (s *appStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
 	s.c.unseen()
+	if err := s.c.sendBegin(ctx); err != nil {
+		return nil, err
+	}
 	return s.Stmt.QueryContext(ctx, args)
 }
 
@@ -233,7 +240,7 @@ func inBandType(t reflect.Type, elem bool) bool {
 // session's settings would make its results inexact.
 func (c *conn) queryInBand(ctx context.Context, query string, prepare int) (driver.Rows, error) {
 	pg := c.Conn.Conn().PgConn()
-	c.settings.at(pg.TxStatus())
+	c.settings.at(c.txStatus())
 	if c.settings.known && !c.settings.exact || !isoDateStyle(pg.ParameterStatus("DateStyle")) {
 		return nil, errDeclined
 	}
@@ -309,19 +316,23 @@ func (c *conn) failed(err error) error {
 
 // start sends query, arguments in c.args, and returns its answer. A statement that is only bound or parsed unnamed
 // goes alone; one that is to be prepared, one behind which names evicted from the connection are to be closed, and
-// one with the settings check (check) ahead go in a pipeline. Nothing is left open on an error: driver.ErrBadConn
-// when nothing was sent, errDeclined when the check failed (nothing of the statement ran, and the transaction it
-// may be in is usable).
+// one with the settings check (check) ahead, and the first of a transaction whose BEGIN rides with it (tx.go) go in a
+// pipeline. Nothing is left open on an error: driver.ErrBadConn when nothing was sent, errDeclined when the check
+// failed (nothing of the statement ran, and the transaction it may be in is usable).
 func (c *conn) start(ctx context.Context, query string, prepare int, check bool) (answer, error) {
 	pg := c.Conn.Conn().PgConn()
 	defer c.releaseArgs() // sent, or never to be
+	begin, err := c.pendingBegin()
+	if err != nil {
+		return answer{}, err
+	}
 	c.named.begin()
 	a := answer{c: c}
 	var parse bool
 	a.name, parse = c.named.plan(query, prepare, 0)
 	values, formats := c.args.ParamValues, c.args.ParamFormats
 	closing := c.named.takeClosing()
-	if !parse && !check && len(closing) == 0 {
+	if !parse && !check && len(closing) == 0 && begin == "" {
 		if a.name == "" {
 			a.rr = pg.ExecParams(ctx, query, values, nil, formats, nil)
 		} else {
@@ -330,10 +341,13 @@ func (c *conn) start(ctx context.Context, query string, prepare int, check bool)
 		return a, nil // a failure, sending included, is read off rr
 	}
 
-	inTx := pg.TxStatus() != 'I'
+	inTx := c.txStatus() != 'I'
 	a.pl = pg.StartPipeline(ctx)
 	for _, name := range closing {
 		a.pl.SendDeallocate(name)
+	}
+	if begin != "" {
+		a.pl.SendQueryParams(begin, nil, nil, nil, nil)
 	}
 	var ahead []string
 	switch {
@@ -350,11 +364,13 @@ func (c *conn) start(ctx context.Context, query string, prepare int, check bool)
 	a.pl.SendPipelineSync()
 	if err := a.pl.Flush(); err != nil {
 		c.named.closeFailed(closing...)
+		c.beginSent(begin, false, err)
 		_ = a.pl.Close()
 		return answer{}, c.failed(err)
 	}
 	fail := func(err error) (answer, error) {
-		_ = a.pl.Close() // reads what is left; its error is err's, or a consequence of it
+		c.beginSent(begin, false, err) // when its answer was not read: it failed, or was skipped
+		_ = a.pl.Close()               // reads what is left; its error is err's, or a consequence of it
 		return answer{}, c.failed(err)
 	}
 	for k := range closing {
@@ -362,6 +378,12 @@ func (c *conn) start(ctx context.Context, query string, prepare int, check bool)
 			c.named.closeFailed(closing[k:]...)
 			return fail(err)
 		}
+	}
+	if begin != "" {
+		if err := readPlain(a.pl); err != nil {
+			return fail(err)
+		}
+		c.beginSent(begin, true, nil)
 	}
 	for _, sql := range ahead {
 		if err := readPlain(a.pl); err != nil {

@@ -9,6 +9,7 @@ package pgxwire
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
 	"fmt"
 	"net"
@@ -272,6 +273,28 @@ func pipelineAfter(pre []string, ops ...genrt.PipelineOp) sender {
 	}
 }
 
+// begun is send in a transaction database/sql began on the connection (BeginTx with opts), whose BEGIN is not sent
+// yet (tx.go).
+func begun(opts driver.TxOptions, send sender) sender {
+	return func(ctx context.Context, c *conn) error {
+		if _, err := c.BeginTx(ctx, opts); err != nil {
+			return err
+		}
+		return send(ctx, c)
+	}
+}
+
+// inBand is a statement of sqlgen's run on its own, in-band and unprepared (sequential.go), with args.
+func inBand(sql string, args ...any) sender {
+	return func(ctx context.Context, c *conn) error {
+		if err := c.args.Build(c.Conn.Conn().TypeMap(), nil, args); err != nil {
+			return err
+		}
+		_, err := c.execInBand(ctx, sql, 0)
+		return err
+	}
+}
+
 func TestBatchMessages(t *testing.T) {
 	t.Parallel()
 	upd := func() genrt.PipelineOp { return write("UPDATE t SET v = v + $1 WHERE id = $2", int64(5), int64(7)) }
@@ -490,6 +513,90 @@ func TestBatchMessages(t *testing.T) {
 			send: pipelineAfter([]string{"SAVEPOINT s1"}, upd()),
 			want: join(
 				stmt(`SAVEPOINT s1`),
+				stmt(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				syncMsg,
+			),
+		},
+		{
+			name: "a transaction begun with BeginTx: its BEGIN rides at the head of the first batch",
+			kind: idleServer,
+			send: begun(driver.TxOptions{}, pipeline(asserting(upd(), 1), ins())),
+			want: join(
+				stmt(`BEGIN`),
+				stmt(`SAVEPOINT sqlgen_sp0`),
+				stmt(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				stmt(`INSERT INTO t VALUES ($1, $2)`, `t:"8"`, `NULL`),
+				stmt(`RELEASE SAVEPOINT sqlgen_sp0`),
+				syncMsg,
+			),
+		},
+		{
+			name: "a transaction begun with BeginTx with options, rows",
+			kind: idleServer,
+			send: begun(driver.TxOptions{Isolation: driver.IsolationLevel(sql.LevelSerializable), ReadOnly: true},
+				pipeline(upd(), sel())),
+			want: join(
+				stmt(`BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`),
+				stmt(`SAVEPOINT sqlgen_settings`),
+				stmt(checkSettings),
+				stmt(`RELEASE SAVEPOINT sqlgen_settings`),
+				stmt(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				stmt(`SELECT v FROM t WHERE id = $1 AND b = $2`, `t:"2"`, `b:0102`),
+				stmt(checkSettings),
+				syncMsg,
+			),
+		},
+		{
+			name: "a transaction begun with BeginTx, preamble: the BEGIN goes first",
+			kind: idleServer,
+			send: begun(driver.TxOptions{}, pipelineAfter([]string{"SAVEPOINT s1"}, upd())),
+			want: join(
+				stmt(`BEGIN`),
+				stmt(`SAVEPOINT s1`),
+				stmt(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
+				syncMsg,
+			),
+		},
+		{
+			name: "a transaction begun with BeginTx, Try blocks",
+			kind: idleServer,
+			send: begun(driver.TxOptions{}, pipeline(tryOps()...)),
+			want: join(
+				stmt(`BEGIN`),
+				stmt(`SAVEPOINT x_o`),
+				stmt(`SAVEPOINT x_b`),
+				stmt(`SELECT length(set_config('sqlgen_test.v', 'body', true))`),
+				stmt(`SAVEPOINT x_m`),
+				stmt(`SELECT 1`),
+				stmt(`RELEASE SAVEPOINT x_m`),
+				stmt(`SAVEPOINT x_b`),
+				stmt(`SAVEPOINT x_m`),
+				syncMsg,
+				stmt(`ROLLBACK TO SAVEPOINT x_m`),
+				stmt(`ROLLBACK TO SAVEPOINT x_b`),
+				stmt(`RELEASE SAVEPOINT x_o`),
+				stmt(`SELECT 1`),
+				syncMsg,
+			),
+		},
+		{
+			name: "a transaction begun with BeginTx, an evicted statement is closed ahead of the BEGIN",
+			kind: idleServer,
+			send: begun(driver.TxOptions{}, holding(pipeline(hot(ins(), 1)), `UPDATE t SET v = v + $1 WHERE id = $2`)),
+			want: join(
+				[]string{"Close S" + stmtName(`UPDATE t SET v = v + $1 WHERE id = $2`)},
+				stmt(`BEGIN`),
+				prepared(`INSERT INTO t VALUES ($1, $2)`, `t:"8"`, `NULL`),
+				syncMsg,
+			),
+		},
+		{
+			name: "a transaction begun with BeginTx: its BEGIN rides with a statement run on its own",
+			kind: idleServer,
+			send: begun(driver.TxOptions{ReadOnly: true},
+				inBand(`UPDATE t SET v = v + $1 WHERE id = $2`, int64(5), int64(7))),
+			want: join(
+				stmt(`BEGIN READ ONLY`),
 				stmt(`UPDATE t SET v = v + $1 WHERE id = $2`, `t:"5"`, `t:"7"`),
 				syncMsg,
 			),

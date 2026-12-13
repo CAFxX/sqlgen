@@ -46,6 +46,7 @@ type fakeBackend struct {
 	commits              atomic.Int64 // COMMITs answered with the tag COMMIT that ended a transaction
 	rollbacks            atomic.Int64 // ROLLBACKs received
 	syncs                atomic.Int64 // Syncs received
+	queries              atomic.Int64 // simple-protocol queries received
 }
 
 // healthy is the severity of a commitFault under which nothing fails.
@@ -111,6 +112,7 @@ func (f *fakeBackend) serve(c net.Conn) error {
 		}
 		switch m := msg.(type) {
 		case *pgproto3.Query:
+			f.queries.Add(1)
 			word, _, _ := strings.Cut(strings.ToUpper(m.String), " ")
 			if word == "COMMIT" {
 				commit()
@@ -259,31 +261,35 @@ func (f *fakeBackend) pool(t *testing.T, wire bool) (*sql.DB, *genrt.StmtCache) 
 var insertOne = &genrt.QueryDescriptor{Name: "Ins", StmtID: 1, StmtVerb: genrt.VerbInsert, StaticSQL: "INSERT INTO t VALUES (1)", Segments: []string{"INSERT INTO t VALUES (1)"}}
 
 // commitLanes are the ways sqlgen commits a transaction of one insert: in a single round trip through the wire
-// driver, and statement by statement, where database/sql does not say whether the server answered the COMMIT.
+// driver (wire), and statement by statement, where database/sql does not say whether the server answered the
+// COMMIT: through pgx's stdlib driver, or through the wire driver (pgxwire), where the BEGIN rides with the batch.
 var commitLanes = []struct {
-	name string
-	wire bool
+	name          string
+	wire, pgxwire bool
 	// run runs the transaction on db, under retry where the entry point takes it, counting the attempts.
 	run     func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error
 	retries bool
 }{
-	{"PipelineTx in one round trip", true, runPipelineTx, true},
-	{"standalone pipeline in one round trip", true, func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
+	{"PipelineTx in one round trip", true, true, runPipelineTx, true},
+	{"standalone pipeline in one round trip", true, true, func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
 		*attempts++
 		p := genrt.NewPipeline(ctx, db, cache, nil, false, genrt.EnginePostgres)
 		queueInsert(p)
 		return p.Flush()
 	}, false},
-	{"sequential PipelineTx", false, runPipelineTx, true},
-	{"sequential InTx", false, func(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
-		return genrt.RunTxWithRetry(ctx, db, nil, nil, nil, []sqlgen.TxOption{commitRetry},
-			func(tc *genrt.TxStmtCache) error {
-				*attempts++
-				p := genrt.NewPipeline(ctx, db, cache, tc, false, genrt.EnginePostgres)
-				queueInsert(p)
-				return p.Flush()
-			})
-	}, true},
+	{"sequential PipelineTx", false, false, runPipelineTx, true},
+	{"sequential InTx", false, false, runInTx, true},
+	{"InTx on the wire driver", false, true, runInTx, true},
+}
+
+func runInTx(ctx context.Context, db *sql.DB, cache *genrt.StmtCache, attempts *int) error {
+	return genrt.RunTxWithRetry(ctx, db, nil, nil, nil, []sqlgen.TxOption{commitRetry},
+		func(tc *genrt.TxStmtCache) error {
+			*attempts++
+			p := genrt.NewPipeline(ctx, db, cache, tc, false, genrt.EnginePostgres)
+			queueInsert(p)
+			return p.Flush()
+		})
 }
 
 var commitRetry = sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 2, BaseDelay: 1, MaxDelay: time.Microsecond})
@@ -384,7 +390,7 @@ func TestFailureAroundTheCommit(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				backend := &fakeBackend{fault: fault}
-				db, cache := backend.pool(t, lane.wire)
+				db, cache := backend.pool(t, lane.pgxwire)
 				attempts := 0
 				err := lane.run(ctxT(t), db, cache, &attempts)
 
@@ -435,7 +441,7 @@ func TestCommitAnsweredWithAnotherTag(t *testing.T) {
 				t.Run(lane.name+", "+tag+", then "+cmp.Or(behind.severity, "nothing"), func(t *testing.T) {
 					t.Parallel()
 					backend := &fakeBackend{fault: behind, tag: tag}
-					db, cache := backend.pool(t, lane.wire)
+					db, cache := backend.pool(t, lane.pgxwire)
 					attempts := 0
 					err := lane.run(ctxT(t), db, cache, &attempts)
 					rolledBack := tag == "ROLLBACK"

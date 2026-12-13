@@ -4,9 +4,10 @@
 // It returns an ordinary *sql.DB. A sqlgen Pipeline, PipelineTx or Pipeline.Flush sends all of its
 // statements, and for PipelineTx and standalone flushes also BEGIN and COMMIT, to the server in ONE
 // network round-trip (one write). sqlgen's sequential calls run the same way, each in one round trip, a hot
-// statement prepared in it (sequential.go). Everything else (the application's own SQL, COPY, LISTEN, a
-// transaction's BEGIN and COMMIT) behaves exactly as with pgx's stdlib driver. See the sqlgen DOCS.md, section
-// 3.4, for when that path is taken and how to verify it.
+// statement prepared in it (sequential.go). A transaction database/sql begins sends its BEGIN in the write of its
+// first statement (tx.go). Everything else (the application's own SQL, COPY, LISTEN, a transaction's COMMIT)
+// behaves exactly as with pgx's stdlib driver. See the sqlgen DOCS.md, section 3.4, for when that path is taken and
+// how to verify it.
 //
 //	db, err := pgxwire.OpenDB("postgres://user:pass@host/db")
 //	q := mydb.New(db)
@@ -211,10 +212,12 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 	return cn, nil
 }
 
-// conn is a pgx stdlib connection that can also run pipelines. Everything else (prepare, query, exec,
-// begin, validity) is promoted from the embedded *stdlib.Conn; ResetSession checks the connection first (liveness.go).
+// conn is a pgx stdlib connection that can also run pipelines. A transaction's BEGIN rides with its first statement
+// (tx.go); everything else (prepare, query, exec, validity) is pgx's stdlib driver's, the statements of sqlgen's run
+// in-band (sequential.go), and ResetSession checks the connection first (liveness.go).
 type conn struct {
 	*stdlib.Conn
+	tx    txState              // the transaction database/sql began, if any (tx.go)
 	conv  map[uint32]converter // result decoders by type OID, built lazily (a conn is used by one goroutine at a time)
 	names *typeNames           // the connector's, see DescribeParams
 	named *namedStmts          // the statements prepared on this connection; nil when nothing is (Connect)
@@ -325,7 +328,12 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		return driver.ErrBadConn
 	}
 	pg := pc.PgConn()
-	switch status := pg.TxStatus(); {
+	// riding is the BEGIN of the caller's transaction, still to be sent: it goes at the head of the batch (tx.go).
+	riding, err := c.pendingBegin()
+	if err != nil {
+		return err
+	}
+	switch status := c.txStatus(); {
 	case !tx && status == 'I':
 		tx = true
 	case tx && status != 'I':
@@ -379,31 +387,27 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 		b.exec(sql, nil, nil)
 		refs = append(refs, ref)
 	}
-	var begin string
+	begin := riding // the BEGIN of the batch's own transaction, or the caller's that rides with it
 	if tx {
 		if begin, err = beginSQL(txOpts); err != nil {
 			return err
 		}
-		refs = append(refs, stmtRef{role: roleBegin})
 	}
+	if begin != "" {
+		add(begin, stmtRef{role: roleBegin})
+	}
+	preambleAt := len(refs)
 	for _, s := range ahead { // before any savepoint of the driver's own: rolling back to one must keep these
 		add(s, stmtRef{role: rolePreamble})
 	}
 	switch {
-	case check == 0 && len(ahead) > 0:
+	case check == 0 && tx:
+		add(checkSettings, stmtRef{role: roleSettings})
+	case check == 0: // in the caller's transaction, the check's failure must leave it usable
 		add("SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
 		add(checkSettings, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint})
 		add("RELEASE SAVEPOINT "+settingsSavepoint, stmtRef{role: rolePlain})
-	case check == 0: // the usual case: everything ahead of the first operation is the same every time
-		b.front(begin)
-		if tx {
-			refs = append(refs, stmtRef{role: roleSettings})
-		} else {
-			refs = append(refs, stmtRef{role: rolePlain}, stmtRef{role: roleSettings, savepoint: settingsSavepoint, release: settingsSavepoint}, stmtRef{role: rolePlain})
-		}
-	case tx:
-		b.exec(begin, nil, nil)
-	case check > 0:
+	case check > 0 && userTx:
 		// In a transaction the caller began, declining must undo the statements that run ahead of the check
 		// too: the savepoint is taken before them. With Try blocks it stays until the batch ends: releasing it
 		// at the check would release the savepoints of a block open there.
@@ -510,8 +514,12 @@ func (c *conn) exec(ctx context.Context, tx bool, txOpts *sql.TxOptions, pre *ge
 	}
 	b.step(&genrt.TryStep{Kind: genrt.TryStepSync}, &refs, &sp) // the end of the last segment
 	results, failed, err := b.send(ctx, pg, refs, results)
+	if !tx {
+		c.beginSent(riding, len(results) > 0 && results[0] == nil, err) // refs[0] is the BEGIN that rode, if one did
+	}
 	if pre != nil {
-		for pre.Done < len(ahead) && pre.Done < len(results) && (results[pre.Done] == nil || results[pre.Done].Err == nil) {
+		// a statement of the preamble ran when its result is nil (readResult): not one that failed or was skipped
+		for at := preambleAt + pre.Done; pre.Done < len(ahead) && at < len(results) && results[at] == nil; at++ {
 			pre.Done++
 		}
 		pre.Sent = pre.Done > 0 || err == nil || !pgconn.SafeToRetry(err)
@@ -555,19 +563,6 @@ func raisesGuard(op *genrt.PipelineOp) bool {
 		return false
 	}
 	return op.Decorators.AssertRows >= 0 || op.Decorators.IsAbort || op.CheckSQL != ""
-}
-
-// front puts begin and checkSettings in front of a batch whose settings check comes before its first operation,
-// or, when begin is empty (a transaction the caller began), checkSettings between a SAVEPOINT and its RELEASE.
-func (b *batchBuilder) front(begin string) {
-	if begin == "" {
-		b.exec("SAVEPOINT "+settingsSavepoint, nil, nil)
-		b.exec(checkSettings, nil, nil)
-		b.exec("RELEASE SAVEPOINT "+settingsSavepoint, nil, nil)
-		return
-	}
-	b.exec(begin, nil, nil)
-	b.exec(checkSettings, nil, nil)
 }
 
 // readResult takes the answer to refs[i] off rr. The result is nil for a statement of which only success or
