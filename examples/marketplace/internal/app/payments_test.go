@@ -1774,8 +1774,9 @@ func TestANotificationThatMovesThePaymentWakesItsWorkflowOnce(t *testing.T) {
 }
 
 // A notification moves its payment whatever became of the payment's workflow: one that does not
-// exist, ended, or is deleted while the notification is recorded fails nothing, and is sent a
-// message only if it is still there to read it.
+// exist, ended, is suspended in its wait (which the message ends), or is deleted while the
+// notification is recorded fails nothing, and is sent a message only if it is still there to read
+// it.
 func TestANotificationIsHandledWhateverBecameOfItsWorkflow(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
@@ -1790,6 +1791,8 @@ func TestANotificationIsHandledWhateverBecameOfItsWorkflow(t *testing.T) {
 			"", 1},
 		{"deleted meanwhile", "", `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`,
 			0},
+		{"suspended", `UPDATE dbos.workflow_status SET status = 'SUSPENDED',
+			suspend_key = 'payment', delay_until_epoch_ms = 9e12 WHERE workflow_uuid = $1`, "", 1},
 	} {
 		s, approved := w.pending(t)
 		workflow := payments.WorkflowID(w.Tenant, s.Payment)
@@ -1826,6 +1829,10 @@ func TestANotificationIsHandledWhateverBecameOfItsWorkflow(t *testing.T) {
 		}
 		if n := w.messages(t, s.Payment); n != tc.messages {
 			t.Errorf("%s: %d messages, want %d", tc.name, n, tc.messages)
+		}
+		if n := w.count(t, `SELECT count(*) FROM dbos.workflow_status
+			WHERE workflow_uuid = $1 AND delay_until_epoch_ms > 0`, workflow); n != 0 {
+			t.Errorf("%s: the workflow's wait was not ended", tc.name)
 		}
 	}
 	// No w.check: it holds every payment to the workflow its checkout handed it to.
@@ -1962,6 +1969,9 @@ func TestConcurrentRedeliveriesApplyOnce(t *testing.T) {
 		}
 		if first != 1 {
 			t.Errorf("approve %v: %d deliveries were first", approve, first)
+		}
+		if n := w.messages(t, s.Payment); n != 1 {
+			t.Errorf("approve %v: %d messages to the workflow", approve, n)
 		}
 		w.check(t)
 	}
