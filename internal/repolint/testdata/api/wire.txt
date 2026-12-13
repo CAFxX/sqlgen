@@ -1,5 +1,6 @@
 package wire
 
+func DefaultMaxIdleConns() int
 func RowsFromDriverRows(ctx context.Context, dRows driver.Rows) (*sql.Rows, error)
 type Flavored interface{ WireFlavor() genrt.WireFlavor }
 type ParamDescriber interface {

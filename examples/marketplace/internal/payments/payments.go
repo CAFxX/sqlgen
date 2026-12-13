@@ -350,52 +350,61 @@ type Answer struct {
 // locked: see Observe in sqlgen.yaml for each, and the order in which they are tried.
 type Seen = paymentsdb.ObserveConds
 
+// Observation is an answer locked beside the payment it is about (Observe): the conditions that
+// decide what it means, and what a move it decides on records of it.
+type Observation struct {
+	Seen
+	payment                   platform.PublicID
+	provider, providerPayment string // "" says nothing
+	event                     string // the id of the provider's event, of a notification
+}
+
+// Payment is the payment the answer is about.
+func (o Observation) Payment() platform.PublicID { return o.payment }
+
 // Observe queues the lock of the payment with the answer set beside it, for the conditions that
 // decide what the answer means (Seen). No row when there is no such payment.
-func (o Ops) Observe(payment platform.PublicID, a Answer) Seen {
+func (o Ops) Observe(payment platform.PublicID, a Answer) Observation {
 	asked := int32(a.Asked)
-	return o.observe(payment, a.Call, a.Report.State, a.Report.Amount, a.Provider,
-		a.Report.ID, &asked)
+	return o.observe(Observation{payment: payment, provider: a.Provider,
+		providerPayment: a.Report.ID}, a.Call, a.Report.State, a.Report.Amount, &asked)
 }
 
 // ObserveNotification is Observe of the notification of the provider: its authority is its
 // signature, whatever was asked of the payment.
-func (o Ops) ObserveNotification(provider string, n Notification) Seen {
-	return o.observe(n.payment, CallNotify, State(n.status), n.amount, provider,
-		n.providerPayment, nil)
+func (o Ops) ObserveNotification(provider string, n Notification) Observation {
+	return o.observe(Observation{payment: n.payment, provider: provider,
+		providerPayment: n.providerPayment, event: n.id}, CallNotify, State(n.status), n.amount,
+		nil)
 }
 
-func (o Ops) observe(payment platform.PublicID, call Call, reported State, amount orders.Money,
-	provider, providerPayment string, asked *int32) Seen {
-	return paymentsdb.ObserveWhere(o.pl.Observe(paymentsdb.ObserveParams{Call: string(call),
+func (o Ops) observe(seen Observation, call Call, reported State, amount orders.Money,
+	asked *int32) Observation {
+	seen.Seen = paymentsdb.ObserveWhere(o.pl.Observe(paymentsdb.ObserveParams{Call: string(call),
 		Reported: string(reported), ReportedMinor: amount.Minor(),
-		ReportedCurrency: amount.Currency(), Provider: provider,
-		ProviderPayment: optional(providerPayment), Asked: asked, TenantID: o.tenant,
-		Payment: payment}))
+		ReportedCurrency: amount.Currency(), Provider: seen.provider,
+		ProviderPayment: optional(seen.providerPayment), Asked: asked, TenantID: o.tenant,
+		Payment: seen.payment}))
+	return seen
 }
 
-// Change is a move of a payment to another state, with what justifies it.
-type Change struct {
-	Payment platform.PublicID
-	To      Status
-	// Provider and ProviderPayment are taken by a payment that has none. "" says nothing.
-	Provider, ProviderPayment string
-	Notification              string // the id of the provider's event that made the change, if one
-}
-
-// Move queues the change and its event, which Observe decided on under the lock of the payment,
-// or fails the pipeline (Stale) when the payment is not in a state that may be followed by c.To:
-// whatever decided the move, the table of transitions holds. It panics for a state that follows
-// none (a programming error).
-func (o Ops) Move(c Change) {
-	from := predecessors(c.To)
+// Move queues the move of the payment the observed answer is about to the state, with its event,
+// or fails the pipeline (Stale) when the payment is not in a state that may be followed by it:
+// whatever decided the move, the table of transitions holds. The payment takes the answer's
+// provider and provider payment if it has none, except as its capture begins, which asks the
+// provider nothing. It panics for a state that follows none (a programming error).
+func (o Ops) Move(seen Observation, to Status) {
+	from := predecessors(to)
 	if from == nil {
-		panic(fmt.Sprintf("payments: nothing moves to %q", c.To))
+		panic(fmt.Sprintf("payments: nothing moves to %q", to))
 	}
-	o.pl.Move(paymentsdb.MoveParams{Status: string(c.To), Provider: optional(c.Provider),
-		ProviderPayment: optional(c.ProviderPayment), TenantID: o.tenant, Payment: c.Payment,
-		From: from, Kind: c.To.kind(),
-		Event: optional(c.Notification)}).AssertRows(1).Label(labelStale)
+	provider, providerPayment := optional(seen.provider), optional(seen.providerPayment)
+	if to == Capturing {
+		provider, providerPayment = nil, nil
+	}
+	o.pl.Move(paymentsdb.MoveParams{Status: string(to), Provider: provider,
+		ProviderPayment: providerPayment, TenantID: o.tenant, Payment: seen.payment, From: from,
+		Kind: to.kind(), Event: optional(seen.event)}).AssertRows(1).Label(labelStale)
 }
 
 // Receive queues the record of a notification of the provider, once per event (Duplicate).
@@ -409,6 +418,12 @@ func (o Ops) Receive(provider string, n Notification) {
 // Classify queues what came of a notification, after the change it asked for was tried.
 func (o Ops) Classify(provider string, n Notification) {
 	o.pl.Classify(o.tenant, provider, n.id).AssertRows(1)
+}
+
+// Wake queues the message on Topic to the workflow of the payment a notification moved, after
+// Classify: none when it moved nothing, or the payment has no workflow (Wake in sqlgen.yaml).
+func (o Ops) Wake(provider string, n Notification) {
+	o.pl.Wake(o.tenant, provider, n.id, Topic)
 }
 
 // Outcome is what came of a notification.

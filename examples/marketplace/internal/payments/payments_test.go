@@ -67,7 +67,7 @@ func TestMoveToTheFirstStateIsAMistake(t *testing.T) {
 			t.Errorf("%v", r)
 		}
 	}()
-	payments.Ops{}.Move(payments.Change{To: payments.RequiresAuthorization})
+	payments.Ops{}.Move(payments.Observation{}, payments.RequiresAuthorization)
 }
 
 func event(sequence int, status payments.Status) payments.Event {
@@ -226,11 +226,10 @@ func TestParseNotification(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := platform.PublicID{0x01, 0x90, 0xb3, 0xa0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1}
-	c := n.Change("acme")
-	if n.ID() != "evt_1" || n.Status() != payments.Captured || c.Payment != want ||
-		c.To != payments.Captured || n.Amount().Minor() != 1250 || n.Amount().Currency() != "EUR" ||
-		c.Provider != "acme" || c.ProviderPayment != "p_1" || c.Notification != "evt_1" {
-		t.Errorf("read %+v", c)
+	if n.ID() != "evt_1" || n.Status() != payments.Captured || n.Payment() != want ||
+		n.Amount().Minor() != 1250 || n.Amount().Currency() != "EUR" ||
+		n.ProviderPayment() != "p_1" {
+		t.Errorf("read %+v", n)
 	}
 	long := `"` + strings.Repeat("x", 256) + `"`
 	for name, b := range map[string][]byte{

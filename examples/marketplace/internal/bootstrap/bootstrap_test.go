@@ -372,8 +372,8 @@ func TestMigrationsStoreNoCode(t *testing.T) {
 	}
 }
 
-// The application's role has of DBOS's schema what its checkout and its workers need, and no other
-// role but the owner anything.
+// The application's role has of DBOS's schema what its checkout, its webhook and its workers need,
+// and no other role but the owner anything.
 func TestWhatTheApplicationMayDoWithDBOS(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -398,6 +398,7 @@ func TestWhatTheApplicationMayDoWithDBOS(t *testing.T) {
 	want := strings.ReplaceAll(`application_versions: INSERT, SELECT, UPDATE
 dbos_migrations: SELECT
 function enqueue_workflow: EXECUTE
+function send_message: EXECUTE
 notifications: INSERT, SELECT, UPDATE
 operation_outputs: INSERT, SELECT
 queues: INSERT, SELECT, UPDATE

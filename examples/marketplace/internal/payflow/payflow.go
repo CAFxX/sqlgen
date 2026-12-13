@@ -6,7 +6,8 @@
 // payout run one per payout (ledger.Ops.OpenPayouts). A workflow calls app.Payments.Attempt,
 // AdvanceRefund or AdvancePayout until what it is about is final: in steps, each of which goes as
 // far as it can without waiting, and a wait after each, which a notification of the provider ends
-// for a payment (Worker.Notify). All it concludes is in the application's tables: DBOS records
+// for a payment (app.Payments.Notify sends the workflow a message on payments.Topic in the
+// transaction that records it). All it concludes is in the application's tables: DBOS records
 // which steps were made and what state each found (of a payment, the work item of the next step, so
 // that no attempt reads the payment before it calls the provider), so that a workflow interrupted
 // anywhere continues in the next worker of the same executor id. A step that was under way is made
@@ -59,8 +60,6 @@ type Payments interface {
 	Begin(ctx context.Context, tenant platform.TenantID,
 		id platform.PublicID) (payments.WorkItem, error)
 	Attempt(ctx context.Context, item payments.WorkItem) (payments.WorkItem, error)
-	Notify(ctx context.Context, tenant platform.TenantID, body []byte,
-		signature string) (payments.Delivery, error)
 	AdvanceRefund(ctx context.Context, tenant platform.TenantID,
 		id platform.PublicID) (payments.Refund, error)
 	AdvancePayout(ctx context.Context, tenant platform.TenantID,
@@ -322,26 +321,6 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 			"payout", f.Payout, "payout_status", f.PayoutStatus, "provider", f.Provider,
 			"event", f.Event, "reason", f.Err)
 	}
-}
-
-// Notify is app.Payments.Notify and, when the notification moved the payment, wakes its workflow.
-// Waking is best effort: a workflow that is not told looks again at the end of its wait.
-func (w *Worker) Notify(ctx context.Context, tenant platform.TenantID, body []byte,
-	signature string) (payments.Delivery, error) {
-	d, err := w.payments.Notify(ctx, tenant, body, signature)
-	if err != nil || d.Outcome != payments.Applied {
-		return d, err
-	}
-	// A repeat sends again (the first delivery may have stopped before sending): the key makes
-	// the message arrive once. Tenant and payment make it unique, the provider's id being the
-	// tenant's own.
-	id := payments.WorkflowID(tenant, d.Payment)
-	if err := dbos.Send(dbos.From(w.dbos, ctx), id, d.Event, payments.Topic,
-		dbos.WithIdempotencyKey(id+":"+d.Event)); err != nil {
-		w.cfg.Logger.WarnContext(ctx, "payflow: the payment's workflow was not woken",
-			"workflow", id, "error", err)
-	}
-	return d, nil
 }
 
 // found is what a step found, as DBOS records it: the state (none when it could not be read),

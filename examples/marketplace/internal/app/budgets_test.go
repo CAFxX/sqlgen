@@ -168,15 +168,16 @@ var budgets = map[string]trips{
 	"PayOutAll: 5 marketplaces":               {app: 5, control: 1},
 
 	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step
-	// (of a payment, a run of attempts that ends final or waiting), 4 to complete, and 4 to send a
-	// message
+	// (of a payment, a run of attempts that ends final or waiting), and 4 to complete. A
+	// notification's message to its workflow is sent in the notification's round trip, on the
+	// application's pool
 	"DBOS: one poll of an idle queue":         {dbos: 4},
 	"workflow: checkout to captured":          {app: 5, dbos: 18},
 	"workflow: nothing to pay, to captured":   {app: 5, dbos: 18},
 	"workflow: checkout to waiting":           {app: 3, dbos: 27},
-	"workflow: notified to captured":          {app: 4, dbos: 26},
-	"workflow: notified again":                {app: 1, dbos: 4},
-	"workflow: notified without a workflow":   {app: 1, dbos: 3},
+	"workflow: notified to captured":          {app: 4, dbos: 22},
+	"workflow: notified again":                {app: 1},
+	"workflow: notified without a workflow":   {app: 1},
 	"workflow: canceled to refunded":          {app: 3, dbos: 18},
 	"workflow: 10 payouts":                    {app: 21, dbos: 126},
 	"workflow: no answer once, then captured": {app: 5, dbos: 48},
@@ -939,13 +940,16 @@ type flows struct {
 }
 
 // run costs op, which sets workflows going and returns their names, until each of them has said
-// until: of DBOS's pool, the transactions that name one of them.
+// until: of DBOS's pool, the transactions that name one of them. An op that sets none going (until
+// "": it only names them) costs what it did when it returns.
 func (f flows) run(t *testing.T, row, until string, op func() []string) {
 	t.Helper()
 	mark, app := f.dbos.Mark(), f.app.Count()
 	workflows := op()
 	for _, w := range workflows {
-		f.dbos.Await(t, mark, w, until)
+		if until != "" {
+			f.dbos.Await(t, mark, w, until)
+		}
 	}
 	hold(t, row, trips{app: f.app.Count() - app, dbos: f.dbos.Naming(mark, workflows...)})
 }
@@ -1022,11 +1026,11 @@ func TestBudgetsOfWorkflows(t *testing.T) {
 	f.fake.Resolve(pending.Payment, true)
 	f.fake.Script(nil)
 	approved := last()
-	// notify delivers a notification as the webhook does, for the payment's workflow.
+	// notify delivers a notification as the webhook does, which wakes the payment's workflow.
 	notify := func(told fakepay.Message, of sale) func() []string {
 		return func() []string {
 			t.Helper()
-			d := get(f.worker.Notify(ctx, f.Tenant, told.Body, told.Signature))(t)
+			d := get(f.pay.Notify(ctx, f.Tenant, told.Body, told.Signature))(t)
 			if d.Outcome != payments.Applied {
 				t.Errorf("delivery %+v", d)
 			}

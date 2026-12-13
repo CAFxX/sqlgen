@@ -1,7 +1,8 @@
 // Package wire is the contract a database driver implements to run a sqlgen pipeline in a single
 // network round trip. Applications never import it: the user-facing API lives in package sqlgen and the
 // plumbing shared with generated code in genrt; this package is for the authors of wire drivers
-// (pgxwire, mysqlwire and your own).
+// (pgxwire, mysqlwire and your own). DefaultMaxIdleConns is the one exception: it states the pool default of
+// pgxwire.OpenDB and mysqlwire.OpenDB.
 //
 // A driver connection implements Pipeliner, TxPipeliner or both, and optionally Flavored (a Pipeliner
 // that also serves user-managed transactions sits behind a connector wrapped with sqlgen.WrapConnector;
@@ -18,9 +19,17 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"runtime"
 
 	"github.com/CAFxX/sqlgen/genrt"
 )
+
+// DefaultMaxIdleConns is the number of idle connections the pools a wire driver opens keep (pgxwire.OpenDB,
+// mysqlwire.OpenDB): max(4, GOMAXPROCS), a default that grows with the machine, where database/sql keeps 2. Each
+// connection a pool closes and opens again costs the turns of connecting, and of whatever the driver reads or
+// prepares per connection, before its next statement. Callers waiting on the database are not bounded by it;
+// SetMaxIdleConns overrides it, and SetMaxOpenConns below it lowers it too.
+func DefaultMaxIdleConns() int { return max(4, runtime.GOMAXPROCS(0)) }
 
 // Pipeliner is implemented by driver connections capable of executing a batch of
 // genrt.PipelineOp statements in a single network round-trip.

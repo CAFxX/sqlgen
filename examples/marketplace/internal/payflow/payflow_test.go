@@ -72,7 +72,7 @@ func TestANotificationWakesAWaitingWorkflowAfterARestart(t *testing.T) {
 	mail := m.fake.Mail()
 	approved := mail[len(mail)-1]
 	for _, again := range []bool{false, true} {
-		d := get(w.Notify(ctx, m.Tenant, approved.Body, approved.Signature))(t)
+		d := get(m.pay.Notify(ctx, m.Tenant, approved.Body, approved.Signature))(t)
 		if d.Outcome != payments.Applied || d.Duplicate != again {
 			t.Fatalf("delivery %+v", d)
 		}
@@ -136,32 +136,6 @@ func TestAWaitingPaymentKeepsNoOtherFromBeingTaken(t *testing.T) {
 	got, err := ended(w, payments.WorkflowID(m.Tenant, next))
 	if err != nil || got != payments.Captured {
 		t.Fatalf("ended %q, %v", got, err)
-	}
-}
-
-// A notification is handled whether or not its workflow can be woken, and a delivery that is
-// refused wakes none.
-func TestANotificationWithoutAWorkflowIsHandled(t *testing.T) {
-	t.Parallel()
-	m := newMarket(t)
-	id := m.order(t)
-	m.exec(t, `DELETE FROM dbos.workflow_status`)
-	w := m.start(t, nil)
-	// authorizes, and notifies
-	amount := get(get(m.pay.Attempt(ctx, get(m.pay.Begin(ctx, m.Tenant, id))(t)))(t).Amount())(t)
-	mail := m.fake.Mail()
-	if _, err := w.Notify(ctx, m.Tenant, mail[0].Body, "forged"); err == nil {
-		t.Fatal("a forged signature was accepted")
-	}
-	get(m.fake.Capture(ctx, "elsewhere", id, amount))(t)
-	m.exec(t, `UPDATE payments.intents SET status = 'capturing' WHERE public_id = $1`, id)
-	mail = m.fake.Mail()
-	d := get(w.Notify(ctx, m.Tenant, mail[len(mail)-1].Body, mail[len(mail)-1].Signature))(t)
-	if d.Outcome != payments.Applied {
-		t.Fatalf("delivery %+v", d)
-	}
-	if len(m.logs.matching("was not woken")) != 1 {
-		t.Fatalf("logged %q", m.logs.matching(""))
 	}
 }
 

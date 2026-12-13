@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,25 +40,7 @@ func myOpenCounted(
 	t testing.TB, dsn string, wire bool, mutate func(*mysql.Config), snoops ...*snoop,
 ) (db *sql.DB, turns *atomic.Int64) {
 	t.Helper()
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	turns = new(atomic.Int64)
-	network := cfg.Net
-	if network == "" {
-		network = "tcp"
-	}
-	name := fmt.Sprintf("sqlgenturns%d_%d", os.Getpid(), myNetSeq.Add(1))
-	mysql.RegisterDialContext(name, func(ctx context.Context, addr string) (net.Conn, error) {
-		c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return countedConn(c, turns, 0, snoops), nil
-	})
-	t.Cleanup(func() { mysql.DeregisterDialContext(name) }) // runs after db.Close below (LIFO)
-	cfg.Net = name
+	cfg, turns := myCountedConfig(t, dsn, snoops...)
 	if mutate != nil {
 		mutate(cfg)
 	}
@@ -77,36 +60,65 @@ func myOpenCounted(
 	db.SetMaxIdleConns(2) // and no limit on open ones, as in countingDB: no prepare runs in the background
 	t.Cleanup(func() { _ = db.Close() })
 	if wire {
-		myWarmPipeline(t, db)
+		myWarmPipeline(t, db, 1)
 	}
 	return db, turns
 }
 
-// myWarmPipeline runs a no-op batch directly on the connection db hands out next (database/sql reuses the most
-// recently returned idle connection): its init query and, once per connector, the capability probe. The caller's
-// CacheStats are untouched. A server that cannot run batches has nothing to warm.
-func myWarmPipeline(t testing.TB, db *sql.DB) {
+// myCountedConfig parses dsn into a configuration whose connections count their turns in turns (and show their Writes
+// to snoops), through a dial function registered until t ends: close the pools opened on it first (t.Cleanup is LIFO).
+func myCountedConfig(t testing.TB, dsn string, snoops ...*snoop) (cfg *mysql.Config, turns *atomic.Int64) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	conn, err := db.Conn(ctx)
+	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
-	if err := conn.Raw(func(dc any) error {
-		tp, ok := dc.(wire.TxPipeliner)
-		if !ok {
-			return fmt.Errorf("%T is not a wire.TxPipeliner", dc)
+	turns = new(atomic.Int64)
+	network := cfg.Net
+	if network == "" {
+		network = "tcp"
+	}
+	name := fmt.Sprintf("sqlgenturns%d_%d", os.Getpid(), myNetSeq.Add(1))
+	mysql.RegisterDialContext(name, func(ctx context.Context, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
 		}
-		err := tp.ExecTxPipeline(ctx, nil,
-			[]genrt.PipelineOp{{Desc: myWarmDesc, Decorators: genrt.OpDecorators{AssertRows: -1}}})
-		if errors.Is(err, genrt.ErrWireNotApplicable) {
-			return nil
+		return countedConn(c, turns, 0, snoops), nil
+	})
+	t.Cleanup(func() { mysql.DeregisterDialContext(name) })
+	cfg.Net = name
+	return cfg, turns
+}
+
+// myWarmPipeline runs a no-op batch directly on each of the n connections db hands out next, held at once
+// (database/sql reuses the most recently returned idle connections, and opens the others): their init query and,
+// once per connector, the capability probe. The caller's CacheStats are untouched. A server that cannot run batches
+// has nothing to warm.
+func myWarmPipeline(t testing.TB, db *sql.DB, n int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for range n {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return err
-	}); err != nil {
-		t.Fatalf("warming the pipeline path: %v", err)
+		defer conn.Close()
+		if err := conn.Raw(func(dc any) error {
+			tp, ok := dc.(wire.TxPipeliner)
+			if !ok {
+				return fmt.Errorf("%T is not a wire.TxPipeliner", dc)
+			}
+			err := tp.ExecTxPipeline(ctx, nil,
+				[]genrt.PipelineOp{{Desc: myWarmDesc, Decorators: genrt.OpDecorators{AssertRows: -1}}})
+			if errors.Is(err, genrt.ErrWireNotApplicable) {
+				return nil
+			}
+			return err
+		}); err != nil {
+			t.Fatalf("warming the pipeline path: %v", err)
+		}
 	}
 }
 
@@ -806,6 +818,61 @@ func TestRealEngineMySQLWireTransactionTurns(t *testing.T) {
 		}
 		for _, c := range myTxTurnCases() {
 			t.Logf("TURNS %-12s %-52s | wire=%d | sequential=%d", e.name, c.name, cost[c.name][1], cost[c.name][0])
+		}
+	})
+}
+
+// mysqlwire.OpenDB keeps wire.DefaultMaxIdleConns connections idle (database/sql would keep 2): as many concurrent
+// callers as that run on the connections they warmed, one turn per pipeline, and none is closed and opened again
+// (a handshake and the session read of its first batch: 2 more turns on MySQL 8.4).
+func TestRealEngineMySQLOpenDBKeepsConnectionsWarm(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if !e.isMySQL() {
+			t.Skip("MySQL-protocol engines only")
+		}
+		seedItems(t, db)
+		ctx := ctxT(t)
+		cfg, turns := myCountedConfig(t, e.dsn)
+		wdb, err := mysqlwire.OpenDB(cfg.FormatDSN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = wdb.Close() })
+		// More than database/sql's 2, and no more than DefaultMaxIdleConns keeps; bounded so that a machine with many
+		// CPUs does not exhaust the shared engine's connections (MySQL's max_connections is 151).
+		workers := min(wire.DefaultMaxIdleConns(), 8)
+		myWarmPipeline(t, wdb, workers)
+		if st := wdb.Stats(); st.Idle != workers || st.MaxIdleClosed != 0 {
+			t.Fatalf("after warming %d connections: %d idle, %d closed", workers, st.Idle, st.MaxIdleClosed)
+		}
+		q := myq.New(wdb)
+		defer q.Close()
+		const rounds = 5
+		before := turns.Load()
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for range rounds {
+					err := q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
+						p.GetItem(1).AssertFound()
+						return nil
+					})
+					if err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		}
+		wg.Wait()
+		if n, want := turns.Load()-before, int64(workers*rounds); n != want {
+			t.Errorf("%d workers x %d PipelineTx: %d turns, want %d", workers, rounds, n, want)
+		}
+		if st := wdb.Stats(); st.OpenConnections != workers || st.MaxIdleClosed != 0 {
+			t.Errorf("%d connections open, %d closed; want %d, 0", st.OpenConnections, st.MaxIdleClosed, workers)
+		}
+		if st := q.CacheStats(); st.WirePipelines != uint64(workers*rounds) {
+			t.Errorf("%d of %d pipelines on the wire: %+v", st.WirePipelines, workers*rounds, st)
 		}
 	})
 }

@@ -61,13 +61,18 @@ import (
 )
 
 // OpenDB parses dsn (as accepted by go-sql-driver/mysql) and returns a *sql.DB whose connections run
-// sqlgen pipelines in a single round-trip.
+// sqlgen pipelines in a single round-trip. It keeps wire.DefaultMaxIdleConns idle connections (database/sql keeps
+// 2): each connection the pool closes and opens again costs the turns of connecting (1 on MySQL 8.4) and of the
+// session read before its first pipeline (1), and one per hot statement a method call prepares on it again.
+// SetMaxIdleConns overrides it; SetMaxOpenConns below it lowers it too.
 func OpenDB(dsn string) (*sql.DB, error) {
 	c, err := NewConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
-	return sql.OpenDB(c), nil
+	db := sql.OpenDB(c)
+	db.SetMaxIdleConns(wire.DefaultMaxIdleConns())
+	return db, nil
 }
 
 // NewConnector is Connector for a DSN.

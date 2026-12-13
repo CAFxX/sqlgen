@@ -352,6 +352,28 @@ statements:
       FROM seen s
       WHERE n.tenant_id = :tenant_id AND n.provider = :provider AND n.provider_event_id = :event
 
+  # Wakes the workflow of the payment a notification moved (Classify said applied): a message on
+  # :topic, whose id is the event's, so that DBOS keeps one per event. dbos.send_message is DBOS's
+  # documented SQL client function; it raises a foreign key violation, which would fail the
+  # notification, for a workflow that does not exist. So the workflow's row is locked first: one
+  # that does not exist, or that is deleted before the lock, gets no message (it would never read
+  # it), and one that is locked cannot be deleted before this transaction ends. A workflow that
+  # ended gets a message it never reads, as from DBOS's own Send. Its id is the one HandOver gives.
+  - name: Wake
+    kind: exec
+    sql: |
+      WITH w AS MATERIALIZED (
+        SELECT s.workflow_uuid, n.provider_event_id
+        FROM payments.inbox n
+        JOIN dbos.workflow_status s ON s.workflow_uuid = 'pay:' || n.tenant_id || ':' || n.payment
+        WHERE n.tenant_id = :tenant_id:int64 AND n.provider = :provider:string
+          AND n.provider_event_id = :event:string AND n.outcome = 'applied'
+        FOR KEY SHARE OF s
+      )
+      SELECT dbos.send_message(w.workflow_uuid, to_json(w.provider_event_id), :topic:string,
+               w.workflow_uuid || ':' || w.provider_event_id)
+      FROM w
+
   - name: DeliveryOf
     kind: one
     result_type: DeliveryRow
