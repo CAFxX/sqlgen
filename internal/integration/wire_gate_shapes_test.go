@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/CAFxX/sqlgen"
@@ -183,7 +184,11 @@ func TestRealEngineGatedWriteShapes(t *testing.T) {
 			sh   gateShape
 			mode gateMode
 		}
-		var jobs []job // mode-major, so that the lanes share the modes (the transactional ones are slower)
+		// refused: the server's error for a shape it does not run (MySQL 8's row alias on MariaDB and TiDB, WITH ...
+		// UPDATE on MariaDB 10.11, MERGE on CockroachDB), decided once per shape by its sequential run with the arm
+		// taken. A batch holds the statement even where it does not run, so the paths cannot agree on such a shape.
+		var refusedOnce sync.Map // shape name -> func() string
+		var jobs []job           // mode-major, so that the lanes share the modes (the transactional ones are slower)
 		for _, mode := range gateModes {
 			for _, sh := range shapes {
 				jobs = append(jobs, job{sh, mode})
@@ -255,6 +260,12 @@ func TestRealEngineGatedWriteShapes(t *testing.T) {
 			for i := lane; i < len(jobs); i += testLanes {
 				sh, mode := jobs[i].sh, jobs[i].mode
 				t.Run(strings.ReplaceAll(sh.name+"/"+mode.name, " ", "_"), func(t *testing.T) {
+					refused, _ := refusedOnce.LoadOrStore(sh.name, sync.OnceValue(func() string {
+						return run(t, seqDB, seqQ, gateModes[0], sh).Err
+					}))
+					if err := refused.(func() string)(); err != "" {
+						t.Skipf("the server refuses the statement: %s", err)
+					}
 					seq, wire := run(t, seqDB, seqQ, mode, sh), run(t, wireDB, wireQ, mode, sh)
 					if seq.Err != wire.Err || seq.State != wire.State || seq.Report != wire.Report {
 						t.Fatalf("wire diverges from sequential:\n  sequential %+v\n  wire       %+v", seq, wire)

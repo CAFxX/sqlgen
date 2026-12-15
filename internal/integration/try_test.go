@@ -220,9 +220,10 @@ func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// one batch; mysqlwire takes a second turn for the block that ends in Abort(nil) (bug-hunt backlog H12)
+	// one batch; on MySQL (not MariaDB or TiDB) mysqlwire takes a second turn for the block that ends in
+	// Abort(nil) (bug-hunt backlog H12)
 	want := int64(1)
-	if !e.isPG() {
+	if e.family == famMySQL {
 		want = 2
 	}
 	if cost != want {

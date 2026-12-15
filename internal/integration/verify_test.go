@@ -38,6 +38,12 @@ func repoConfigs(t *testing.T, f family) []string {
 				// ...), which sqlgen-verify rightly warns about; TestRealEngineServerTypedParams checks it.
 				continue
 			}
+			gate, isGate := map[string]family{"gatemy": famMySQL, "gatepg": famPostgres}[filepath.Dir(file)]
+			if isGate && gate != f {
+				// The gate-shape corpora hold statements other engines of the family refuse on purpose (MySQL 8's row
+				// alias, MERGE); TestRealEngineGatedWriteShapes skips them there.
+				continue
+			}
 			c := parseConfig(t, file)
 			ok := false
 			switch d := c.Dialect; f {
