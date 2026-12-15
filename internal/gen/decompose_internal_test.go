@@ -132,6 +132,23 @@ func TestDecomposabilityClassification(t *testing.T) {
 		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id
 			JOIN u ON u.id = v.d SET t.n = u.n`, false},
 		{KindExec, `UPDATE t SET n = n + 1 WHERE id IN (:ids:[]int64) AND k IN (TABLE u)`, false},
+		// An UPDATE that changes what its collection matches on: a later chunk matches the rows an earlier one moved.
+		{KindExec, `UPDATE t SET k = k + 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t AS a SET n = 1, (m, K) = (1, 2)
+			WHERE org = 1 AND lower(a.k) IN (:ks:[]string)`, false},
+		{KindExec, `UPDATE t SET k = v.nk FROM (VALUES :rows:[]D(K:int64, NK:int64)) AS v(k, nk)
+			WHERE t.k = v.k`, false},
+		{KindExec, `WITH v(k, nk) AS (VALUES :rows:[]D(K:int64, NK:int64))
+			UPDATE t SET "k" = v.nk FROM v WHERE t.k = v.k`, false},
+		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(K:int64, NK:int64)) v(k, nk) ON t.k = v.k SET t.k = v.nk`, false},
+		{KindExec, `MERGE INTO t USING (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id
+			WHEN MATCHED THEN UPDATE SET n = v.d WHEN NOT MATCHED THEN INSERT (id, n) VALUES (v.id, v.d)`, false},
+		// ... and one that changes only other columns.
+		{KindExec, `UPDATE t SET status = 'done' WHERE status = 'new' AND id IN (:ids:[]int64)`, true},
+		{KindExec, `UPDATE t SET n = CASE WHEN k = 1 THEN 2 ELSE n END, m = 0
+			WHERE id IN (:ids:[]int64)`, true},
+		{KindExec, `UPDATE t SET k = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d)
+			WHERE t.id = v.id`, true},
 		// A data-modifying CTE runs once per chunk.
 		{KindMany, `WITH d AS (UPDATE u SET n = n + 1 RETURNING id)
 			SELECT id:int64 FROM t WHERE id IN (:ids:[]int64)`, false},

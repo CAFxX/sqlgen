@@ -24,8 +24,8 @@ import (
 //     operation (UNION, INTERSECT, EXCEPT). For an IN list, OR is also rejected at those levels.
 //     In a SELECT, sub-queries that do not contain the collection (a scalar sub-query in the projection, an
 //     EXISTS in another conjunct, a CTE body) are evaluated independently of the chunking and are ignored.
-//   - A statement that writes reads only the rows it writes and its collection (chunkedWriteReads): a later
-//     chunk would read the earlier chunks' writes.
+//   - A statement that writes reads only the rows it writes and its collection (chunkedWriteReads), and changes
+//     nothing its collection matches on (chunkedUpdateMovesRows): a later chunk would read the earlier chunks' writes.
 //   - Every function call of the select list of a SELECT must be known not to be an aggregate (calls.go).
 
 type dtokKind uint8
@@ -256,7 +256,144 @@ func decomposable(cs *compiledStmt) (bool, string) {
 	if why := chunkedWriteReads(cs, toks); why != "" {
 		return false, why
 	}
+	if why := chunkedUpdateMovesRows(cs, toks); why != "" {
+		return false, why
+	}
 	return true, ""
+}
+
+// chunkedUpdateMovesRows reports why a write may not be chunked although it reads only the rows it writes, or "":
+// a MERGE (a later chunk would match the rows the earlier chunks inserted), or an UPDATE that sets a column of
+// what its collection matches on (UPDATE t SET k = k + 1 WHERE k IN (...)): a row an earlier chunk changed may then
+// match a later chunk's elements and be changed again. What it matches on is the conjunct holding an IN list, or
+// the WHERE / ON conjuncts naming the VALUES rows joined in. Names compare case-insensitively.
+func chunkedUpdateMovesRows(cs *compiledStmt, toks []dtok) string {
+	match := matchParens(toks)
+	word := func(i int, w string) bool {
+		return i >= 0 && i < len(toks) && toks[i].kind == dtWord && toks[i].text == w
+	}
+	name := func(t dtok) string { return strings.ToLower(unquoteName(t, cs.dialect)) }
+	set := -1
+	for i := 0; i < len(toks); i++ {
+		switch {
+		case toks[i].kind == dtOpen:
+			i = match[i]
+		case word(i, "merge"):
+			return "it is a MERGE: a later chunk would match the rows the earlier chunks inserted"
+		case set < 0 && word(i, "set"):
+			set = i
+		}
+	}
+	if cs.StmtVerb != genrt.VerbUpdate || set < 0 {
+		return ""
+	}
+	// The columns the SET list assigns: each item is [qualifier.]column = ... or (a, b, ...) = ...
+	assigned := map[string]bool{}
+	for i := set + 1; i < len(toks); {
+		if toks[i].kind == dtOpen {
+			for k := i + 1; k < match[i]; k++ {
+				if isNameTok(toks[k]) {
+					assigned[name(toks[k])] = true
+				}
+			}
+		} else {
+			last := i
+			for k := i; k < len(toks) && (isNameTok(toks[k]) || isDotTok(toks[k])); k++ {
+				if isNameTok(toks[k]) {
+					last = k
+				}
+			}
+			assigned[name(toks[last])] = true
+		}
+		// to the next item: past a top-level comma, or the end of the list
+		for i < len(toks) && toks[i].kind != dtComma {
+			t := toks[i]
+			if t.kind == dtWord && (t.text == "from" || t.text == "where" || t.text == "returning" || t.text == "order" ||
+				t.text == "limit") || t.kind == dtOp && t.text == ";" {
+				i = len(toks)
+				break
+			}
+			if t.kind == dtOpen {
+				i = match[i]
+			}
+			i++
+		}
+		i++
+	}
+	// conjunct returns the names of the conjunct holding toks[i], at i's own level: up to an AND, a clause keyword
+	// or the enclosing parenthesis on either side, groups included.
+	conjunct := func(i int) []string {
+		lo, hi := i, i
+		for lo > 0 {
+			p := toks[lo-1]
+			if p.kind == dtOpen || p.kind == dtWord && (p.text == "and" || clauseWords[p.text]) {
+				break
+			}
+			lo--
+			if p.kind == dtClose {
+				lo = match[lo]
+			}
+		}
+		for hi+1 < len(toks) {
+			n := toks[hi+1]
+			if n.kind == dtClose || n.kind == dtWord && (n.text == "and" || clauseWords[n.text]) || n.kind == dtOp && n.text == ";" {
+				break
+			}
+			hi++
+			if n.kind == dtOpen {
+				hi = match[hi]
+			}
+		}
+		var names []string
+		for k := lo; k <= hi; k++ {
+			if isNameTok(toks[k]) {
+				names = append(names, name(toks[k]))
+			}
+		}
+		return names
+	}
+	ci := slices.IndexFunc(toks, func(t dtok) bool { return t.kind == dtColl })
+	var matched []string
+	if ci >= 2 && word(ci-2, "in") {
+		matched = conjunct(ci - 2)
+	} else {
+		// A VALUES join: every top-level WHERE / ON conjunct that names its rows (alias.col).
+		alias := ""
+		if word(0, "with") {
+			alias = toks[1].text
+		} else {
+			for o := ci - 1; o >= 0; o-- {
+				if toks[o].kind == dtOpen && match[o] > ci {
+					a := match[o] + 1
+					if word(a, "as") {
+						a++
+					}
+					if a < len(toks) {
+						alias = toks[a].text
+					}
+					break
+				}
+			}
+		}
+		clause := ""
+		for i := 0; i < len(toks); i++ {
+			switch t := toks[i]; {
+			case t.kind == dtOpen:
+				i = match[i]
+			case t.kind == dtWord && clauseWords[t.text]:
+				clause = t.text
+			case (clause == "where" || clause == "on") && t.kind == dtWord && t.text == alias && i+1 < len(toks) &&
+				isDotTok(toks[i+1]):
+				matched = append(matched, conjunct(i)...)
+			}
+		}
+	}
+	for _, n := range matched {
+		if assigned[n] {
+			return "it sets " + n + ", which its collection matches on: a later chunk would match the rows the earlier chunks changed"
+		}
+	}
+	return ""
 }
 
 // decomposableShape reports whether the collection of cs stands where its chunks' results concatenate.
