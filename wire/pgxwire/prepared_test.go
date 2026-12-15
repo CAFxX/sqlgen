@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -29,17 +30,71 @@ import (
 
 // wireCounter counts what a pool's connections write: the batches, and their bytes. A simple Query (the ping of
 // database/sql's session reset) does not count, but in all, which counts every write. While recording, it also keeps
-// the messages written (sentMessages).
+// the messages written (sentMessages). Armed (stallNextWrite), it holds a write as a stalled CPU would.
 type wireCounter struct {
 	writes, bytes, all atomic.Int64
 	recording          atomic.Bool
 	mu                 sync.Mutex
 	sent               []string
+	stall              atomic.Int32  // the stall* phase of the write held
+	readerBlocked      chan struct{} // the held write may return; capacity 1
+}
+
+// The phases of a held write (wireCounter.stallNextWrite).
+const (
+	stallOff      int32 = iota // no write held, or it returned
+	stallArmed                 // the next write is held
+	stallWritten               // held: waiting for a read to return the server's answer
+	stallAnswered              // held: waiting for the next read to begin
+)
+
+// stallNextWrite holds the next write, once sent, until pgx's background reader (started by a write that has not
+// returned within 15 ms) has read the server's answer and is reading the socket again: pgx then stops it while it is
+// blocked there, as when the CPU stalls a write under load. The pool must have one connection.
+func (n *wireCounter) stallNextWrite() { n.stall.Store(stallArmed) }
+
+// stalled says whether the write stallNextWrite held went through every phase.
+func (n *wireCounter) stalled() bool { return n.stall.Load() == stallOff }
+
+// settle hands the pool's one connection out and back, unused, until a hand-out writes nothing. A write pgx found
+// slow leaves its background reader blocked on the socket, and the next hand-out's check pings to end it (pgconn's
+// SyncConn, liveness.go): that turn belongs to whatever wrote last, so a measurement settles first.
+func (n *wireCounter) settle(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	for range 4 { // a ping of its own may be slow: a second hand-out ends what it started
+		before := n.all.Load()
+		c, err := db.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if n.all.Load() == before {
+			return
+		}
+	}
+	t.Fatal("every hand-out of the connection writes")
 }
 
 type countedConn struct {
 	net.Conn
 	n *wireCounter
+}
+
+// NetConn returns the connection c counts: pgxwire looks at its socket (liveness.go), so a reused connection is
+// pinged only after DefaultPingAfterIdle, not pgx's one second, which a loaded machine can exceed between two calls.
+func (c countedConn) NetConn() net.Conn { return c.Conn }
+
+func (c countedConn) Read(p []byte) (int, error) {
+	if c.n.stall.CompareAndSwap(stallAnswered, stallOff) {
+		c.n.readerBlocked <- struct{}{}
+	}
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.n.stall.CompareAndSwap(stallWritten, stallAnswered)
+	}
+	return n, err
 }
 
 func (c countedConn) Write(p []byte) (int, error) {
@@ -53,7 +108,17 @@ func (c countedConn) Write(p []byte) (int, error) {
 		c.n.writes.Add(1)
 		c.n.bytes.Add(int64(len(p)))
 	}
-	return c.Conn.Write(p)
+	if !c.n.stall.CompareAndSwap(stallArmed, stallWritten) {
+		return c.Conn.Write(p)
+	}
+	n, err := c.Conn.Write(p)
+	if err == nil {
+		select { // bounded: should pgx's reader never come, the write is merely late (stalled says so)
+		case <-c.n.readerBlocked:
+		case <-time.After(10 * time.Second):
+		}
+	}
+	return n, err
 }
 
 // record runs call and returns the messages written meanwhile (sentMessages).
@@ -115,7 +180,7 @@ func onePool(t *testing.T, e testEngine, mode pgx.QueryExecMode) (*sql.DB, *wire
 	if mode != 0 {
 		cfg.DefaultQueryExecMode = mode
 	}
-	n := &wireCounter{}
+	n := &wireCounter{readerBlocked: make(chan struct{}, 1)}
 	dial := cfg.DialFunc
 	cfg.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		c, err := dial(ctx, network, addr)
