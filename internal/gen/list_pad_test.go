@@ -88,7 +88,9 @@ func TestPaddedListsMatchExactLists(t *testing.T) {
 	if raceReduced {
 		iterations = 60
 	}
-	for _, budget := range []int{0, 5} { // the default chunk size, and chunks of at most 5 parameters
+	// The default chunk size, and chunks of at most 5 and 7 parameters: BumpUsersByIDs takes 4 and 6 ids per chunk,
+	// so a chunk of 5 ids pads to 6, not 8.
+	for _, budget := range []int{0, 5, 7} {
 		t.Run(fmt.Sprintf("budget=%d", budget), func(t *testing.T) {
 			t.Parallel()
 			db, _ := setupE2EDB(t)
@@ -209,6 +211,48 @@ func TestPaddedListsMatchExactLists(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Padding never takes a statement past the parameter limit of the wire (32766 for ?): a statement that cannot
+// bound its parameters (two lists) sends its lists as they are when padded ones would not fit, through the method
+// and the pipeline alike. Padded, 32000 + 600 ids would be 32000 + 1024.
+func TestPaddingStaysWithinTheParameterLimit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, q := setupE2EDB(t)
+	for i := 1; i <= 3; i++ {
+		mustExecE2E(t, db, `INSERT INTO users (id, org_id, email, role, score, bio) VALUES (?, 1, 'e', 'r', 0, '')`, i)
+	}
+	a, b := make([]int64, 32000), make([]int64, 600)
+	for i := range a {
+		a[i] = int64(i + 3) // 3 is the one row a matches
+	}
+	for i := range b {
+		b[i] = int64(-i) // none matches
+	}
+	b[599] = 1
+	got, err := q.UsersInEither(ctx, a, b)
+	if err != nil || !slices.Equal(got, []int64{1, 3}) {
+		t.Fatalf("UsersInEither(32000 ids, 600 ids) = %v, %v; want [1 3]", got, err)
+	}
+	pl := q.Pipeline(ctx)
+	queued := pl.UsersInEither(a, b)
+	if err := pl.Flush(); err != nil {
+		t.Fatalf("Pipeline.UsersInEither(32000 ids, 600 ids): %v", err)
+	}
+	if got, err := queued.Get(); err != nil || !slices.Equal(got, []int64{1, 3}) {
+		t.Fatalf("Pipeline.UsersInEither(32000 ids, 600 ids) = %v, %v; want [1 3]", got, err)
+	}
+	// Small lists are still padded: 3 and 5 ids are one statement with 4 and 8 placeholders.
+	sent := newSentStatements()
+	q2 := New(db, sqlgen.WithObserver(sent.observe), sqlgen.WithObservedArgs())
+	defer q2.Close()
+	if _, err := q2.UsersInEither(ctx, []int64{1, 2, 3}, []int64{4, 5, 6, 7, 8}); err != nil {
+		t.Fatal(err)
+	}
+	if n := sent.maxArgs["gen_test.UsersInEither"]; n != 12 {
+		t.Errorf("UsersInEither(3 ids, 5 ids) sent %d arguments, want 4 + 8", n)
 	}
 }
 

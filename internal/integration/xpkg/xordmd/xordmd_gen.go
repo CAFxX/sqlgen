@@ -334,13 +334,13 @@ func (q *Queries) ProductsSeq(ctx context.Context, skus sqlgen.Query, selectCols
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeProductsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandProductsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.SKUs
 		in := genrt.RenderInput{

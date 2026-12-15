@@ -472,17 +472,24 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, after Searc
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p, genrt.PadListLimit)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandSearchMembersParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+		if err := expandSearchMembersParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeSearchMembersKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandSearchMembersParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), genrt.PadListLimit)
+			sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -525,15 +532,22 @@ func (pl *Pipeline) SearchMembers(orgID int64, after SearchMembersSeek, sort Sea
 		Sort:  sort,
 		Limit: limit,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeSearchMembersKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,

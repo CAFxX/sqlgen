@@ -869,13 +869,13 @@ func (q *Queries) StreamFulfilledOrdersSeq(ctx context.Context, cutoffTs int64, 
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeStreamFulfilledOrdersKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandStreamFulfilledOrdersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1212,14 +1212,21 @@ func (pl *Pipeline) DeleteFulfilledOrdersByIDs(ids []int64) *sqlgen.ExecFuture {
 	p := paramsDeleteFulfilledOrdersByIDs{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeDeleteFulfilledOrdersByIDsKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeDeleteFulfilledOrdersByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDeleteFulfilledOrdersByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandDeleteFulfilledOrdersByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeDeleteFulfilledOrdersByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandDeleteFulfilledOrdersByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteFulfilledOrdersByIDs", Package: "inventory", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

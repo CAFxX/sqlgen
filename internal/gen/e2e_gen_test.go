@@ -630,12 +630,12 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64, selectCols ...GetUs
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetUserByIDKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetUserByIDParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1008,14 +1008,21 @@ func (pl *Pipeline) ListUsersByIDs(ids []int64, selectCols ...ListUsersByIDsCols
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeListUsersByIDsKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeListUsersByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandListUsersByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandListUsersByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeListUsersByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandListUsersByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ListUsersByIDs", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -1190,13 +1197,13 @@ func (q *Queries) SelectUserProfileSubsetSeq(ctx context.Context, args SelectUse
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeSelectUserProfileSubsetKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandSelectUserProfileSubsetParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1481,24 +1488,31 @@ func (q *Queries) SearchUsersCoupledSeq(ctx context.Context, opts ...SearchUsers
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeSearchUsersCoupledKey(p, genrt.PadListLimit)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeSearchUsersCoupledKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandSearchUsersCoupledParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+		if err := expandSearchUsersCoupledParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeSearchUsersCoupledKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandSearchUsersCoupledParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [2]int
 		var subsBuf [1]sqlgen.Query
 		if p.blocks&(1<<0) != 0 {
-			sliceLensBuf[0] = genrt.PadLen(len(p.OrgTiers), genrt.PadListLimit)
+			sliceLensBuf[0] = genrt.PadLen(len(p.OrgTiers), padLimit)
 		}
 		if p.blocks&(1<<0) != 0 {
 			subsBuf[0] = p.OrgSub
 		}
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[1] = genrt.PadLen(len(p.Roles), genrt.PadListLimit)
+			sliceLensBuf[1] = genrt.PadLen(len(p.Roles), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -1535,22 +1549,29 @@ func (q *Queries) SearchUsersCoupledSeq(ctx context.Context, opts ...SearchUsers
 
 func (pl *Pipeline) SearchUsersCoupled(opts ...SearchUsersCoupledOption) *sqlgen.SliceFuture[SearchUsersCoupledRow] {
 	p, optErr := newParamsSearchUsersCoupled(paramsSearchUsersCoupled{}, opts)
-	vk, colMask, flagMask, approxArgs := computeSearchUsersCoupledKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeSearchUsersCoupledKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandSearchUsersCoupledParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandSearchUsersCoupledParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeSearchUsersCoupledKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandSearchUsersCoupledParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [2]int
 	var subsBuf [1]sqlgen.Query
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = genrt.PadLen(len(p.OrgTiers), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.OrgTiers), padLimit)
 	}
 	if p.blocks&(1<<0) != 0 {
 		subsBuf[0] = p.OrgSub
 	}
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[1] = genrt.PadLen(len(p.Roles), genrt.PadListLimit)
+		sliceLensBuf[1] = genrt.PadLen(len(p.Roles), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -1890,13 +1911,13 @@ func (q *Queries) PageUsersSeq(ctx context.Context, args PageUsersParams, opts .
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computePageUsersKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandPageUsersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -2082,13 +2103,13 @@ func (q *Queries) UsersFromCTEAndInSubquerySeq(ctx context.Context, ctesub sqlge
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeUsersFromCTEAndInSubqueryKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUsersFromCTEAndInSubqueryParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [2]sqlgen.Query
 		subsBuf[0] = p.Ctesub
 		subsBuf[1] = p.Idsub
@@ -3071,14 +3092,21 @@ func (pl *Pipeline) UserIDsNearScore(score int64, ids []int64) *sqlgen.SliceFutu
 		Score: score,
 		IDs:   ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeUserIDsNearScoreKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeUserIDsNearScoreKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandUserIDsNearScoreParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandUserIDsNearScoreParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeUserIDsNearScoreKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandUserIDsNearScoreParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UserIDsNearScore", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3229,10 +3257,10 @@ func (q *Queries) UserEmailBytes(ctx context.Context, id int64) ([]byte, error) 
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeUserEmailBytesKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandUserEmailBytesParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3343,10 +3371,10 @@ func (q *Queries) UserBioIfSetSeq(ctx context.Context) iter.Seq2[*string, error]
 		var zero *string
 		p := paramsUserBioIfSet{}
 		vk, colMask, flagMask, approxArgs := computeUserBioIfSetKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandUserBioIfSetParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -3471,10 +3499,10 @@ func (q *Queries) UserEmailOnly(ctx context.Context, id int64) (EmailOnly, error
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeUserEmailOnlyKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandUserEmailOnlyParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3764,14 +3792,21 @@ func (pl *Pipeline) UserRoleCountsIn(ids []int64, selectCols ...UserRoleCountsIn
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeUserRoleCountsInKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeUserRoleCountsInKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandUserRoleCountsInParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandUserRoleCountsInParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeUserRoleCountsInKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandUserRoleCountsInParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UserRoleCountsIn", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3994,14 +4029,21 @@ func (pl *Pipeline) TopUsersIn(ids []int64) *sqlgen.SliceFuture[int64] {
 	p := paramsTopUsersIn{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeTopUsersInKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeTopUsersInKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandTopUsersInParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandTopUsersInParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeTopUsersInKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandTopUsersInParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "TopUsersIn", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4136,14 +4178,21 @@ func (pl *Pipeline) BumpUsersByIDs(bonus int64, ids []int64) *sqlgen.ExecFuture 
 		Bonus: bonus,
 		IDs:   ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeBumpUsersByIDsKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeBumpUsersByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandBumpUsersByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandBumpUsersByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeBumpUsersByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandBumpUsersByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BumpUsersByIDs", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4415,14 +4464,21 @@ func (pl *Pipeline) UserIDsInNullable(ids []*int64) *sqlgen.SliceFuture[int64] {
 	p := paramsUserIDsInNullable{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeUserIDsInNullableKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeUserIDsInNullableKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandUserIDsInNullableParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandUserIDsInNullableParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeUserIDsInNullableKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandUserIDsInNullableParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UserIDsInNullable", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4643,14 +4699,21 @@ func (pl *Pipeline) UserIDsNotIn(ids []*int64) *sqlgen.SliceFuture[int64] {
 	p := paramsUserIDsNotIn{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeUserIDsNotInKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeUserIDsNotInKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandUserIDsNotInParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandUserIDsNotInParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeUserIDsNotInKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandUserIDsNotInParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UserIDsNotIn", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4746,15 +4809,22 @@ func (q *Queries) CountUsersIn(ctx context.Context, ids []int64) (int64, error) 
 	p := paramsCountUsersIn{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeCountUsersInKey(p, genrt.PadListLimit)
-	_ = colMask
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountUsersInKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandCountUsersInParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+	if err := expandCountUsersInParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountUsersInKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandCountUsersInParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4777,11 +4847,18 @@ func (pl *Pipeline) CountUsersIn(ids []int64) *sqlgen.RowFuture[int64] {
 	p := paramsCountUsersIn{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeCountUsersInKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountUsersInKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandCountUsersInParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandCountUsersInParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountUsersInKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandCountUsersInParams(argBuf, sqlDialect, p, padLimit)
+	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4791,6 +4868,190 @@ func (pl *Pipeline) CountUsersIn(ids []int64) *sqlgen.RowFuture[int64] {
 		func(rs genrt.RowScanner, dst *int64) error { return scanCountUsersInRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.RowFuture[int64])(fut)
+}
+
+type paramsUsersInEither struct {
+	A []int64
+	B []int64
+}
+
+var descUsersInEither = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "UsersInEither",
+	Package:     "gen_test",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT id ", "FROM users WHERE id IN (", ") OR id IN (", ") ", "ORDER BY id"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	NumSlices: 2,
+})
+
+func expandUsersInEitherParams(dst *[]any, dialect genrt.Dialect, p paramsUsersInEither, padLimit int) error {
+	_ = dialect
+	_ = p
+	if len(p.A) == 0 {
+		return genrt.EmptySliceError("gen_test.UsersInEither", "A")
+	}
+	for _, v := range p.A {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.A), padLimit)
+	if len(p.B) == 0 {
+		return genrt.EmptySliceError("gen_test.UsersInEither", "B")
+	}
+	for _, v := range p.B {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.B), padLimit)
+	return nil
+}
+
+func expandUsersInEitherArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandUsersInEitherParams(dst, dialect, params.(paramsUsersInEither), genrt.PadListLimit)
+}
+
+func computeUsersInEitherKey(p paramsUsersInEither, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = uint64(genrt.PadLen(len(p.A), padLimit))
+	approxArgs += int(d0)
+	var d1 uint64
+	d1 = uint64(genrt.PadLen(len(p.B), padLimit))
+	approxArgs += int(d1)
+	vk := genrt.MakeVariantKey(descUsersInEither.StmtID, colMask, flagMask, orderKey, d0, d1)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// UsersInEitherQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func UsersInEitherQuery(a []int64, b []int64) sqlgen.Query {
+	p := paramsUsersInEither{
+		A: a,
+		B: b,
+	}
+	_, colMask, flagMask, _ := computeUsersInEitherKey(p, genrt.PadListLimit)
+	var sliceLensBuf [2]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.A), genrt.PadListLimit)
+	sliceLensBuf[1] = genrt.PadLen(len(p.B), genrt.PadListLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return genrt.NewQuery(descUsersInEither, in, p, expandUsersInEitherArgs)
+}
+
+func scanUsersInEitherRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) UsersInEither(ctx context.Context, a []int64, b []int64) ([]int64, error) {
+	return sqlgen.AppendTo(nil, q.UsersInEitherSeq(ctx, a, b))
+}
+
+func (q *Queries) UsersInEitherSeq(ctx context.Context, a []int64, b []int64) iter.Seq2[int64, error] {
+	return func(yield func(int64, error) bool) {
+		var zero int64
+		p := paramsUsersInEither{
+			A: a,
+			B: b,
+		}
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeUsersInEitherKey(p, padLimit)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandUsersInEitherParams(argBuf, sqlDialect, p, padLimit); err != nil {
+			yield(zero, err)
+			return
+		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeUsersInEitherKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandUsersInEitherParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
+		var sliceLensBuf [2]int
+		sliceLensBuf[0] = genrt.PadLen(len(p.A), padLimit)
+		sliceLensBuf[1] = genrt.PadLen(len(p.B), padLimit)
+		in := genrt.RenderInput{
+			ColMask:   colMask,
+			FlagMask:  flagMask,
+			SliceLens: sliceLensBuf[:],
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUsersInEither.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descUsersInEither, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
+		var item int64
+		for sqlRows.Next() {
+			call.Row()
+			if err := scanUsersInEitherRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) UsersInEither(a []int64, b []int64) *sqlgen.SliceFuture[int64] {
+	p := paramsUsersInEither{
+		A: a,
+		B: b,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeUsersInEitherKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUsersInEitherParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeUsersInEitherKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandUsersInEitherParams(argBuf, sqlDialect, p, padLimit)
+	}
+	var sliceLensBuf [2]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.A), padLimit)
+	sliceLensBuf[1] = genrt.PadLen(len(p.B), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := genrt.QueueSlice(pl.p, descUsersInEither.StmtID, descUsersInEither, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanUsersInEitherRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[int64])(fut)
 }
 
 type paramsUsersIfIDsSpell struct {
@@ -4930,13 +5191,13 @@ func (q *Queries) UsersIfIDsSpellSeq(ctx context.Context, want string, opts ...U
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeUsersIfIDsSpellKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUsersIfIDsSpellParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		if p.blocks&(1<<0) != 0 {
 			sliceLensBuf[0] = len(p.IDs)
@@ -5626,13 +5887,13 @@ func (q *Queries) PageQuadSeq(ctx context.Context, p PageQuadParams) iter.Seq2[Q
 	return func(yield func(QuadItem, error) bool) {
 		var zero QuadItem
 		vk, colMask, flagMask, approxArgs := computePageQuadKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandPageQuadParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -5748,10 +6009,10 @@ func (q *Queries) FwdInsertOrder(ctx context.Context, customer string, total int
 		Total:    total,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdInsertOrderKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdInsertOrderParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -6108,10 +6369,10 @@ func (q *Queries) FwdOrderByCustomer(ctx context.Context, customer string) (int6
 		Customer: customer,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdOrderByCustomerKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdOrderByCustomerParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -6457,10 +6718,10 @@ func (q *Queries) FwdCountLines(ctx context.Context, args FwdCountLinesParams, o
 		return zero, optErr
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdCountLinesKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdCountLinesParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -6589,10 +6850,10 @@ func (q *Queries) FwdLineSkusSeq(ctx context.Context, orderID int64, minQty int6
 			MinQty:  minQty,
 		}
 		vk, colMask, flagMask, approxArgs := computeFwdLineSkusKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandFwdLineSkusParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -6796,10 +7057,10 @@ func (q *Queries) FwdSumQty(ctx context.Context, opts ...FwdSumQtyOption) (int64
 		return zero, optErr
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSumQtyKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSumQtyParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -6959,16 +7220,23 @@ func (q *Queries) CountUsersWithRoles(ctx context.Context, opts ...CountUsersWit
 	if optErr != nil {
 		return zero, optErr
 	}
-	vk, colMask, flagMask, approxArgs := computeCountUsersWithRolesKey(p, genrt.PadListLimit)
-	_ = colMask
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountUsersWithRolesKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandCountUsersWithRolesParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+	if err := expandCountUsersWithRolesParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountUsersWithRolesKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandCountUsersWithRolesParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = genrt.PadLen(len(p.Roles), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Roles), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -6990,15 +7258,22 @@ func (q *Queries) CountUsersWithRoles(ctx context.Context, opts ...CountUsersWit
 
 func (pl *Pipeline) CountUsersWithRoles(opts ...CountUsersWithRolesOption) *sqlgen.RowFuture[int64] {
 	p, optErr := newParamsCountUsersWithRoles(paramsCountUsersWithRoles{}, opts)
-	vk, colMask, flagMask, approxArgs := computeCountUsersWithRolesKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountUsersWithRolesKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandCountUsersWithRolesParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandCountUsersWithRolesParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountUsersWithRolesKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandCountUsersWithRolesParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = genrt.PadLen(len(p.Roles), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Roles), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -7959,10 +8234,10 @@ func (q *Queries) CollidingOptionFieldSeq(ctx context.Context, opts ...Colliding
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeCollidingOptionFieldKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandCollidingOptionFieldParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -8151,19 +8426,26 @@ func (q *Queries) ImportFwdOrdersKeepingSeq(ctx context.Context, rows []FwdKeepR
 		if len(rows) == 0 {
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeImportFwdOrdersKeepingKey(p, genrt.PadListLimit)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeImportFwdOrdersKeepingKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandImportFwdOrdersKeepingParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+		if err := expandImportFwdOrdersKeepingParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeImportFwdOrdersKeepingKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandImportFwdOrdersKeepingParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		var tupleLensBuf [1]int
 		tupleLensBuf[0] = len(p.Rows)
 		if p.blocks&(1<<0) != 0 {
-			sliceLensBuf[0] = genrt.PadLen(len(p.Keep), genrt.PadListLimit)
+			sliceLensBuf[0] = genrt.PadLen(len(p.Keep), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -8205,17 +8487,24 @@ func (pl *Pipeline) ImportFwdOrdersKeeping(rows []FwdKeepRow, opts ...ImportFwdO
 	if len(rows) == 0 && optErr == nil {
 		return (*sqlgen.SliceFuture[int64])(genrt.QueueSliceNoop[int64](pl.p, descImportFwdOrdersKeeping))
 	}
-	vk, colMask, flagMask, approxArgs := computeImportFwdOrdersKeepingKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeImportFwdOrdersKeepingKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandImportFwdOrdersKeepingParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandImportFwdOrdersKeepingParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeImportFwdOrdersKeepingKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandImportFwdOrdersKeepingParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = genrt.PadLen(len(p.Keep), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Keep), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -8446,13 +8735,13 @@ func (q *Queries) FwdOrdersAboveSeq(ctx context.Context, minParam int64, opts ..
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFwdOrdersAboveKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFwdOrdersAboveParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -8720,13 +9009,13 @@ func (q *Queries) FwdLinesOfOrderSeq(ctx context.Context, args FwdLinesOfOrderPa
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFwdLinesOfOrderKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFwdLinesOfOrderParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -9025,17 +9314,24 @@ func (q *Queries) FwdOrdersByIDSeq(ctx context.Context, args FwdOrdersByIDParams
 
 func (pl *Pipeline) FwdOrdersByID(args FwdOrdersByIDParams, opts ...FwdOrdersByIDOption) *sqlgen.SliceFuture[int64] {
 	p, optErr := newParamsFwdOrdersByID(paramsFwdOrdersByID{FwdOrdersByIDParams: args}, opts)
-	vk, colMask, flagMask, approxArgs := computeFwdOrdersByIDKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFwdOrdersByIDKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFwdOrdersByIDParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandFwdOrdersByIDParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFwdOrdersByIDKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFwdOrdersByIDParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FwdOrdersByID", Package: "gen_test", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

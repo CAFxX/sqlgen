@@ -1139,10 +1139,10 @@ func (q *Queries) TmCountFwd(ctx context.Context, u string, ts time.Time, kParam
 		K:  kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeTmCountFwdKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmCountFwdParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1248,10 +1248,10 @@ func (q *Queries) TmSrcTS(ctx context.Context) (time.Time, error) {
 	var zero time.Time
 	p := paramsTmSrcTS{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTSKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcTSParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1354,10 +1354,10 @@ func (q *Queries) TmSrcTSTZ(ctx context.Context) (time.Time, error) {
 	var zero time.Time
 	p := paramsTmSrcTSTZ{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTSTZKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcTSTZParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1460,10 +1460,10 @@ func (q *Queries) TmSrcD(ctx context.Context) (time.Time, error) {
 	var zero time.Time
 	p := paramsTmSrcD{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcDKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcDParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1566,10 +1566,10 @@ func (q *Queries) TmSrcU(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcU{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcUKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcUParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1672,10 +1672,10 @@ func (q *Queries) TmSrcN(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcN{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcNKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcNParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1778,10 +1778,10 @@ func (q *Queries) TmSrcI2(ctx context.Context) (int16, error) {
 	var zero int16
 	p := paramsTmSrcI2{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI2Key(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcI2Params(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1884,10 +1884,10 @@ func (q *Queries) TmSrcI4(ctx context.Context) (int32, error) {
 	var zero int32
 	p := paramsTmSrcI4{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI4Key(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcI4Params(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1990,10 +1990,10 @@ func (q *Queries) TmSrcI8(ctx context.Context) (int64, error) {
 	var zero int64
 	p := paramsTmSrcI8{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcI8Key(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcI8Params(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2096,10 +2096,10 @@ func (q *Queries) TmSrcF4(ctx context.Context) (float32, error) {
 	var zero float32
 	p := paramsTmSrcF4{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcF4Key(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcF4Params(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2202,10 +2202,10 @@ func (q *Queries) TmSrcF8(ctx context.Context) (float64, error) {
 	var zero float64
 	p := paramsTmSrcF8{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcF8Key(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcF8Params(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2308,10 +2308,10 @@ func (q *Queries) TmSrcT(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcT{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcTParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2414,10 +2414,10 @@ func (q *Queries) TmSrcVC(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcVC{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcVCKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcVCParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2520,10 +2520,10 @@ func (q *Queries) TmSrcC(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcC{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcCKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcCParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2626,10 +2626,10 @@ func (q *Queries) TmSrcB(ctx context.Context) ([]byte, error) {
 	var zero []byte
 	p := paramsTmSrcB{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcBKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcBParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2732,10 +2732,10 @@ func (q *Queries) TmSrcJ(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcJ{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcJKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcJParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2838,10 +2838,10 @@ func (q *Queries) TmSrcJB(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcJB{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcJBKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcJBParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2944,10 +2944,10 @@ func (q *Queries) TmSrcBO(ctx context.Context) (bool, error) {
 	var zero bool
 	p := paramsTmSrcBO{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcBOKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcBOParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3050,10 +3050,10 @@ func (q *Queries) TmSrcE(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcE{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcEKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcEParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3156,10 +3156,10 @@ func (q *Queries) TmSrcDM(ctx context.Context) (int32, error) {
 	var zero int32
 	p := paramsTmSrcDM{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcDMKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcDMParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3262,10 +3262,10 @@ func (q *Queries) TmSrcIA(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcIA{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcIAKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcIAParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3368,10 +3368,10 @@ func (q *Queries) TmSrcTA(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcTA{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcTAKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcTAParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3474,10 +3474,10 @@ func (q *Queries) TmSrcIV(ctx context.Context) (string, error) {
 	var zero string
 	p := paramsTmSrcIV{}
 	vk, colMask, flagMask, approxArgs := computeTmSrcIVKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTmSrcIVParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3788,10 +3788,10 @@ func (q *Queries) FrCount(ctx context.Context, vParam float64, opts ...FrCountOp
 		return zero, optErr
 	}
 	vk, colMask, flagMask, approxArgs := computeFrCountKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFrCountParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3913,15 +3913,22 @@ func (q *Queries) FrCountIn(ctx context.Context, vs []float64) (int64, error) {
 	p := paramsFrCountIn{
 		Vs: vs,
 	}
-	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p, genrt.PadListLimit)
-	_ = colMask
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandFrCountInParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+	if err := expandFrCountInParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFrCountInKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandFrCountInParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.Vs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Vs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3944,11 +3951,18 @@ func (pl *Pipeline) FrCountIn(vs []float64) *sqlgen.RowFuture[int64] {
 	p := paramsFrCountIn{
 		Vs: vs,
 	}
-	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandFrCountInParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandFrCountInParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFrCountInKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFrCountInParams(argBuf, sqlDialect, p, padLimit)
+	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.Vs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Vs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4040,10 +4054,10 @@ func (q *Queries) FrCountFwd(ctx context.Context, vParam float64) (int64, error)
 		V: vParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFrCountFwdKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFrCountFwdParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4154,10 +4168,10 @@ func (q *Queries) FrCountID(ctx context.Context, id int64) (int64, error) {
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeFrCountIDKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFrCountIDParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4269,10 +4283,10 @@ func (q *Queries) FrSrc(ctx context.Context, kParam int64) (float64, error) {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFrSrcKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFrSrcParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4500,10 +4514,10 @@ func (q *Queries) ScSetConfig(ctx context.Context, t string) (string, error) {
 		T: t,
 	}
 	vk, colMask, flagMask, approxArgs := computeScSetConfigKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandScSetConfigParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -5378,10 +5392,10 @@ func (q *Queries) ScGet(ctx context.Context, id int64) (float64, error) {
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeScGetKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandScGetParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -5493,10 +5507,10 @@ func (q *Queries) ScSrc(ctx context.Context, kParam int64) (float64, error) {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeScSrcKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandScSrcParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

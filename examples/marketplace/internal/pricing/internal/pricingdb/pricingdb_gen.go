@@ -295,12 +295,12 @@ func (q *Queries) EndOpenPrices(ctx context.Context, asking sqlgen.Query, tenant
 		TenantID: tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computeEndOpenPricesKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandEndOpenPricesParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Asking
 	in := genrt.RenderInput{
@@ -572,13 +572,13 @@ func (q *Queries) PriceHistorySeq(ctx context.Context, tenantID int64, listingID
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computePriceHistoryKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandPriceHistoryParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -734,10 +734,10 @@ func (q *Queries) CreatePromotion(ctx context.Context, tenantID int64, needsCoup
 		EndsAt:      endsAt,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreatePromotionKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreatePromotionParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -869,10 +869,10 @@ func (q *Queries) EndPromotionSeq(ctx context.Context, tenantID int64, id int64)
 			ID:       id,
 		}
 		vk, colMask, flagMask, approxArgs := computeEndPromotionKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandEndPromotionParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1091,13 +1091,13 @@ func (q *Queries) ListPromotionsSeq(ctx context.Context, tenantID int64, afterID
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListPromotionsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListPromotionsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1242,10 +1242,10 @@ func (q *Queries) CreateCoupon(ctx context.Context, tenantID int64, promotionID 
 		MaxPerParty:    maxPerParty,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateCouponKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreateCouponParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1426,12 +1426,12 @@ func (q *Queries) GetCoupon(ctx context.Context, tenantID int64, code string, se
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetCouponKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetCouponParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1760,10 +1760,10 @@ func (q *Queries) RedemptionOf(ctx context.Context, tenantID int64, code string,
 		PartyID:   partyID,
 	}
 	vk, colMask, flagMask, approxArgs := computeRedemptionOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandRedemptionOfParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2077,12 +2077,12 @@ func (q *Queries) RedeemedTerms(ctx context.Context, redeemed sqlgen.Query, sele
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeRedeemedTermsKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandRedeemedTermsParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Redeemed
 	in := genrt.RenderInput{
@@ -2278,18 +2278,25 @@ func (q *Queries) QuoteSeq(ctx context.Context, priced sqlgen.Query, listingIDs 
 			ListingIDs: listingIDs,
 			SelectCols: genrt.OrCols(selectCols),
 		}
-		vk, colMask, flagMask, approxArgs := computeQuoteKey(p, genrt.PadListLimit)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeQuoteKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandQuoteParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+		if err := expandQuoteParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeQuoteKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandQuoteParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Priced
-		sliceLensBuf[0] = genrt.PadLen(len(p.ListingIDs), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.ListingIDs), padLimit)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -2329,13 +2336,20 @@ func (pl *Pipeline) Quote(priced sqlgen.Query, listingIDs []int64, selectCols ..
 		ListingIDs: listingIDs,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeQuoteKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeQuoteKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandQuoteParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandQuoteParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeQuoteKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandQuoteParams(argBuf, sqlDialect, p, padLimit)
+	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Priced
-	sliceLensBuf[0] = genrt.PadLen(len(p.ListingIDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.ListingIDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

@@ -1584,21 +1584,28 @@ func (q *Queries) FzSearchSeq(ctx context.Context, lo int64, opts ...FzSearchOpt
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeFzSearchKey(p, genrt.PadListLimit)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeFzSearchKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandFzSearchParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+		if err := expandFzSearchParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeFzSearchKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandFzSearchParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [2]int
 		var tupleLensBuf [1]int
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[0] = genrt.PadLen(len(p.Grps), genrt.PadListLimit)
+			sliceLensBuf[0] = genrt.PadLen(len(p.Grps), padLimit)
 		}
 		if p.blocks&(1<<2) != 0 {
-			sliceLensBuf[1] = genrt.PadLen(len(p.Tags), genrt.PadListLimit)
+			sliceLensBuf[1] = genrt.PadLen(len(p.Tags), padLimit)
 		}
 		if p.blocks&(1<<5) != 0 {
 			tupleLensBuf[0] = len(p.Pairs)
@@ -1640,19 +1647,26 @@ func (pl *Pipeline) FzSearch(lo int64, opts ...FzSearchOption) *sqlgen.SliceFutu
 	p, optErr := newParamsFzSearch(paramsFzSearch{
 		Lo: lo,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzSearchKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzSearchKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzSearchParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandFzSearchParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzSearchKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzSearchParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [2]int
 	var tupleLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = genrt.PadLen(len(p.Grps), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Grps), padLimit)
 	}
 	if p.blocks&(1<<2) != 0 {
-		sliceLensBuf[1] = genrt.PadLen(len(p.Tags), genrt.PadListLimit)
+		sliceLensBuf[1] = genrt.PadLen(len(p.Tags), padLimit)
 	}
 	if p.blocks&(1<<5) != 0 {
 		tupleLensBuf[0] = len(p.Pairs)
@@ -1850,13 +1864,13 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, minID int64, opts ...FzNarrow
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFzNarrowKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzNarrowParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2282,18 +2296,25 @@ func (q *Queries) FzPageSeq(ctx context.Context, lo int64, after FzPageSeek, sor
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeFzPageKey(p, genrt.PadListLimit)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeFzPageKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandFzPageParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+		if err := expandFzPageParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeFzPageKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandFzPageParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		if p.blocks&(1<<0) != 0 {
-			sliceLensBuf[0] = genrt.PadLen(len(p.Grps), genrt.PadListLimit)
+			sliceLensBuf[0] = genrt.PadLen(len(p.Grps), padLimit)
 		}
 		if p.blocks&(1<<1) != 0 {
 			subsBuf[0] = p.Sub
@@ -2340,16 +2361,23 @@ func (pl *Pipeline) FzPage(lo int64, after FzPageSeek, sort FzPageOrder, limit i
 		Sort:  sort,
 		Limit: limit,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzPageKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzPageKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzPageParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandFzPageParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzPageKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzPageParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = genrt.PadLen(len(p.Grps), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Grps), padLimit)
 	}
 	if p.blocks&(1<<1) != 0 {
 		subsBuf[0] = p.Sub
@@ -2743,13 +2771,13 @@ func (q *Queries) FzAggSeq(ctx context.Context, pick sqlgen.Query, opts ...FzAgg
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFzAggKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzAggParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Pick
 		in := genrt.RenderInput{
@@ -3529,14 +3557,21 @@ func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...FzByIDsCols) *sqlgen.Slic
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeFzByIDsKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandFzByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzByIDs", Package: "fzmy", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3781,17 +3816,24 @@ func (pl *Pipeline) FzBump(delta int64, ids []int64, opts ...FzBumpOption) *sqlg
 		Delta: delta,
 		IDs:   ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzBumpKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzBumpKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzBumpParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandFzBumpParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzBumpKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzBumpParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzBump", Package: "fzmy", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4016,17 +4058,24 @@ func (pl *Pipeline) FzDelete(ids []int64, opts ...FzDeleteOption) *sqlgen.ExecFu
 	p, optErr := newParamsFzDelete(paramsFzDelete{
 		IDs: ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzDeleteKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzDeleteKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzDeleteKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzDelete", Package: "fzmy", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4356,13 +4405,13 @@ func (q *Queries) FzSubsSeq(ctx context.Context, a sqlgen.Query, lo int64, opts 
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFzSubsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzSubsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [3]sqlgen.Query
 		subsBuf[0] = p.A
 		if p.blocks&(1<<0) != 0 {
@@ -4628,13 +4677,13 @@ func (q *Queries) FzJoinSeq(ctx context.Context, minID int64, opts ...FzJoinOpti
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFzJoinKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzJoinParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -5161,20 +5210,27 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, lo float64, opts ...FzTy
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p, genrt.PadListLimit)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandFzTypedSearchParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+		if err := expandFzTypedSearchParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeFzTypedSearchKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandFzTypedSearchParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [2]int
 		if p.blocks&(1<<0) != 0 {
-			sliceLensBuf[0] = genrt.PadLen(len(p.I32s), genrt.PadListLimit)
+			sliceLensBuf[0] = genrt.PadLen(len(p.I32s), padLimit)
 		}
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[1] = genrt.PadLen(len(p.F64s), genrt.PadListLimit)
+			sliceLensBuf[1] = genrt.PadLen(len(p.F64s), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -5212,18 +5268,25 @@ func (pl *Pipeline) FzTypedSearch(lo float64, opts ...FzTypedSearchOption) *sqlg
 	p, optErr := newParamsFzTypedSearch(paramsFzTypedSearch{
 		Lo: lo,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzTypedSearchParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandFzTypedSearchParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzTypedSearchKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzTypedSearchParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [2]int
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = genrt.PadLen(len(p.I32s), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.I32s), padLimit)
 	}
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[1] = genrt.PadLen(len(p.F64s), genrt.PadListLimit)
+		sliceLensBuf[1] = genrt.PadLen(len(p.F64s), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -5449,13 +5512,13 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sor
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeFzTypedPageKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzTypedPageParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -6146,17 +6209,24 @@ func (pl *Pipeline) FzDeleteRet(ids []int64, opts ...FzDeleteRetOption) *sqlgen.
 	p, optErr := newParamsFzDeleteRet(paramsFzDeleteRet{
 		IDs: ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzDeleteRetKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzDeleteRetKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzDeleteRetKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzDeleteRet", Package: "fzmy", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

@@ -283,6 +283,7 @@ func OrCols[T ~uint64](cols []T) T
 func PackOrder[T ~uint8](numCols int, terms ...T) Order
 func PadArgs(args *[]any, n, limit int)
 func PadLen(n, limit int) int
+func PastParamLimit(dialect Dialect, args int) bool
 func PrepareHint(ctx context.Context) (prepare int, ok bool)
 func QueryChunk[T any](r *ChunkRun, out *[]T, vk VariantKey, size int, in RenderInput, args *[]any, scan func(rs RowScanner, dst *T, colMask, flagMask uint64) error) error
 func QuerySQL(q Query, dialect Dialect) string

@@ -186,6 +186,11 @@ statements:
     sql: |
       SELECT COUNT(*) AS n:int64 FROM users WHERE id IN (:IDs:[]int64)
 
+  - name: UsersInEither
+    kind: many
+    sql: |
+      SELECT id:int64 FROM users WHERE id IN (:A:[]int64) OR id IN (:B:[]int64) ORDER BY id
+
   - name: UsersIfIDsSpell
     kind: many
     sql: |

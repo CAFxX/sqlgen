@@ -327,10 +327,10 @@ func (q *Queries) OpenSeller(ctx context.Context, tenantID int64, partyID int64,
 		Slug:     slug,
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenSellerKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandOpenSellerParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -895,12 +895,12 @@ func (q *Queries) GetSeller(ctx context.Context, parties sqlgen.Query, tenantID 
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetSellerKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetSellerParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Parties
 	in := genrt.RenderInput{
@@ -1070,13 +1070,13 @@ func (q *Queries) ImportListingsSeq(ctx context.Context, tenantID int64, sellerI
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeImportListingsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandImportListingsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var tupleLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		tupleLensBuf[0] = len(p.Listings)
@@ -1284,12 +1284,12 @@ func (q *Queries) GetListing(ctx context.Context, tenantID int64, id int64, sele
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetListingKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetListingParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1693,17 +1693,24 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 			Variants:   variants,
 			SelectCols: genrt.OrCols(selectCols),
 		}
-		vk, colMask, flagMask, approxArgs := computePublishListingsKey(p, genrt.PadListLimit)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computePublishListingsKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandPublishListingsParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
+		if err := expandPublishListingsParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computePublishListingsKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandPublishListingsParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
-		sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+		sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 		subsBuf[0] = p.Variants
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -1755,12 +1762,19 @@ func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, variants sqlgen
 		Variants:   variants,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computePublishListingsKey(p, genrt.PadListLimit)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computePublishListingsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandPublishListingsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
+	expandErr := expandPublishListingsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computePublishListingsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandPublishListingsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	subsBuf[0] = p.Variants
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -1886,13 +1900,13 @@ func (q *Queries) PublishBlockersSeq(ctx context.Context, tenantID int64, id int
 			Variants: variants,
 		}
 		vk, colMask, flagMask, approxArgs := computePublishBlockersKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandPublishBlockersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Variants
 		in := genrt.RenderInput{
@@ -2148,13 +2162,13 @@ func (q *Queries) ProductOffersSeq(ctx context.Context, variants sqlgen.Query, p
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeProductOffersKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandProductOffersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [3]sqlgen.Query
 		subsBuf[0] = p.Variants
 		subsBuf[1] = p.Offers
@@ -2370,13 +2384,13 @@ func (q *Queries) PriceFacetSeq(ctx context.Context, scope sqlgen.Query, variant
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computePriceFacetKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandPriceFacetParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [3]sqlgen.Query
 		subsBuf[0] = p.Scope
 		subsBuf[1] = p.Variants

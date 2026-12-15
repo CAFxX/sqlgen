@@ -45,8 +45,9 @@ func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int {
 // PadListLimit is the longest an IN list is padded to (PadLen) wherever the generated code does not bound the
 // statement's parameter count: every statement but a batch one (one collection at the top level of a kind: exec or
 // kind: many statement without Order, Seek or composed queries), every Pipeline method (a pipeline condition adds
-// parameters) and every composed query. Such a list gains fewer than PadListLimit/2 parameters. The method of a
-// batch statement pads up to its chunk's row limit instead, which bounds it exactly.
+// parameters) and every composed query. Such a list gains fewer than PadListLimit/2 parameters, and a method or
+// Pipeline method whose padded arguments pass the wire's limit (PastParamLimit) sends its lists unpadded instead.
+// The method of a batch statement pads up to its chunk's row limit, which bounds it exactly.
 const PadListLimit = 1024
 
 // PadLen is the number of elements an IN list of n elements is sent as when the statement takes at most limit: n
@@ -60,6 +61,11 @@ func PadLen(n, limit int) int {
 	}
 	return min(1<<bits.Len(uint(n-1)), limit)
 }
+
+// PastParamLimit reports whether a statement of args arguments passes the parameter limit of dialect's wire. A
+// statement whose lists were padded to PadListLimit and that passes it is made again with its lists as they are
+// (a limit of 0), so padding never fails a statement that fits without it.
+func PastParamLimit(dialect Dialect, args int) bool { return args > wireParamLimit(dialect) }
 
 // PadArgs pads the IN list of n elements that ends args to PadLen(n, limit) elements, with copies of its last one.
 func PadArgs(args *[]any, n, limit int) {

@@ -50,6 +50,17 @@ func TestPadLenShapesAreLogarithmic(t *testing.T) {
 }
 
 // PadArgs appends copies of the list's last element, and leaves what precedes the list alone.
+// PastParamLimit is exact at each wire's parameter limit.
+func TestPastParamLimit(t *testing.T) {
+	t.Parallel()
+	for dialect, limit := range map[Dialect]int{DialectQuestion: 32766, DialectDollar: 65535} {
+		if PastParamLimit(dialect, limit) || !PastParamLimit(dialect, limit+1) {
+			t.Errorf("PastParamLimit(%v, %d|%d) = %v|%v, want false|true", dialect, limit, limit+1,
+				PastParamLimit(dialect, limit), PastParamLimit(dialect, limit+1))
+		}
+	}
+}
+
 func TestPadArgs(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

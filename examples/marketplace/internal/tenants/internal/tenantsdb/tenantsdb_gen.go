@@ -274,10 +274,10 @@ func (q *Queries) CreateTenant(ctx context.Context, slug string, name string, cu
 		Currency: currency,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateTenantKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreateTenantParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -402,10 +402,10 @@ func (q *Queries) TenantsAfterSeq(ctx context.Context, after int64, limit int64)
 			Limit: limit,
 		}
 		vk, colMask, flagMask, approxArgs := computeTenantsAfterKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandTenantsAfterParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -587,12 +587,12 @@ func (q *Queries) GetTenant(ctx context.Context, tenantID int64, selectCols ...G
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetTenantKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetTenantParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -706,10 +706,10 @@ func (q *Queries) InsertParty(ctx context.Context, tenantID int64, kind string, 
 		ExternalRef: externalRef,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertPartyKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsertPartyParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -835,10 +835,10 @@ func (q *Queries) InsertPerson(ctx context.Context, tenantID int64, partyID int6
 		FamilyName: familyName,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertPersonKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsertPersonParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -964,10 +964,10 @@ func (q *Queries) InsertOrganization(ctx context.Context, tenantID int64, partyI
 		TaxID:     taxID,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsertOrganizationKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsertOrganizationParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1088,10 +1088,10 @@ func (q *Queries) CreateUser(ctx context.Context, tenantID int64, personID int64
 		Email:    email,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateUserKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreateUserParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1260,12 +1260,12 @@ func (q *Queries) GetUserByEmail(ctx context.Context, tenantID int64, email stri
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetUserByEmailKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetUserByEmailParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1376,10 +1376,10 @@ func (q *Queries) CreateRole(ctx context.Context, tenantID int64, key string, na
 		Name:     name,
 	}
 	vk, colMask, flagMask, approxArgs := computeCreateRoleKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCreateRoleParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1753,13 +1753,13 @@ func (q *Queries) OrganizationMembersSeq(ctx context.Context, tenantID int64, or
 			SelectCols:     genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeOrganizationMembersKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandOrganizationMembersParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1934,13 +1934,13 @@ func (q *Queries) UserPermissionsSeq(ctx context.Context, tenantID int64, userID
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeUserPermissionsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUserPermissionsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2153,10 +2153,10 @@ func (q *Queries) GetSetting(ctx context.Context, tenantID int64, key string) (j
 		Key:      key,
 	}
 	vk, colMask, flagMask, approxArgs := computeGetSettingKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandGetSettingParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2316,13 +2316,13 @@ func (q *Queries) ListSettingsSeq(ctx context.Context, tenantID int64, selectCol
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListSettingsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListSettingsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
