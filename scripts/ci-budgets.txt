@@ -35,6 +35,7 @@ race-sqlite                        120  # recorded 48 (43 to 48; once 244 s, 117
 engines-postgres15                 120  # recorded 44
 engines-postgres18-integration         120  # recorded 55 (typical 51)
 engines-postgres18-integration-pgxwire 120  # recorded 69 (typical 32 to 45)
+engines-postgres18-drivers         120  # recorded TBD
 engines-postgres18-marketplace-app     120  # recorded 67 (typical 52 to 57)
 engines-postgres18-marketplace-slow    120  # recorded 55 (typical 51 to 55)
 engines-postgres18-marketplace-rest    120  # recorded 52 (typical 49 to 52)
