@@ -431,9 +431,9 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 	p := paramsTmInsRows{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	_, colMask, flagMask, _ := computeTmInsRowsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -613,9 +613,9 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 	p := paramsTmInsRowsAll{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	_, colMask, flagMask, _ := computeTmInsRowsAllKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRowsAll.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -3567,9 +3567,9 @@ func (q *Queries) FrIns(ctx context.Context, rows []FrRow) (sql.Result, error) {
 	p := paramsFrIns{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	_, colMask, flagMask, _ := computeFrInsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFrIns.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -3848,7 +3848,7 @@ var descFrCountIn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices:  1,
 })
 
-func expandFrCountInParams(dst *[]any, dialect genrt.Dialect, p paramsFrCountIn) error {
+func expandFrCountInParams(dst *[]any, dialect genrt.Dialect, p paramsFrCountIn, padLimit int) error {
 	_ = dialect
 	_ = p
 	if len(p.Vs) == 0 {
@@ -3857,14 +3857,15 @@ func expandFrCountInParams(dst *[]any, dialect genrt.Dialect, p paramsFrCountIn)
 	for _, v := range p.Vs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Vs), padLimit)
 	return nil
 }
 
 func expandFrCountInArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandFrCountInParams(dst, dialect, params.(paramsFrCountIn))
+	return expandFrCountInParams(dst, dialect, params.(paramsFrCountIn), genrt.PadListLimit)
 }
 
-func computeFrCountInKey(p paramsFrCountIn) (genrt.VariantKey, uint64, uint64, int) {
+func computeFrCountInKey(p paramsFrCountIn, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -3873,8 +3874,8 @@ func computeFrCountInKey(p paramsFrCountIn) (genrt.VariantKey, uint64, uint64, i
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
-	d0 = uint64(len(p.Vs))
-	approxArgs += len(p.Vs)
+	d0 = uint64(genrt.PadLen(len(p.Vs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descFrCountIn.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -3884,9 +3885,9 @@ func FrCountInQuery(vs []float64) sqlgen.Query {
 	p := paramsFrCountIn{
 		Vs: vs,
 	}
-	_, colMask, flagMask, _ := computeFrCountInKey(p)
+	_, colMask, flagMask, _ := computeFrCountInKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Vs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Vs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3912,15 +3913,15 @@ func (q *Queries) FrCountIn(ctx context.Context, vs []float64) (int64, error) {
 	p := paramsFrCountIn{
 		Vs: vs,
 	}
-	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p)
+	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p, genrt.PadListLimit)
 	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandFrCountInParams(argBuf, sqlDialect, p); err != nil {
+	if err := expandFrCountInParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
 		return zero, err
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Vs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Vs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3943,11 +3944,11 @@ func (pl *Pipeline) FrCountIn(vs []float64) *sqlgen.RowFuture[int64] {
 	p := paramsFrCountIn{
 		Vs: vs,
 	}
-	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p)
+	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandFrCountInParams(argBuf, sqlDialect, p)
+	expandErr := expandFrCountInParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Vs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Vs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

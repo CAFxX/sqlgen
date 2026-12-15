@@ -1480,9 +1480,9 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 		TenantID: tenantID,
 		Grants:   grants,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)
 	_, colMask, flagMask, _ := computeGrantPermissionsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)
 	firstChunk := q.cache.PlanBatchChunk(descGrantPermissions.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,

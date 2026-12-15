@@ -2164,7 +2164,7 @@ var descQuote = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSubs:        1,
 })
 
-func expandQuoteParams(dst *[]any, dialect genrt.Dialect, p paramsQuote) error {
+func expandQuoteParams(dst *[]any, dialect genrt.Dialect, p paramsQuote, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("pricingdb.Quote", uint64(p.SelectCols), uint64(QuoteColsAll)); err != nil {
@@ -2179,14 +2179,15 @@ func expandQuoteParams(dst *[]any, dialect genrt.Dialect, p paramsQuote) error {
 	for _, v := range p.ListingIDs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.ListingIDs), padLimit)
 	return nil
 }
 
 func expandQuoteArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandQuoteParams(dst, dialect, params.(paramsQuote))
+	return expandQuoteParams(dst, dialect, params.(paramsQuote), genrt.PadListLimit)
 }
 
-func computeQuoteKey(p paramsQuote) (genrt.VariantKey, uint64, uint64, int) {
+func computeQuoteKey(p paramsQuote, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & QuoteColsAll)
@@ -2201,8 +2202,8 @@ func computeQuoteKey(p paramsQuote) (genrt.VariantKey, uint64, uint64, int) {
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Priced)
 	var d1 uint64
-	d1 = uint64(len(p.ListingIDs))
-	approxArgs += len(p.ListingIDs)
+	d1 = uint64(genrt.PadLen(len(p.ListingIDs), padLimit))
+	approxArgs += int(d1)
 	vk := genrt.MakeVariantKey(descQuote.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -2214,11 +2215,11 @@ func QuoteQuery(priced sqlgen.Query, listingIDs []int64, selectCols ...QuoteCols
 		ListingIDs: listingIDs,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	_, colMask, flagMask, _ := computeQuoteKey(p)
+	_, colMask, flagMask, _ := computeQuoteKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Priced
-	sliceLensBuf[0] = len(p.ListingIDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.ListingIDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -2277,18 +2278,18 @@ func (q *Queries) QuoteSeq(ctx context.Context, priced sqlgen.Query, listingIDs 
 			ListingIDs: listingIDs,
 			SelectCols: genrt.OrCols(selectCols),
 		}
-		vk, colMask, flagMask, approxArgs := computeQuoteKey(p)
+		vk, colMask, flagMask, approxArgs := computeQuoteKey(p, genrt.PadListLimit)
 		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandQuoteParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandQuoteParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
 			yield(zero, err)
 			return
 		}
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Priced
-		sliceLensBuf[0] = len(p.ListingIDs)
+		sliceLensBuf[0] = genrt.PadLen(len(p.ListingIDs), genrt.PadListLimit)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -2328,13 +2329,13 @@ func (pl *Pipeline) Quote(priced sqlgen.Query, listingIDs []int64, selectCols ..
 		ListingIDs: listingIDs,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeQuoteKey(p)
+	vk, colMask, flagMask, approxArgs := computeQuoteKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandQuoteParams(argBuf, sqlDialect, p)
+	expandErr := expandQuoteParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Priced
-	sliceLensBuf[0] = len(p.ListingIDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.ListingIDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

@@ -170,6 +170,27 @@ statements:
     sql: |
       UPDATE batch_users SET points = points + :Bonus:int64 WHERE id IN (:IDs:[]int64 ASC)
 
+  # Padded IN lists (list_pad_test.go): NULL elements, NOT IN, a kind: one, and a list whose context cannot be judged.
+  - name: UserIDsInNullable
+    kind: many
+    sql: |
+      SELECT id:int64 FROM users WHERE id IN (:IDs:[]*int64) ORDER BY id
+
+  - name: UserIDsNotIn
+    kind: many
+    sql: |
+      SELECT id:int64 FROM users WHERE id NOT IN (:IDs:[]*int64) ORDER BY id
+
+  - name: CountUsersIn
+    kind: one
+    sql: |
+      SELECT COUNT(*) AS n:int64 FROM users WHERE id IN (:IDs:[]int64)
+
+  - name: UsersIfIDsSpell
+    kind: many
+    sql: |
+      SELECT id:int64 FROM users WHERE json_array({?WithIDs: :IDs:[]int64}) = :Want:string ORDER BY id
+
   - name: DeleteQuadsByKeys
     kind: exec
     sql: |
@@ -623,8 +644,8 @@ func TestPostgresSQLGeneration(t *testing.T) {
 		t.Fatalf("GetUserByID Postgres SQL mismatch:\ngot:  %q", got)
 	}
 
-	q2 := ListUsersByIDsQuery([]int64{10, 20, 30})
-	if got := genrt.QuerySQL(q2, genrt.DialectDollar); got != "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id IN ($1, $2, $3)\nORDER BY id ASC" {
+	q2 := ListUsersByIDsQuery([]int64{10, 20, 30}) // padded to four (genrt.PadLen)
+	if got := genrt.QuerySQL(q2, genrt.DialectDollar); got != "SELECT id, org_id, email, role, score, bio\nFROM users\nWHERE id IN ($1, $2, $3, $4)\nORDER BY id ASC" {
 		t.Fatalf("ListUsersByIDs Postgres SQL mismatch:\ngot:  %q", got)
 	}
 

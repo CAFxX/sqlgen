@@ -317,9 +317,9 @@ func (q *Queries) EnsureItems(ctx context.Context, tenantID int64, lines []Recei
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareReceiptLine(lines[i], lines[j]) })
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)
 	_, colMask, flagMask, _ := computeEnsureItemsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)
 	firstChunk := q.cache.PlanBatchChunk(descEnsureItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -2821,7 +2821,7 @@ var descStockOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSubs:        1,
 })
 
-func expandStockOfParams(dst *[]any, dialect genrt.Dialect, p paramsStockOf) error {
+func expandStockOfParams(dst *[]any, dialect genrt.Dialect, p paramsStockOf, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("inventorydb.StockOf", uint64(p.SelectCols), uint64(StockOfColsAll)); err != nil {
@@ -2836,14 +2836,15 @@ func expandStockOfParams(dst *[]any, dialect genrt.Dialect, p paramsStockOf) err
 	for _, v := range p.VariantIDs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.VariantIDs), padLimit)
 	return nil
 }
 
 func expandStockOfArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandStockOfParams(dst, dialect, params.(paramsStockOf))
+	return expandStockOfParams(dst, dialect, params.(paramsStockOf), genrt.PadListLimit)
 }
 
-func computeStockOfKey(p paramsStockOf) (genrt.VariantKey, uint64, uint64, int) {
+func computeStockOfKey(p paramsStockOf, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & StockOfColsAll)
@@ -2858,8 +2859,8 @@ func computeStockOfKey(p paramsStockOf) (genrt.VariantKey, uint64, uint64, int) 
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Availability)
 	var d1 uint64
-	d1 = uint64(len(p.VariantIDs))
-	approxArgs += len(p.VariantIDs)
+	d1 = uint64(genrt.PadLen(len(p.VariantIDs), padLimit))
+	approxArgs += int(d1)
 	vk := genrt.MakeVariantKey(descStockOf.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -2871,11 +2872,11 @@ func StockOfQuery(availability sqlgen.Query, variantIDs []int64, selectCols ...S
 		VariantIDs:   variantIDs,
 		SelectCols:   genrt.OrCols(selectCols),
 	}
-	_, colMask, flagMask, _ := computeStockOfKey(p)
+	_, colMask, flagMask, _ := computeStockOfKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Availability
-	sliceLensBuf[0] = len(p.VariantIDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.VariantIDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -2946,18 +2947,18 @@ func (q *Queries) StockOfSeq(ctx context.Context, availability sqlgen.Query, var
 			VariantIDs:   variantIDs,
 			SelectCols:   genrt.OrCols(selectCols),
 		}
-		vk, colMask, flagMask, approxArgs := computeStockOfKey(p)
+		vk, colMask, flagMask, approxArgs := computeStockOfKey(p, genrt.PadListLimit)
 		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandStockOfParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandStockOfParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
 			yield(zero, err)
 			return
 		}
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Availability
-		sliceLensBuf[0] = len(p.VariantIDs)
+		sliceLensBuf[0] = genrt.PadLen(len(p.VariantIDs), genrt.PadListLimit)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -2997,13 +2998,13 @@ func (pl *Pipeline) StockOf(availability sqlgen.Query, variantIDs []int64, selec
 		VariantIDs:   variantIDs,
 		SelectCols:   genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeStockOfKey(p)
+	vk, colMask, flagMask, approxArgs := computeStockOfKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandStockOfParams(argBuf, sqlDialect, p)
+	expandErr := expandStockOfParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Availability
-	sliceLensBuf[0] = len(p.VariantIDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.VariantIDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

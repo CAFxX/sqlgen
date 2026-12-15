@@ -391,7 +391,7 @@ var descStep = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSubs:   1,
 })
 
-func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams) error {
+func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Status)
@@ -411,10 +411,11 @@ func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams) error {
 	for _, v := range p.From {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.From), padLimit)
 	return nil
 }
 
-func computeStepKey(p StepParams) (genrt.VariantKey, uint64, uint64, int) {
+func computeStepKey(p StepParams, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -425,23 +426,23 @@ func computeStepKey(p StepParams) (genrt.VariantKey, uint64, uint64, int) {
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Suborder)
 	var d1 uint64
-	d1 = uint64(len(p.From))
-	approxArgs += len(p.From)
+	d1 = uint64(genrt.PadLen(len(p.From), padLimit))
+	approxArgs += int(d1)
 	vk := genrt.MakeVariantKey(descStep.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) Step(ctx context.Context, p StepParams) (sql.Result, error) {
-	vk, colMask, flagMask, approxArgs := computeStepKey(p)
+	vk, colMask, flagMask, approxArgs := computeStepKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandStepParams(argBuf, sqlDialect, p); err != nil {
+	if err := expandStepParams(argBuf, sqlDialect, p, genrt.PadListLimit); err != nil {
 		return nil, err
 	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
-	sliceLensBuf[0] = len(p.From)
+	sliceLensBuf[0] = genrt.PadLen(len(p.From), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -452,13 +453,13 @@ func (q *Queries) Step(ctx context.Context, p StepParams) (sql.Result, error) {
 }
 
 func (pl *Pipeline) Step(p StepParams) *sqlgen.ExecFuture {
-	vk, colMask, flagMask, approxArgs := computeStepKey(p)
+	vk, colMask, flagMask, approxArgs := computeStepKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandStepParams(argBuf, sqlDialect, p)
+	expandErr := expandStepParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
-	sliceLensBuf[0] = len(p.From)
+	sliceLensBuf[0] = genrt.PadLen(len(p.From), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
