@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"math"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -60,6 +61,80 @@ func TestChunkCount(t *testing.T) {
 		if n*first < total || (n-1)*first >= total {
 			t.Fatalf("ChunkCount(%d, %d) = %d", total, first, n)
 		}
+	}
+}
+
+// DistinctElems keeps the first of each run of equal elements, in order, never modifies its argument, returns it as
+// it is when nothing repeats, and leaves alone what == cannot compare safely.
+func TestDistinctElems(t *testing.T) {
+	t.Parallel()
+	r := rand.New(rand.NewPCG(5, 6))
+	type pair struct {
+		A int64
+		B string
+	}
+	for range 2000 {
+		n := r.IntN(40)
+		in := make([]pair, n)
+		for i := range in {
+			in[i] = pair{int64(r.IntN(6)), string(rune('a' + r.IntN(3)))}
+		}
+		orig := slices.Clone(in)
+		got := DistinctElems(in)
+		var want []pair
+		for _, v := range in {
+			if !slices.Contains(want, v) {
+				want = append(want, v)
+			}
+		}
+		if !slices.Equal(got, want) && !(len(got) == 0 && len(want) == 0) {
+			t.Fatalf("DistinctElems(%v) = %v, want %v", in, got, want)
+		}
+		if !slices.Equal(in, orig) {
+			t.Fatalf("DistinctElems modified its argument: %v, was %v", in, orig)
+		}
+		if len(got) == len(in) && n > 0 && &got[0] != &in[0] {
+			t.Fatalf("DistinctElems(%v) copied a slice without repeats", in)
+		}
+	}
+
+	// A pointer element (a nullable list, []*int64) binds the value it points to, or NULL: it compares by that,
+	// nil equal to nil only. A pointer inside a struct compares by address. NaN is never equal to itself.
+	x, y, zero := int64(1), int64(1), int64(0)
+	got := DistinctElems([]*int64{&x, nil, &y, &zero, nil, &x})
+	if len(got) != 3 || got[0] != &x || got[1] != nil || got[2] != &zero {
+		t.Fatalf("pointers: %v", got)
+	}
+	type withPtr struct{ P *int64 }
+	if got := DistinctElems([]withPtr{{&x}, {&y}, {&x}}); len(got) != 2 {
+		t.Fatalf("pointer fields: %v, want two (by address)", got)
+	}
+	if got := DistinctElems([]*[]byte{{'a'}, {'a'}}); len(got) != 2 {
+		t.Fatalf("pointers to slices: %v, want them unchanged", got)
+	}
+	nan := math.NaN()
+	if got := DistinctElems([]float64{nan, nan, 0, math.Copysign(0, -1)}); len(got) != 3 {
+		t.Fatalf("floats: %v, want NaN, NaN, 0", got)
+	}
+	if got := DistinctElems([][2]int{{1, 2}, {1, 2}, {2, 1}}); len(got) != 2 {
+		t.Fatalf("arrays: %v", got)
+	}
+	// Types == may panic on, or cannot compare: unchanged.
+	type withBytes struct{ B []byte }
+	type withAny struct{ V any }
+	bs := []withBytes{{[]byte("a")}, {[]byte("a")}}
+	if got := DistinctElems(bs); len(got) != 2 || &got[0] != &bs[0] {
+		t.Fatalf("[]byte fields: %v", got)
+	}
+	as := []withAny{{[]int{1}}, {[]int{1}}}
+	if got := DistinctElems(as); len(got) != 2 {
+		t.Fatalf("interface fields: %v", got)
+	}
+	if got := DistinctElems([]any{1, 1}); len(got) != 2 {
+		t.Fatalf("interfaces: %v", got)
+	}
+	if got := DistinctElems([][1][]byte{{[]byte("a")}, {[]byte("a")}}); len(got) != 2 {
+		t.Fatalf("arrays of slices: %v", got)
 	}
 }
 
@@ -830,5 +905,30 @@ func TestRenderInputDetached(t *testing.T) {
 	}
 	if n := reflect.TypeFor[RenderInput]().NumField(); n != 9 {
 		t.Fatalf("RenderInput has %d fields: detached must carry the new ones (or the pipeline sets them)", n)
+	}
+}
+
+// The error names the statement and the sizes, and says why the statement's own method did not chunk it.
+func TestCollectionTooLargeErrorSaysWhy(t *testing.T) {
+	t.Parallel()
+	const head = `sqlgen: statement "db.S": collection of 30 items exceeds the single-statement limit of 10 items`
+	for _, tc := range []struct {
+		err  CollectionTooLargeError
+		want string
+	}{
+		{CollectionTooLargeError{Statement: "S", Package: "db", Items: 30, Limit: 10, Reason: "it uses GROUP BY"},
+			head + ", and the statement cannot be chunked: it uses GROUP BY"},
+		{CollectionTooLargeError{Statement: "S", Package: "db", Items: 30, Limit: 10},
+			head + ", and the statement cannot be chunked"},
+		{CollectionTooLargeError{Statement: "S", Package: "db", Items: 30, Limit: 10, Pipeline: true},
+			head + ", and a pipeline operation is never chunked (split the collection over several operations, " +
+				"or call the statement's own method)"},
+	} {
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("Error() = %q\nwant      %q", got, tc.want)
+		}
+		if !errors.Is(&tc.err, ErrCollectionTooLarge) {
+			t.Errorf("%v: not ErrCollectionTooLarge", &tc.err)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 )
 
@@ -32,6 +33,77 @@ const (
 
 // ChunkCount is the number of chunks of totalRows rows when each but the last holds firstChunk rows.
 func ChunkCount(totalRows, firstChunk int) int { return (totalRows + firstChunk - 1) / firstChunk }
+
+// DistinctElems returns s without the elements equal to an earlier one, the others in their order: s itself when
+// it repeats nothing, else a new slice (the caller's is never modified). Generated code calls it on a collection
+// it splits into chunks whose repeats change nothing within one statement (an IN list, the rows a VALUES list
+// joins into an UPDATE / DELETE): each chunk a repeat landed in would match it again.
+//
+// Elements compare with ==, except that a pointer element (a nullable list, []*int64) compares by the value it
+// points to, as it binds that value or NULL. == removes only true repeats, so not every pair of values the
+// database compares equal: strings under a case-insensitive collation, one instant as two time.Time locations,
+// a NaN, two pointers to equal values inside a struct. An element type that == cannot compare without a
+// possible panic (one holding a slice, a map, a function or an interface) is returned as it is.
+func DistinctElems[T any](s []T) []T {
+	if len(s) < 2 {
+		return s
+	}
+	key := func(v T) any { return v }
+	if t := reflect.TypeFor[T](); t.Kind() == reflect.Pointer {
+		if !comparableByValue(t.Elem()) {
+			return s
+		}
+		key = func(v T) any {
+			if p := reflect.ValueOf(v); !p.IsNil() {
+				return p.Elem().Interface()
+			}
+			return nilPointee{}
+		}
+	} else if !comparableByValue(t) {
+		return s
+	}
+	seen := make(map[any]struct{}, len(s))
+	var out []T
+	for i, v := range s {
+		k := key(v)
+		if _, repeat := seen[k]; repeat {
+			if out == nil {
+				out = append(make([]T, 0, len(s)-1), s[:i]...)
+			}
+			continue
+		}
+		seen[k] = struct{}{}
+		if out != nil {
+			out = append(out, v)
+		}
+	}
+	if out == nil {
+		return s
+	}
+	return out
+}
+
+// nilPointee is the key of a nil pointer element in DistinctElems: of a type no pointee has.
+type nilPointee struct{}
+
+// comparableByValue reports whether == compares every value of t without panicking: t is comparable and holds no
+// interface, whose dynamic value may not be.
+func comparableByValue(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Interface:
+		return false
+	case reflect.Array:
+		return comparableByValue(t.Elem())
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if !comparableByValue(t.Field(i).Type) {
+				return false
+			}
+		}
+		return true
+	}
+	return t.Comparable()
+}
 
 // ChunkRun runs the chunks of one call of a collection statement (used by generated code): one transaction when
 // there are several, and, on a wire pool, one network turn for the chunks that fit one group.

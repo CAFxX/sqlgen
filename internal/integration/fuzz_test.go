@@ -469,11 +469,11 @@ func TestFuzzWritesAndReturning(t *testing.T) {
 				a, ret := newFzAPI(f.e, f.db, sqlgen.WithMaxBatchParams(budget))
 				rows := f.genRows(f.rangeI(10, 60))
 				f.reset(rows)
-				// ids: existing and unknown ones. The base methods chunk (the planner may split even a short list), so
-				// a repeated id may be hit once per chunk: duplicates are only used for the idempotent DELETEs, where
-				// the row is removed once and later chunks affect nothing.
+				// ids: existing and unknown ones, half the time with repeats. The base methods chunk (the planner may
+				// split even a short list) and drop the repeats first, so a repeated id changes its row once, as in
+				// one statement, whichever chunks its copies would have landed in.
 				op := f.intn(6)
-				dup := (op == 2 || op == 3) && f.chance(0.5)
+				dup := f.chance(0.5)
 				n := f.rangeI(1, 40)
 				var ids []int64
 				if !dup {

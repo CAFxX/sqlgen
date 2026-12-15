@@ -488,7 +488,13 @@ func (q *Queries) UpsertBrands(ctx context.Context, tenantID int64, brands []Bra
 		return nil, genrt.EmptySliceError("catalogdb.UpsertBrands", "Brands")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "UpsertBrands", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertBrands",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 2),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+		}
 	}
 	p := paramsUpsertBrands{
 		TenantID: tenantID,
@@ -539,7 +545,13 @@ func (pl *Pipeline) UpsertBrands(tenantID int64, brands []BrandInput) *sqlgen.Ex
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertBrandsParams(argBuf, sqlDialect, p)
 	if len(p.Brands) > genrt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UpsertBrands", Package: "catalogdb", Items: len(p.Brands), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertBrands",
+			Package:   "catalogdb",
+			Items:     len(p.Brands),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 2),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Brands)
@@ -789,7 +801,13 @@ func (q *Queries) UpsertCategories(ctx context.Context, tenantID int64, categori
 		return nil, genrt.EmptySliceError("catalogdb.UpsertCategories", "Categories")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 4) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "UpsertCategories", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertCategories",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 4),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+		}
 	}
 	p := paramsUpsertCategories{
 		TenantID:   tenantID,
@@ -840,7 +858,13 @@ func (pl *Pipeline) UpsertCategories(tenantID int64, categories []CategoryInput)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertCategoriesParams(argBuf, sqlDialect, p)
 	if len(p.Categories) > genrt.MaxRowsPerStatement(sqlDialect, 2, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UpsertCategories", Package: "catalogdb", Items: len(p.Categories), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 4), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertCategories",
+			Package:   "catalogdb",
+			Items:     len(p.Categories),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 4),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Categories)
@@ -2578,7 +2602,13 @@ func (q *Queries) UpsertAttributeDefinitions(ctx context.Context, tenantID int64
 		return nil, genrt.EmptySliceError("catalogdb.UpsertAttributeDefinitions", "Definitions")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 8) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "UpsertAttributeDefinitions", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 8)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertAttributeDefinitions",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 8),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+		}
 	}
 	p := paramsUpsertAttributeDefinitions{
 		TenantID:    tenantID,
@@ -2629,7 +2659,13 @@ func (pl *Pipeline) UpsertAttributeDefinitions(tenantID int64, definitions []Att
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertAttributeDefinitionsParams(argBuf, sqlDialect, p)
 	if len(p.Definitions) > genrt.MaxRowsPerStatement(sqlDialect, 2, 8) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UpsertAttributeDefinitions", Package: "catalogdb", Items: len(p.Definitions), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 8), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertAttributeDefinitions",
+			Package:   "catalogdb",
+			Items:     len(p.Definitions),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 8),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Definitions)
@@ -2699,7 +2735,13 @@ func (q *Queries) UpsertAttributeOptions(ctx context.Context, tenantID int64, op
 		return nil, genrt.EmptySliceError("catalogdb.UpsertAttributeOptions", "Options")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 4) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "UpsertAttributeOptions", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertAttributeOptions",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 4),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+		}
 	}
 	p := paramsUpsertAttributeOptions{
 		TenantID: tenantID,
@@ -2750,7 +2792,13 @@ func (pl *Pipeline) UpsertAttributeOptions(tenantID int64, options []AttributeOp
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertAttributeOptionsParams(argBuf, sqlDialect, p)
 	if len(p.Options) > genrt.MaxRowsPerStatement(sqlDialect, 2, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UpsertAttributeOptions", Package: "catalogdb", Items: len(p.Options), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 4), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertAttributeOptions",
+			Package:   "catalogdb",
+			Items:     len(p.Options),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 4),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Options)
@@ -3080,7 +3128,13 @@ func scanSetProductAttributesRow(scanner interface{ Scan(...any) error }, dst *i
 func (q *Queries) SetProductAttributes(ctx context.Context, values []AttributeValueInput, tenantID int64) ([]int64, error) {
 	totalRows := len(values)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 7) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "SetProductAttributes", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 7)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "SetProductAttributes",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 7),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
+		}
 	}
 	p := paramsSetProductAttributes{
 		Values:   values,
@@ -3122,7 +3176,13 @@ func (q *Queries) SetProductAttributesSeq(ctx context.Context, values []Attribut
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 7) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "SetProductAttributes", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 7)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "SetProductAttributes",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 7),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
+			})
 			return
 		}
 		p := paramsSetProductAttributes{
@@ -3194,7 +3254,13 @@ func (pl *Pipeline) SetProductAttributes(values []AttributeValueInput, tenantID 
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandSetProductAttributesParams(argBuf, sqlDialect, p)
 	if len(p.Values) > genrt.MaxRowsPerStatement(sqlDialect, 5, 7) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "SetProductAttributes", Package: "catalogdb", Items: len(p.Values), Limit: genrt.MaxRowsPerStatement(sqlDialect, 5, 7), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "SetProductAttributes",
+			Package:   "catalogdb",
+			Items:     len(p.Values),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 5, 7),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Values)
@@ -3953,7 +4019,13 @@ func scanImportProductsRow(scanner interface{ Scan(...any) error }, dst *Product
 func (q *Queries) ImportProducts(ctx context.Context, tenantID int64, products []ProductInput, selectCols ...ImportProductsCols) ([]ProductRef, error) {
 	totalRows := len(products)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 5) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "ImportProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "ImportProducts",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 5),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+		}
 	}
 	p := paramsImportProducts{
 		TenantID:   tenantID,
@@ -3999,7 +4071,13 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 5) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "ImportProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "ImportProducts",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 5),
+				Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+			})
 			return
 		}
 		p := paramsImportProducts{
@@ -4077,7 +4155,13 @@ func (pl *Pipeline) ImportProducts(tenantID int64, products []ProductInput, sele
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportProductsParams(argBuf, sqlDialect, p)
 	if len(p.Products) > genrt.MaxRowsPerStatement(sqlDialect, 3, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ImportProducts", Package: "catalogdb", Items: len(p.Products), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 5), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "ImportProducts",
+			Package:   "catalogdb",
+			Items:     len(p.Products),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 5),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Products)
@@ -4448,7 +4532,13 @@ func scanActivateProductsRow(scanner interface{ Scan(...any) error }, dst *int64
 func (q *Queries) ActivateProducts(ctx context.Context, tenantID int64, ids []int64) ([]int64, error) {
 	totalRows := len(ids)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "ActivateProducts",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 1),
+			Reason:    "it uses ORDER BY",
+		}
 	}
 	p := paramsActivateProducts{
 		TenantID: tenantID,
@@ -4490,7 +4580,13 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 1) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "ActivateProducts",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 1),
+				Reason:    "it uses ORDER BY",
+			})
 			return
 		}
 		p := paramsActivateProducts{
@@ -4569,7 +4665,13 @@ func (pl *Pipeline) ActivateProducts(tenantID int64, ids []int64) *sqlgen.SliceF
 		expandErr = expandActivateProductsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "ActivateProducts",
+			Package:   "catalogdb",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -4898,7 +5000,13 @@ func scanImportVariantsRow(scanner interface{ Scan(...any) error }, dst *int64, 
 func (q *Queries) ImportVariants(ctx context.Context, variants []VariantInput, tenantID int64) ([]int64, error) {
 	totalRows := len(variants)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 6) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "ImportVariants", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 6)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "ImportVariants",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 6),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
+		}
 	}
 	p := paramsImportVariants{
 		Variants: variants,
@@ -4940,7 +5048,13 @@ func (q *Queries) ImportVariantsSeq(ctx context.Context, variants []VariantInput
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 6) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "ImportVariants", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 6)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "ImportVariants",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 6),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
+			})
 			return
 		}
 		p := paramsImportVariants{
@@ -5012,7 +5126,13 @@ func (pl *Pipeline) ImportVariants(variants []VariantInput, tenantID int64) *sql
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportVariantsParams(argBuf, sqlDialect, p)
 	if len(p.Variants) > genrt.MaxRowsPerStatement(sqlDialect, 3, 6) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ImportVariants", Package: "catalogdb", Items: len(p.Variants), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 6), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "ImportVariants",
+			Package:   "catalogdb",
+			Items:     len(p.Variants),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 6),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Variants)
@@ -5338,7 +5458,13 @@ func scanImportImagesRow(scanner interface{ Scan(...any) error }, dst *int64, co
 func (q *Queries) ImportImages(ctx context.Context, images []ImageInput, tenantID int64) ([]int64, error) {
 	totalRows := len(images)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 5) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "ImportImages", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "ImportImages",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 5),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
+		}
 	}
 	p := paramsImportImages{
 		Images:   images,
@@ -5380,7 +5506,13 @@ func (q *Queries) ImportImagesSeq(ctx context.Context, images []ImageInput, tena
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 3, 5) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "ImportImages", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "ImportImages",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 5),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
+			})
 			return
 		}
 		p := paramsImportImages{
@@ -5452,7 +5584,13 @@ func (pl *Pipeline) ImportImages(images []ImageInput, tenantID int64) *sqlgen.Sl
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportImagesParams(argBuf, sqlDialect, p)
 	if len(p.Images) > genrt.MaxRowsPerStatement(sqlDialect, 3, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ImportImages", Package: "catalogdb", Items: len(p.Images), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 5), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "ImportImages",
+			Package:   "catalogdb",
+			Items:     len(p.Images),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 5),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Images)
@@ -5793,7 +5931,13 @@ func scanImportRelationsRow(scanner interface{ Scan(...any) error }, dst *int64,
 func (q *Queries) ImportRelations(ctx context.Context, relations []RelationInput, tenantID int64, held string) ([]int64, error) {
 	totalRows := len(relations)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 4) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "ImportRelations",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 4),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
+		}
 	}
 	p := paramsImportRelations{
 		Relations: relations,
@@ -5836,7 +5980,13 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 4) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "ImportRelations",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 4),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
+			})
 			return
 		}
 		p := paramsImportRelations{
@@ -5909,7 +6059,13 @@ func (pl *Pipeline) ImportRelations(relations []RelationInput, tenantID int64, h
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportRelationsPipelineParams(argBuf, sqlDialect, p, pl.p, held)
 	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 5, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ImportRelations", Package: "catalogdb", Items: len(p.Relations), Limit: genrt.MaxRowsPerStatement(sqlDialect, 5, 4), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "ImportRelations",
+			Package:   "catalogdb",
+			Items:     len(p.Relations),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 5, 4),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Relations)
@@ -6091,7 +6247,13 @@ func (q *Queries) BundleContainers(ctx context.Context, tenantID int64, slugs []
 		return nil, genrt.EmptySliceError("catalogdb.BundleContainers", "Slugs")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "BundleContainers", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "BundleContainers",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 4, 1),
+			Reason:    "it uses UNION",
+		}
 	}
 	p := paramsBundleContainers{
 		TenantID:      tenantID,
@@ -6149,7 +6311,13 @@ func (q *Queries) BundleContainersSeq(ctx context.Context, tenantID int64, slugs
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 1) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "BundleContainers", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "BundleContainers",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 4, 1),
+				Reason:    "it uses UNION",
+			})
 			return
 		}
 		p := paramsBundleContainers{
@@ -6230,7 +6398,13 @@ func (pl *Pipeline) BundleContainers(tenantID int64, slugs []string, maxContaine
 		expandErr = expandBundleContainersParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.Slugs) > genrt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BundleContainers", Package: "catalogdb", Items: len(p.Slugs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 4, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "BundleContainers",
+			Package:   "catalogdb",
+			Items:     len(p.Slugs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 4, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
@@ -6341,7 +6515,13 @@ func (q *Queries) BundleCycle(ctx context.Context, tenantID int64, slugs []strin
 		return nil, genrt.EmptySliceError("catalogdb.BundleCycle", "Slugs")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "BundleCycle", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "BundleCycle",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 4, 1),
+			Reason:    "it uses UNION",
+		}
 	}
 	p := paramsBundleCycle{
 		TenantID: tenantID,
@@ -6399,7 +6579,13 @@ func (q *Queries) BundleCycleSeq(ctx context.Context, tenantID int64, slugs []st
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 4, 1) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "BundleCycle", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "BundleCycle",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 4, 1),
+				Reason:    "it uses UNION",
+			})
 			return
 		}
 		p := paramsBundleCycle{
@@ -6480,7 +6666,13 @@ func (pl *Pipeline) BundleCycle(tenantID int64, slugs []string, maxPairs int64) 
 		expandErr = expandBundleCycleParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.Slugs) > genrt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BundleCycle", Package: "catalogdb", Items: len(p.Slugs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 4, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "BundleCycle",
+			Package:   "catalogdb",
+			Items:     len(p.Slugs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 4, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
@@ -7006,7 +7198,13 @@ func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID
 		return nil, genrt.EmptySliceError("catalogdb.RelatedProducts", "Relations")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 6, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "RelatedProducts",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 6, 1),
+			Reason:    "it uses ORDER BY",
+		}
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)
 	_, colMask, flagMask, _ := computeRelatedProductsKey(p, maxRows)
@@ -7069,7 +7267,13 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 6, 1) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "RelatedProducts",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 6, 1),
+				Reason:    "it uses ORDER BY",
+			})
 			return
 		}
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)
@@ -7148,7 +7352,13 @@ func (pl *Pipeline) RelatedProducts(productID sqlgen.Arg[int64], tenantID int64,
 		expandErr = expandRelatedProductsPipelineParams(argBuf, sqlDialect, p, padLimit, pl.p, productID)
 	}
 	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 6, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: len(p.Relations), Limit: genrt.MaxRowsPerStatement(sqlDialect, 6, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "RelatedProducts",
+			Package:   "catalogdb",
+			Items:     len(p.Relations),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 6, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), padLimit)
@@ -7315,7 +7525,13 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 		return nil, genrt.EmptySliceError("catalogdb.ProductNeighbourhood", "Relations")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "ProductNeighbourhood", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "ProductNeighbourhood",
+			Package:   "catalogdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 1),
+			Reason:    "it uses UNION",
+		}
 	}
 	p := paramsProductNeighbourhood{
 		RootID:     rootID,
@@ -7378,7 +7594,13 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 5, 1) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "ProductNeighbourhood", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "ProductNeighbourhood",
+				Package:   "catalogdb",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 1),
+				Reason:    "it uses UNION",
+			})
 			return
 		}
 		p := paramsProductNeighbourhood{
@@ -7467,7 +7689,13 @@ func (pl *Pipeline) ProductNeighbourhood(rootID int64, tenantID int64, relations
 		expandErr = expandProductNeighbourhoodParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 5, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ProductNeighbourhood", Package: "catalogdb", Items: len(p.Relations), Limit: genrt.MaxRowsPerStatement(sqlDialect, 5, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "ProductNeighbourhood",
+			Package:   "catalogdb",
+			Items:     len(p.Relations),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 5, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), padLimit)

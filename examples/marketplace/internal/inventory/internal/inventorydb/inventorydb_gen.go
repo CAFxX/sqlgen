@@ -306,19 +306,25 @@ func (q *Queries) EnsureItems(ctx context.Context, tenantID int64, lines []Recei
 		return nil, genrt.EmptySliceError("inventorydb.EnsureItems", "Lines")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 3) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "EnsureItems", Package: "inventorydb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "EnsureItems",
+			Package:   "inventorydb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 3),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+		}
 	}
 	p := paramsEnsureItems{
 		TenantID: tenantID,
 		Lines:    lines,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)
 	var sortedIdx *[]int
 	if !isReceiptLineSorted(lines) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareReceiptLine(lines[i], lines[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)
 	_, colMask, flagMask, _ := computeEnsureItemsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descEnsureItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -373,7 +379,13 @@ func (pl *Pipeline) EnsureItems(tenantID int64, lines []ReceiptLine) *sqlgen.Exe
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandEnsureItemsParams(argBuf, sqlDialect, p)
 	if len(p.Lines) > genrt.MaxRowsPerStatement(sqlDialect, 1, 3) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "EnsureItems", Package: "inventorydb", Items: len(p.Lines), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 3), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "EnsureItems",
+			Package:   "inventorydb",
+			Items:     len(p.Lines),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 3),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Lines)

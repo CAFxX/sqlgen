@@ -41,11 +41,18 @@ func TestDecomposabilityClassification(t *testing.T) {
 		{KindExec, `WITH v(id, d) AS (VALUES :rows:[]D(ID:int64, D:int64)) UPDATE t SET n = n + v.d FROM v WHERE t.id = v.id`, true},
 		{KindExec, `UPDATE t SET n = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) WHERE t.id = v.id`, true},
 		{KindMany, `UPDATE t SET n = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) v(id, d) WHERE v.id = t.id AND t.org = :org:int64 RETURNING t.id:int64`, true},
-		{KindExec, `UPDATE t SET n = v.d FROM u, (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) WHERE u.id = t.uid AND t.id = v.id`, true},
-		{KindExec, `UPDATE t SET n = (SELECT max(u.x) FROM u WHERE u.k = v.d) FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) WHERE t.id = v.id`, true},
 		{KindExec, `DELETE FROM t USING (VALUES :rows:[]K(ID:int64)) AS v(id) WHERE t.id = v.id`, true},
 		{KindMany, `WITH v(id) AS (VALUES :rows:[]K(ID:int64)) DELETE FROM t USING v WHERE t.id = v.id RETURNING t.id:int64`, true},
-		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id SET t.n = t.n + v.d`, true}, // MySQL shape
+		{KindExec, `UPDATE t SET k.f = 0 WHERE k IN (:ks:[]int64)`, false}, // the field f of the composite k
+		// A write reads only the rows it writes (and its own chunk of the collection).
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET b = t.b + excluded.b WHERE t.b < 5`, true},
+		{KindExec, `UPDATE t SET n = extract(year FROM ts), m = substring(s FROM 2)
+			WHERE x IS DISTINCT FROM y AND id IN (:ids:[]int64)`, true},
+		{KindExec, `UPDATE ONLY t AS a SET n = a.n + 1 WHERE a.id IN (:ids:[]int64)`, true},
+		{KindExec, `DELETE FROM ONLY t WHERE id IN (:ids:[]int64)`, true},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64) AS new
+			ON DUPLICATE KEY UPDATE b = t.b + new.b`, true},
 
 		// Not decomposable: the result depends on rows outside one chunk.
 		{KindMany, `SELECT status:string, COUNT(*) AS n:int64 FROM t WHERE id IN (:ids:[]int64) GROUP BY status`, false},
@@ -98,6 +105,106 @@ func TestDecomposabilityClassification(t *testing.T) {
 		{KindExec, `DELETE FROM t WHERE id IN (:ids:[]int64) ORDER BY id LIMIT 10`, false}, // MySQL
 		{KindExec, `UPDATE t SET n = CASE WHEN id IN (:ids:[]int64) THEN 1 ELSE 0 END`, false},
 		{KindExec, `INSERT INTO t (a) SELECT a FROM u WHERE id IN (:ids:[]int64)`, false}, // only INSERT ... VALUES
+		// A write that reads any table besides the rows it writes: a later chunk would see the earlier chunks'
+		// writes (the table read may be the one written, under another name or through a view).
+		{KindExec, `UPDATE t SET n = (SELECT max(n) FROM t) + 1 WHERE id IN (:ids:[]int64)`, false},
+		{KindExec, `INSERT INTO t (id, n) VALUES :rows:[]R2(ID:int64, (SELECT count(*) FROM t))`, false},
+		{KindExec, `DELETE FROM t WHERE id IN (:ids:[]int64) AND n < (SELECT avg(n) FROM t)`, false},
+		{KindExec, `UPDATE t SET n = 1 WHERE id IN (:ids:[]int64)
+			AND EXISTS (SELECT 1 FROM u WHERE u.id = t.id)`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET b = (SELECT max(b) FROM t)`, false},
+		{KindMany, `DELETE FROM t WHERE id IN (:ids:[]int64) RETURNING (SELECT count(*) FROM t) AS n:int64`, false},
+		{KindExec, `UPDATE t SET n = t2.n FROM t AS t2 WHERE t.id IN (:ids:[]int64) AND t2.id = t.id + 1`, false},
+		{KindExec, `DELETE FROM t USING t AS t2 WHERE t.id IN (:ids:[]int64) AND t2.p = t.id`, false},
+		{KindExec, `UPDATE t JOIN u ON u.id = t.uid SET t.n = u.n WHERE t.id IN (:ids:[]int64)`, false},
+		{KindExec, `UPDATE t, u SET t.n = u.n WHERE t.id IN (:ids:[]int64) AND u.id = t.uid`, false},
+		{KindExec, `DELETE t FROM t JOIN u ON u.id = t.uid WHERE t.id IN (:ids:[]int64)`, false},
+		{KindExec, `DELETE FROM t, u USING t JOIN u ON u.id = t.uid WHERE t.id IN (:ids:[]int64)`, false},
+		{KindExec, `WITH c AS (SELECT max(id) AS m FROM u)
+			UPDATE t SET n = c.m FROM c WHERE t.id IN (:ids:[]int64)`, false},
+		{KindExec, `UPDATE t SET n = v.d FROM u, (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d)
+			WHERE u.id = t.uid AND t.id = v.id`, false},
+		{KindExec, `UPDATE t SET n = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d), u
+			WHERE u.id = t.uid AND t.id = v.id`, false},
+		{KindExec, `UPDATE t SET n = (SELECT max(u.x) FROM u WHERE u.k = v.d)
+			FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) WHERE t.id = v.id`, false},
+		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id
+			JOIN u ON u.id = v.d SET t.n = u.n`, false},
+		{KindExec, `UPDATE t SET n = n + 1 WHERE id IN (:ids:[]int64) AND k IN (TABLE u)`, false},
+		// An UPDATE that changes what its collection matches on: a later chunk matches the rows an earlier one moved.
+		{KindExec, `UPDATE t SET k = k + 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t AS a SET n = 1, (m, K) = (1, 2)
+			WHERE org = 1 AND lower(a.k) IN (:ks:[]string)`, false},
+		{KindExec, `UPDATE t SET k = v.nk FROM (VALUES :rows:[]D(K:int64, NK:int64)) AS v(k, nk)
+			WHERE t.k = v.k`, false},
+		{KindExec, `WITH v(k, nk) AS (VALUES :rows:[]D(K:int64, NK:int64))
+			UPDATE t SET "k" = v.nk FROM v WHERE t.k = v.k`, false},
+		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(K:int64, NK:int64)) v(k, nk) ON t.k = v.k SET t.k = v.nk`, false},
+		{KindExec, `MERGE INTO t USING (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id
+			WHEN MATCHED THEN UPDATE SET n = v.d WHEN NOT MATCHED THEN INSERT (id, n) VALUES (v.id, v.d)`, false},
+		// IS [NOT] DISTINCT FROM is a comparison, not a FROM clause: the SET list, the conjuncts and the WHERE go on.
+		{KindExec, `UPDATE t SET f = a IS DISTINCT FROM b, k = k + 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET s = x IS DISTINCT FROM y, k = 0
+			FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk) WHERE t.k = v.ok`, false},
+		{KindExec, `UPDATE t SET k = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
+			WHERE t.k IS NOT DISTINCT FROM v.ok`, false},
+		{KindExec, `UPDATE t SET k = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
+			WHERE t.x IS DISTINCT FROM 1 AND t.k = v.ok`, false},
+		{KindMany, `SELECT a IS DISTINCT FROM b AS d:bool FROM t WHERE id IN (:ids:[]int64)`, true},
+		{KindMany, `SELECT DISTINCT a IS NOT DISTINCT FROM b AS d:bool FROM t WHERE id IN (:ids:[]int64)`, false},
+		// ... as are the FROM and IN of a call's arguments.
+		{KindExec, `UPDATE t SET y = EXTRACT(year FROM d), k = k + 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET s = SUBSTRING(s FROM 2), k = 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET s = TRIM(BOTH 'x' FROM s), k = 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET s = OVERLAY(s PLACING 'a' FROM 2), k = 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET p = POSITION('a' IN s), k = 2 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET f = a IS DISTINCT FROM b, n = 1 WHERE k IN (:ks:[]int64)`, true},
+		{KindExec, `UPDATE t SET y = EXTRACT(year FROM d), s = TRIM(BOTH 'x' FROM s) WHERE k IN (:ks:[]int64)`, true},
+		// An upsert that changes its conflict target: on PostgreSQL one statement fails when a row it changed
+		// conflicts again ("cannot affect row a second time"), where a later chunk would change it again.
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET a = excluded.a + 1`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (b, lower(a)) WHERE b > 0 DO UPDATE SET n = 1, "b" = 2`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT ON CONSTRAINT t_pkey DO UPDATE SET b = excluded.b`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET b = excluded.b + t.b`, true},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) WHERE b IS DISTINCT FROM 0 DO UPDATE SET b = 1`, true},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT ON CONSTRAINT t_pkey DO NOTHING`, true},
+		// A name sqlgen does not decode, and a field of a composite column, may be the target's.
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET U&"\0061" = excluded.a + 1`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (U&"\0061") DO UPDATE SET a = excluded.a + 1`, false},
+		{KindExec, `INSERT INTO t (c, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (c) DO UPDATE SET c.f = 1`, false},
+		{KindExec, `UPDATE t SET U&"\006b" = k + 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `INSERT INTO t (id, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (id) DO UPDATE SET id = excluded.id + 0`, false},
+		{KindExec, `INSERT INTO t (id, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (id) DO UPDATE SET id = excluded.b`, false},
+		// Setting the key to the conflicting row's own key keeps it: the "set every column" upsert.
+		{KindExec, `INSERT INTO t (id, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (id) DO UPDATE SET id = excluded.id, b = excluded.b`, true},
+		{KindExec, `INSERT INTO t (conflict, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (conflict) DO UPDATE SET b = excluded.b`, true},
+		{KindExec, `UPDATE t SET n = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
+			WHERE t.x IS DISTINCT FROM 1 AND t.k = v.ok`, true},
+		// ... and one that changes only other columns.
+		{KindExec, `UPDATE t SET status = 'done' WHERE status = 'new' AND id IN (:ids:[]int64)`, true},
+		{KindExec, `UPDATE t SET n = CASE WHEN k = 1 THEN 2 ELSE n END, m = 0
+			WHERE id IN (:ids:[]int64)`, true},
+		{KindExec, `UPDATE t SET k = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d)
+			WHERE t.id = v.id`, true},
+		// A data-modifying CTE runs once per chunk.
+		{KindMany, `WITH d AS (UPDATE u SET n = n + 1 RETURNING id)
+			SELECT id:int64 FROM t WHERE id IN (:ids:[]int64)`, false},
+		{KindMany, `WITH d AS (DELETE FROM u RETURNING id)
+			SELECT t.id:int64 FROM t, d WHERE t.id IN (:ids:[]int64)`, false},
 	} {
 		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: tc.kind, SQL: tc.sql}, stmtDialect{known: true, style: genrt.DialectDollar, family: "postgres"})
 		if err != nil {
@@ -111,6 +218,32 @@ func TestDecomposabilityClassification(t *testing.T) {
 		}
 		if cs.CanStream && !cs.Decomposable {
 			t.Errorf("%s: a non-decomposable statement must not have a Stream form", tc.sql)
+		}
+	}
+	// MySQL, MariaDB and SQLite apply an upsert's rows one after the other, each seeing the rows before it, as
+	// chunks do: one that changes its key is chunked there, and on CockroachDB (which fails as PostgreSQL) it is not.
+	for _, tc := range []struct {
+		dialect, sql string
+		want         bool
+	}{
+		{"sqlite", `INSERT INTO t (a) VALUES :rows:[]R(A:int64)
+			ON CONFLICT (a) DO UPDATE SET a = excluded.a + 1`, true},
+		{"mysql", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON DUPLICATE KEY UPDATE a = a + 1`, true},
+		{"mariadb", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON DUPLICATE KEY UPDATE a = VALUES(a) + 1`, true},
+		// t.n is the column n of t (on PostgreSQL, the field n of the column t).
+		{"mysql", `UPDATE t JOIN (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id
+			SET t.n = t.n + v.d`, true},
+		{"mysql", `UPDATE t SET t.k = t.k + 1 WHERE t.k IN (:ks:[]int64)`, false},
+		{"cockroachdb", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON CONFLICT (a) DO UPDATE SET a = 0`, false},
+	} {
+		sd := stmtDialect{known: true, style: engineStyle[tc.dialect], family: tc.dialect}
+		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindExec, SQL: tc.sql}, sd)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.sql, err)
+		}
+		if cs.Decomposable != tc.want {
+			t.Errorf("%s %s: decomposable = %v (%s), want %v", tc.dialect, tc.sql, cs.Decomposable,
+				cs.NotDecomposableWhy, tc.want)
 		}
 	}
 }

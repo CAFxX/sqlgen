@@ -394,13 +394,13 @@ func (q *Queries) InsertItems(ctx context.Context, rows []NewItem) (sql.Result, 
 	p := paramsInsertItems{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 	var sortedIdx *[]int
 	if !isNewItemSorted(rows) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareNewItem(rows[i], rows[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 	_, colMask, flagMask, _ := computeInsertItemsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descInsertItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -458,7 +458,13 @@ func (pl *Pipeline) InsertItems(rows []NewItem) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertItemsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "InsertItems", Package: "pgq", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "InsertItems",
+			Package:   "pgq",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 5),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1215,7 +1221,13 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 		return nil, genrt.EmptySliceError("pgq.ItemsByIDs", "IDs")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "ItemsByIDs", Package: "pgq", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "ItemsByIDs",
+			Package:   "pgq",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
+		}
 	}
 	p := paramsItemsByIDs{
 		IDs:        ids,
@@ -1224,13 +1236,13 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 	if err := genrt.CheckCols("pgq.ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
 		return nil, err
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	var sortedIdx *[]int
 	if !isint64AscSorted(ids) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	_, colMask, flagMask, _ := computeItemsByIDsKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descItemsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1289,7 +1301,13 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "ItemsByIDs", Package: "pgq", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "ItemsByIDs",
+				Package:   "pgq",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
+			})
 			return
 		}
 		p := paramsItemsByIDs{
@@ -1300,13 +1318,13 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		var sortedIdx *[]int
 		if !isint64AscSorted(ids) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		_, colMask, flagMask, _ := computeItemsByIDsKey(p, maxRows)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descItemsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1386,7 +1404,13 @@ func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...ItemsByIDsCols) *sqlge
 		expandErr = expandItemsByIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ItemsByIDs", Package: "pgq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "ItemsByIDs",
+			Package:   "pgq",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -2752,13 +2776,18 @@ func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID 
 		IDs:   ids,
 		OrgID: orgID,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
+	elems := ids
+	if totalRows > maxRows {
+		elems = genrt.DistinctElems(elems)
+		totalRows = len(elems)
+	}
 	var sortedIdx *[]int
-	if !isint64AscSorted(ids) {
+	if !isint64AscSorted(elems) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(elems[i], elems[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
 	_, colMask, flagMask, _ := computeAddScoreKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descAddScore.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -2773,7 +2802,7 @@ func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID 
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descAddScore.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := ids[offset : offset+chunkSize]
+		chunkRows := elems[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeAddScoreKey(chunkP, maxRows)
@@ -2784,7 +2813,7 @@ func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID 
 			*argBuf = append(*argBuf, chunkP.Delta)
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
-				*argBuf = append(*argBuf, ids[k])
+				*argBuf = append(*argBuf, elems[k])
 			}
 			genrt.PadArgs(argBuf, chunkSize, maxRows)
 			*argBuf = append(*argBuf, chunkP.OrgID)
@@ -2821,7 +2850,13 @@ func (pl *Pipeline) AddScore(delta int64, ids []int64, orgID int64) *sqlgen.Exec
 		expandErr = expandAddScoreParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "AddScore", Package: "pgq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "AddScore",
+			Package:   "pgq",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -3177,13 +3212,18 @@ func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, err
 	p := paramsDeleteItems{
 		IDs: ids,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	elems := ids
+	if totalRows > maxRows {
+		elems = genrt.DistinctElems(elems)
+		totalRows = len(elems)
+	}
 	var sortedIdx *[]int
-	if !isint64AscSorted(ids) {
+	if !isint64AscSorted(elems) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(elems[i], elems[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	_, colMask, flagMask, _ := computeDeleteItemsKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -3198,7 +3238,7 @@ func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, err
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descDeleteItems.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := ids[offset : offset+chunkSize]
+		chunkRows := elems[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeDeleteItemsKey(chunkP, maxRows)
@@ -3208,7 +3248,7 @@ func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, err
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
-				*argBuf = append(*argBuf, ids[k])
+				*argBuf = append(*argBuf, elems[k])
 			}
 			genrt.PadArgs(argBuf, chunkSize, maxRows)
 		}
@@ -3242,7 +3282,13 @@ func (pl *Pipeline) DeleteItems(ids []int64) *sqlgen.ExecFuture {
 		expandErr = expandDeleteItemsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteItems", Package: "pgq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "DeleteItems",
+			Package:   "pgq",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -4257,13 +4303,13 @@ func (q *Queries) UpsertItemsReturningSeq(ctx context.Context, rows []NewItem, s
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 		var sortedIdx *[]int
 		if !isNewItemSorted(rows) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareNewItem(rows[i], rows[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 		_, colMask, flagMask, _ := computeUpsertItemsReturningKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descUpsertItemsReturning.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -4342,7 +4388,13 @@ func (pl *Pipeline) UpsertItemsReturning(rows []NewItem, selectCols ...UpsertIte
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertItemsReturningParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "UpsertItemsReturning", Package: "pgq", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "UpsertItemsReturning",
+			Package:   "pgq",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 5),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -4538,6 +4590,9 @@ func (q *Queries) BumpScoresReturning(ctx context.Context, delta int64, ids []in
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(ids))
+	}
 	_, colMask, flagMask, _ := computeBumpScoresReturningKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descBumpScoresReturning.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -4581,13 +4636,18 @@ func (q *Queries) BumpScoresReturningSeq(ctx context.Context, delta int64, ids [
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+		elems := ids
+		if totalRows > maxRows {
+			elems = genrt.DistinctElems(elems)
+			totalRows = len(elems)
+		}
 		var sortedIdx *[]int
-		if !isint64AscSorted(ids) {
+		if !isint64AscSorted(elems) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
-			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
+			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(elems[i], elems[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
 		_, colMask, flagMask, _ := computeBumpScoresReturningKey(p, maxRows)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descBumpScoresReturning.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -4600,7 +4660,7 @@ func (q *Queries) BumpScoresReturningSeq(ctx context.Context, delta int64, ids [
 			if offset > 0 {
 				chunkSize = q.cache.PlanBatchChunk(descBumpScoresReturning.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
-			chunkRows := ids[offset : offset+chunkSize]
+			chunkRows := elems[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeBumpScoresReturningKey(chunkP, maxRows)
@@ -4611,7 +4671,7 @@ func (q *Queries) BumpScoresReturningSeq(ctx context.Context, delta int64, ids [
 				*argBuf = append(*argBuf, chunkP.Delta)
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
-					*argBuf = append(*argBuf, ids[k])
+					*argBuf = append(*argBuf, elems[k])
 				}
 				genrt.PadArgs(argBuf, chunkSize, maxRows)
 			}
@@ -4669,7 +4729,13 @@ func (pl *Pipeline) BumpScoresReturning(delta int64, ids []int64, selectCols ...
 		expandErr = expandBumpScoresReturningParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BumpScoresReturning", Package: "pgq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "BumpScoresReturning",
+			Package:   "pgq",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -4898,6 +4964,9 @@ func (q *Queries) DeleteReturning(ctx context.Context, ids []int64, selectCols .
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(ids))
+	}
 	_, colMask, flagMask, _ := computeDeleteReturningKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteReturning.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -4940,13 +5009,18 @@ func (q *Queries) DeleteReturningSeq(ctx context.Context, ids []int64, selectCol
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		elems := ids
+		if totalRows > maxRows {
+			elems = genrt.DistinctElems(elems)
+			totalRows = len(elems)
+		}
 		var sortedIdx *[]int
-		if !isint64DescSorted(ids) {
+		if !isint64DescSorted(elems) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
-			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(ids[i], ids[j]) })
+			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(elems[i], elems[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		_, colMask, flagMask, _ := computeDeleteReturningKey(p, maxRows)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descDeleteReturning.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -4959,7 +5033,7 @@ func (q *Queries) DeleteReturningSeq(ctx context.Context, ids []int64, selectCol
 			if offset > 0 {
 				chunkSize = q.cache.PlanBatchChunk(descDeleteReturning.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
-			chunkRows := ids[offset : offset+chunkSize]
+			chunkRows := elems[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeDeleteReturningKey(chunkP, maxRows)
@@ -4969,7 +5043,7 @@ func (q *Queries) DeleteReturningSeq(ctx context.Context, ids []int64, selectCol
 			} else {
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
-					*argBuf = append(*argBuf, ids[k])
+					*argBuf = append(*argBuf, elems[k])
 				}
 				genrt.PadArgs(argBuf, chunkSize, maxRows)
 			}
@@ -5026,7 +5100,13 @@ func (pl *Pipeline) DeleteReturning(ids []int64, selectCols ...DeleteReturningCo
 		expandErr = expandDeleteReturningParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteReturning", Package: "pgq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "DeleteReturning",
+			Package:   "pgq",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -5350,18 +5430,24 @@ func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error)
 		return nil, genrt.EmptySliceError("pgq.NamesByIDs", "IDs")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "NamesByIDs", Package: "pgq", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "NamesByIDs",
+			Package:   "pgq",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
+		}
 	}
 	p := paramsNamesByIDs{
 		IDs: ids,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	var sortedIdx *[]int
 	if !isint64AscSorted(ids) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 	_, colMask, flagMask, _ := computeNamesByIDsKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descNamesByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -5420,19 +5506,25 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "NamesByIDs", Package: "pgq", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "NamesByIDs",
+				Package:   "pgq",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
+			})
 			return
 		}
 		p := paramsNamesByIDs{
 			IDs: ids,
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		var sortedIdx *[]int
 		if !isint64AscSorted(ids) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
 		_, colMask, flagMask, _ := computeNamesByIDsKey(p, maxRows)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descNamesByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -5511,7 +5603,13 @@ func (pl *Pipeline) NamesByIDs(ids []int64) *sqlgen.SliceFuture[string] {
 		expandErr = expandNamesByIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "NamesByIDs", Package: "pgq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "NamesByIDs",
+			Package:   "pgq",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -7780,13 +7878,13 @@ func (q *Queries) InsertedIDsSeq(ctx context.Context, rows []NewItem) iter.Seq2[
 		p := paramsInsertedIDs{
 			Rows: rows,
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 		var sortedIdx *[]int
 		if !isNewItemSorted(rows) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareNewItem(rows[i], rows[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 		_, colMask, flagMask, _ := computeInsertedIDsKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descInsertedIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -7864,7 +7962,13 @@ func (pl *Pipeline) InsertedIDs(rows []NewItem) *sqlgen.SliceFuture[int64] {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertedIDsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "InsertedIDs", Package: "pgq", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 5), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "InsertedIDs",
+			Package:   "pgq",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 5),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -8003,13 +8107,18 @@ func (q *Queries) ApplyDeltas(ctx context.Context, rows []ScoreDelta) (sql.Resul
 	p := paramsApplyDeltas{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	elems := rows
+	if totalRows > maxRows {
+		elems = genrt.DistinctElems(elems)
+		totalRows = len(elems)
+	}
 	var sortedIdx *[]int
-	if !isScoreDeltaSorted(rows) {
+	if !isScoreDeltaSorted(elems) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareScoreDelta(rows[i], rows[j]) })
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareScoreDelta(elems[i], elems[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	_, colMask, flagMask, _ := computeApplyDeltasKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descApplyDeltas.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -8024,7 +8133,7 @@ func (q *Queries) ApplyDeltas(ctx context.Context, rows []ScoreDelta) (sql.Resul
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descApplyDeltas.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := rows[offset : offset+chunkSize]
+		chunkRows := elems[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.Rows = chunkRows
 		vk, _, _, approxArgs := computeApplyDeltasKey(chunkP)
@@ -8034,8 +8143,8 @@ func (q *Queries) ApplyDeltas(ctx context.Context, rows []ScoreDelta) (sql.Resul
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
-				*argBuf = append(*argBuf, rows[k].ID)
-				*argBuf = append(*argBuf, rows[k].Delta)
+				*argBuf = append(*argBuf, elems[k].ID)
+				*argBuf = append(*argBuf, elems[k].Delta)
 			}
 		}
 		var tupleLensBuf [1]int
@@ -8061,7 +8170,13 @@ func (pl *Pipeline) ApplyDeltas(rows []ScoreDelta) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandApplyDeltasParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ApplyDeltas", Package: "pgq", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "ApplyDeltas",
+			Package:   "pgq",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
