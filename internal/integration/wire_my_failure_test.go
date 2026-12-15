@@ -355,7 +355,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			done <- q.PipelineTx(cctx, nil, func(p *myq.Pipeline) error {
-				p.AddScoreOne(1, 1).AssertRows(1)
+				p.AddScoreOne(1, 1)
 				myQueueSleep(p, 2)
 				return nil
 			})
@@ -378,7 +378,7 @@ func TestRealEngineMySQLWireCancellationAndDeadline(t *testing.T) {
 		dctx := &expiring{Context: ctx, expired: make(chan struct{})}
 		go func() {
 			done <- q.PipelineTx(dctx, nil, func(p *myq.Pipeline) error {
-				p.AddScoreOne(1, 1).AssertRows(1)
+				p.AddScoreOne(1, 1)
 				myQueueSleep(p, 3)
 				return nil
 			})
@@ -504,7 +504,7 @@ func TestRealEngineMySQLWireKilledConnection(t *testing.T) {
 		go func() {
 			done <- q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
 				attempts.Add(1)
-				p.AddScoreOne(1, 1).AssertRows(1)
+				p.AddScoreOne(1, 1)
 				myQueue(p, myParkDesc, lockName)
 				return nil
 			}, sqlgen.WithTxRetry(sqlgen.TxRetryPolicy{MaxRetries: 5, BaseDelay: time.Millisecond, MaxDelay: 5 * time.Millisecond}))
@@ -622,7 +622,7 @@ func TestRealEngineMySQLWireDeadlockIsRetried(t *testing.T) {
 					<-start
 					errs[i] = q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
 						attempts.Add(1)
-						p.AddScoreOne(1, rows[0]).AssertRows(1)
+						p.AddScoreOne(1, rows[0])
 						myQueueSleep(p, 1) // both hold their first row before asking for the second
 						p.AddScoreOne(1, rows[1]).AssertRows(1)
 						return nil

@@ -116,6 +116,9 @@ var gateShapesPg = []gateShape{
 
 const gateTableInit = "1:0,2:0,3:0,"
 
+// gateDDL is the table of the gatemy / gatepg corpora.
+const gateDDL = "CREATE TABLE sg_gate (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)"
+
 func gateSnapshot(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	rows, err := db.Query("SELECT id, n FROM sg_gate ORDER BY id")
@@ -187,7 +190,7 @@ func TestRealEngineGatedWriteShapes(t *testing.T) {
 			}
 		}
 		inLanes(t, e, func(t *testing.T, e engine, db *sql.DB, lane int) {
-			mustExec(t, db, "CREATE TABLE sg_gate (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)")
+			mustExec(t, db, gateDDL)
 			open := openWire
 			if e.isMySQL() {
 				open = openMyWire

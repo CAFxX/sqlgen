@@ -4963,13 +4963,9 @@ type paramsScCreate struct {
 var descScCreate = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScCreate",
 	Package:   "typq",
-	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v",
-	Segments:  []string{"CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v", "", ""},
-	Slots: []genrt.Slot{
-		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotSelectGuardHaving},
-	},
+	Ungatable: genrt.UngatableStatement,
+	Segments:  []string{"CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v"},
 })
 
 func expandScCreateParams(dst *[]any, dialect genrt.Dialect, p paramsScCreate) error {
@@ -5026,13 +5022,9 @@ type paramsScCommentedCreate struct {
 var descScCommentedCreate = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScCommentedCreate",
 	Package:   "typq",
-	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "/* a comment */ CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v",
-	Segments:  []string{"/* a comment */ CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v", "", ""},
-	Slots: []genrt.Slot{
-		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotSelectGuardHaving},
-	},
+	Ungatable: genrt.UngatableStatement,
+	Segments:  []string{"/* a comment */ CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v"},
 })
 
 func expandScCommentedCreateParams(dst *[]any, dialect genrt.Dialect, p paramsScCommentedCreate) error {

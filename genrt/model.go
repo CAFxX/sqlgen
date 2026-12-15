@@ -95,13 +95,13 @@ func (u Ungatable) String() string {
 	case GateOK:
 		return ""
 	case UngatableStatement:
-		return "a statement that is not a SELECT, INSERT, UPDATE or DELETE (REPLACE, MERGE, UPSERT, CALL, ...) has no place for gates"
+		return "a statement that is not a SELECT, INSERT, UPDATE or DELETE (REPLACE, MERGE, UPSERT, CALL, CREATE, EXPLAIN, ...) has no place for gates"
 	case UngatableInsertRows:
 		return "an INSERT whose rows are not one VALUES list the runtime can gate (INSERT ... SELECT, INSERT ... SET, DEFAULT VALUES, several literal rows)"
 	case UngatableInsertValue:
 		return "an INSERT with a DEFAULT value or an untyped literal among its rows, which its gated form (INSERT ... SELECT) would change"
 	case UngatableInsertTail:
-		return "an INSERT whose VALUES list is followed by a clause its gated form (INSERT ... SELECT) cannot carry (a row alias: VALUES (...) AS new)"
+		return "an INSERT whose VALUES list is followed by text its gated form (INSERT ... SELECT) cannot carry (a row alias VALUES (...) AS new, another row, an optional block)"
 	case UngatableClauseInBlock:
 		return "an UPDATE or DELETE with its WHERE, ORDER BY, LIMIT or RETURNING in an optional block, which the gates cannot precede"
 	case UngatableDataModCTE:

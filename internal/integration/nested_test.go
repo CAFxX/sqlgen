@@ -48,7 +48,16 @@ func newNestedFixture(t *testing.T, e engine, db *sql.DB) nestedFixture {
 			Name: name, StmtVerb: verb, StaticSQL: before + ph + after, Segments: []string{before, after}, Slots: []genrt.Slot{{Kind: genrt.SlotScalar}},
 		})
 	}
-	f.insert = register("Insert", genrt.VerbInsert, "INSERT INTO "+f.table+" (id, n) VALUES (", ", 0)")
+	// gated (after an assertion, on the MySQL flavor) as a generated INSERT is:
+	// INSERT ... SELECT <row> ... WHERE <gates>
+	insert := "INSERT INTO " + f.table + " (id, n) "
+	f.insert = genrt.RegisterDescriptor(kind, &genrt.QueryDescriptor{
+		Name: "Insert", StmtVerb: genrt.VerbInsert, StaticSQL: insert + "VALUES (" + ph + ", 0)",
+		Segments: []string{insert, "", ", 0", ""},
+		Slots: []genrt.Slot{
+			{Kind: genrt.SlotInsertValuesOpen}, {Kind: genrt.SlotScalar}, {Kind: genrt.SlotInsertValuesClose},
+		},
+	})
 	// gated on the single-round-trip path as a generated UPDATE is: WHERE (<gates>) AND (<its condition>)
 	touch := "UPDATE " + f.table + " SET n = n + 1 WHERE "
 	f.touch = genrt.RegisterDescriptor(kind, &genrt.QueryDescriptor{

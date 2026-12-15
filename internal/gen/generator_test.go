@@ -2421,6 +2421,8 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 		{"terminating ';' (sqlite)", "sqlite", one("SELECT id:int64 FROM t;"), "';' is not allowed"},
 		{"';' in an optional block", "postgres", one("SELECT id:int64 FROM t {?F: ; DELETE FROM t}"),
 			"';' is not allowed"},
+		{"';' in an executable comment", "mariadb", one("SELECT id:int64 FROM t /*M! ; DELETE FROM t */"),
+			"';' is not allowed, in an executable comment"},
 		{"';' in parentheses", "mysql", one("SELECT id:int64 FROM (SELECT 1 AS id; ) AS x"), "';' is not allowed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

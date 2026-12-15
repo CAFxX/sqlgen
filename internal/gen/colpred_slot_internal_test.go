@@ -166,6 +166,20 @@ func TestWriteGatePlacement(t *testing.T) {
 		{my, "INSERT INTO t SET id = :A:int64", genrt.UngatableInsertRows, ""},
 		{my, "INSERT INTO t (id) SELECT id FROM u WHERE id = :A:int64", genrt.UngatableInsertRows, ""},
 		{my, "INSERT INTO t (id, n) VALUES (:A:int64, DEFAULT)", genrt.UngatableInsertValue, ""},
+		// a VALUES that is not the row list: of a query, or the function of ON DUPLICATE KEY UPDATE
+		{my, "INSERT INTO t (id, n) SELECT id, n FROM u WHERE id = :A:int64 ON DUPLICATE KEY UPDATE n = VALUES(n)",
+			genrt.UngatableInsertRows, ""},
+		{my, "INSERT INTO t SET id = :A:int64 ON DUPLICATE KEY UPDATE n = VALUES(n)", genrt.UngatableInsertRows, ""},
+		{my, "INSERT INTO t (id) SELECT id FROM u UNION VALUES (:A:int64)", genrt.UngatableInsertRows, ""},
+		// @limit, a$order: names, not clauses
+		{my, "UPDATE t SET n = @limit WHERE id = :A:int64", ok,
+			"UPDATE t SET n = @limit WHERE (@sqlgen_c1=1) AND (id = 7);"},
+		{my, "DELETE FROM t WHERE id = @order", ok, "DELETE FROM t WHERE (@sqlgen_c1=1) AND (id = @order);"},
+		{my, "UPDATE t SET n = @where", ok, "UPDATE t SET n = @where WHERE @sqlgen_c1=1;"},
+		// the verb is the first word after a WITH list: any other first word has no place for gates
+		{my, "CREATE TABLE x AS SELECT id FROM t WHERE id = :A:int64", genrt.UngatableStatement, ""},
+		{my, "GRANT UPDATE ON t TO u", genrt.UngatableStatement, ""},
+		{my, "WITH c AS (SELECT 1) REPLACE INTO t SELECT * FROM c", genrt.UngatableStatement, ""},
 		{my, "REPLACE INTO t (id, n) VALUES (:A:int64, 99)", genrt.UngatableStatement, ""},
 		{my, "/* first */ REPLACE t SET id = :A:int64", genrt.UngatableStatement, ""},
 		{my, "REPLACE INTO t (id, n) SELECT id, n FROM u WHERE id = :A:int64", genrt.UngatableStatement, ""},
@@ -186,6 +200,12 @@ func TestWriteGatePlacement(t *testing.T) {
 		{pg, "UPSERT INTO t (id) VALUES (:A:int64)", genrt.UngatableStatement, ""},
 		{pg, "TRUNCATE t", genrt.UngatableStatement, ""},
 		{pg, "INSERT INTO t DEFAULT VALUES", genrt.UngatableInsertRows, ""},
+		{pg, "INSERT INTO t (id) SELECT id FROM u UNION ALL VALUES (:A:int64)", genrt.UngatableInsertRows, ""},
+		{pg, "INSERT INTO t (id) TABLE u", genrt.UngatableInsertRows, ""},
+		{pg, "CREATE TABLE x AS SELECT id FROM t WHERE id = :A:int64", genrt.UngatableStatement, ""},
+		{pg, "EXPLAIN SELECT id FROM t WHERE id = :A:int64", genrt.UngatableStatement, ""},
+		{pg, "WITH RECURSIVE r (n) AS NOT MATERIALIZED (SELECT 1) UPDATE t SET n = 1 FROM r WHERE t.id = r.n", ok,
+			"WHERE (" + pgc + ") AND (t.id = r.n)"},
 		{pg, "WITH d AS (DELETE FROM t WHERE id = :A:int64 RETURNING id) SELECT id:int64 FROM d",
 			genrt.UngatableDataModCTE, ""},
 	}

@@ -1179,13 +1179,16 @@ type stmtParser struct {
 	seenMainSel  bool
 	inProjection bool
 
-	// The gates of a write (genrt.Ungatable): verbKnown once the statement's verb is decided; hasTopWhere /
-	// needBranchGuardClose place an UPDATE's or DELETE's gates in its WHERE; seenInsertValues once the INSERT's
-	// row list (its first top-level VALUES) was read, inSingleInsertValues inside a one-row one.
+	// The gates of a write (genrt.Ungatable): verbKnown once the statement's verb is decided, inWithList while
+	// the leading WITH list (the only words before the verb) is read; hasTopWhere / needBranchGuardClose place an
+	// UPDATE's or DELETE's gates in its WHERE; pastRowList once an INSERT is past the place of its VALUES row list
+	// (the list was read, or the rows come from SELECT, SET, TABLE or DEFAULT VALUES: a later VALUES is not the
+	// row list), inSingleInsertValues inside a one-row list.
 	verbKnown            bool
+	inWithList           bool
 	hasTopWhere          bool
 	needBranchGuardClose bool
-	seenInsertValues     bool
+	pastRowList          bool
 	inSingleInsertValues bool
 
 	// projTop: the output column list being parsed (inProjection) is the statement's own, at the top level
@@ -1567,6 +1570,12 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		if end, kind, err := p.lx.token(span, i); err != nil {
 			return fmt.Errorf("statement %s: %w", p.spec.Name, err)
 		} else if kind != tokNone {
+			if kind == tokComment && p.lx.fam == lexMySQL && span[i] == '/' {
+				// an executable comment is SQL to the server: one statement there too
+				if body, runs := mysqlExecutableBody(span[i+2 : end-2]); runs && strings.IndexByte(body, ';') >= 0 {
+					return fmt.Errorf("statement %s: ';' is not allowed, in an executable comment either: a statement is one SQL statement", p.spec.Name)
+				}
+			}
 			seg = append(seg, span[i:end]...)
 			if kind == tokComment && end == len(span) && span[i] != '/' {
 				// A line comment that ends the text is ended, so that whatever the runtime writes after the
@@ -1793,8 +1802,13 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				// Plain SQL word (identifier or keyword)
 				if p.parenDepth == 0 && p.bracketDepth == 0 {
 					low := strings.ToLower(ident)
+					// t.limit, @limit, a$limit: a name, not a keyword
+					qualified := tokenStart > 0 && strings.IndexByte(".@$", span[tokenStart-1]) >= 0
 					if !p.verbKnown {
-						// The verb is the first of these words at the top level (a WITH's CTE names come first).
+						// The verb is the statement's first top-level word, after a leading WITH list (its CTE
+						// names, AS, RECURSIVE, [NOT] MATERIALIZED; the bodies are in parentheses). Any other
+						// first word (CREATE TABLE ... AS SELECT, GRANT UPDATE, EXPLAIN, ...) is VerbOther.
+						p.inWithList = p.inWithList || low == "with"
 						p.verbKnown = true
 						switch low {
 						case "select":
@@ -1808,14 +1822,18 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						case "replace", "merge", "upsert":
 							// VerbOther (no place for gates), unless the word names a function or a CTE: replace(...),
 							// WITH merge AS (...).
-							p.verbKnown = !followedBy(span, identEnd, "(") && !followedBy(span, identEnd, "as")
+							p.verbKnown = !p.inWithList || !followedBy(span, identEnd, "(") && !followedBy(span, identEnd, "as")
 						default:
-							p.verbKnown = false
+							p.verbKnown = !p.inWithList
 						}
 					}
-					if p.inOptBlock && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) &&
+					if p.inOptBlock && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) && !qualified &&
 						(low == "where" || low == "order" || low == "limit" || low == "returning") && p.cs.ungatable == genrt.GateOK {
 						p.cs.ungatable = genrt.UngatableClauseInBlock
+					}
+					if p.cs.StmtVerb == genrt.VerbInsert && !qualified &&
+						(low == "select" || low == "set" || low == "table" || low == "default") {
+						p.pastRowList = true
 					}
 
 					if low == "union" || low == "intersect" || low == "except" {
@@ -1923,10 +1941,10 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 						continue
 					} else if isTopLevel && !p.inOptBlock && (low == "order" || low == "limit") && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) &&
-						!(tokenStart > 0 && span[tokenStart-1] == '.') {
+						!qualified {
 						// MySQL's UPDATE / DELETE ... [WHERE ...] ORDER BY ... LIMIT ...: the gates go before them.
 						flushBranchGuardBeforeEnd(true)
-					} else if isTopLevel && !p.inOptBlock && low == "where" && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) && !p.hasTopWhere {
+					} else if isTopLevel && !p.inOptBlock && low == "where" && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) && !p.hasTopWhere && !qualified {
 						p.inProjection = false
 						p.hasTopWhere = true
 						p.needBranchGuardClose = true
@@ -1938,9 +1956,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 						emitSlot(slotRef{Kind: genrt.SlotBranchGuardOpen, ParamIdx: -1})
 						continue
-					} else if isTopLevel && !p.inOptBlock && low == "values" && p.cs.StmtVerb == genrt.VerbInsert && !p.seenInsertValues {
+					} else if isTopLevel && !p.inOptBlock && low == "values" && p.cs.StmtVerb == genrt.VerbInsert && !p.pastRowList && !qualified {
 						// The INSERT's row list; a later VALUES is the function of ON DUPLICATE KEY UPDATE (VALUES(n)).
-						p.seenInsertValues = true
+						p.pastRowList = true
 						p.inProjection = false
 						j := identEnd
 						for j < len(span) && isSpaceByte(span[j]) {
@@ -1999,7 +2017,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 					} else if p.inProjection && projectionTerminators[low] &&
 						!(low == "from" && p.prevWordLow == "distinct") && // IS [NOT] DISTINCT FROM
-						!(tokenStart > 0 && strings.IndexByte(".@$", span[tokenStart-1]) >= 0) { // t.limit, @from, $where
+						!qualified {
 						endProjection()
 					}
 				}

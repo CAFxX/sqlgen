@@ -71,6 +71,7 @@ func verifySchema(t *testing.T, e engine, db *sql.DB) {
 	}
 	ddls := []string{itemsDDL, wide + ")", fzDDL, "CREATE TABLE items (id BIGINT PRIMARY KEY, grp BIGINT NOT NULL, name VARCHAR(64) NOT NULL)"}
 	ddls = append(ddls, ksDDL...)
+	ddls = append(ddls, gateDDL)
 	switch {
 	case e.isPG():
 		ddls = append(ddls, fmt.Sprintf(fwdPgSrcDDL, "sg_fwd_src"), fmt.Sprintf(fwdPgSrcDDL, "sg_fwd_dst"))

@@ -108,7 +108,7 @@
 5 internal/integration/fuzz_more_test.go
 1 internal/integration/fuzz_oracle_test.go
 12 internal/integration/fuzz_test.go
-8 internal/integration/handle_test.go
+7 internal/integration/handle_test.go
 2 internal/integration/keyset_join_test.go
 3 internal/integration/keyset_ksmd_test.go
 3 internal/integration/keyset_ksmy_test.go

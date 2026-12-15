@@ -50,9 +50,14 @@ func newHandleFixture(t *testing.T, e engine, db *sql.DB) hFixture {
 	case famCockroach:
 		kind = genrt.EngineCockroachDB
 	}
-	before := "UPDATE " + f.table + " SET n = n + 1 WHERE id = "
+	// gated (after an assertion, on the MySQL flavor) as a generated UPDATE is: WHERE (<gates>) AND (<its condition>)
+	before := "UPDATE " + f.table + " SET n = n + 1 WHERE "
 	f.add = genrt.RegisterDescriptor(kind, &genrt.QueryDescriptor{
-		Name: "Add", StmtVerb: genrt.VerbUpdate, StaticSQL: before + ph, Segments: []string{before, ""}, Slots: []genrt.Slot{{Kind: genrt.SlotScalar}},
+		Name: "Add", StmtVerb: genrt.VerbUpdate, StaticSQL: before + "id = " + ph,
+		Segments: []string{before, "id = ", "", ""},
+		Slots: []genrt.Slot{
+			{Kind: genrt.SlotBranchGuardOpen}, {Kind: genrt.SlotScalar}, {Kind: genrt.SlotBranchGuardClose},
+		},
 	})
 	rows := make([]string, hRows)
 	for i := range rows {
