@@ -494,13 +494,13 @@ func (q *Queries) FzInsertAsc(ctx context.Context, rows []FzNew) (sql.Result, er
 	p := paramsFzInsertAsc{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	var sortedIdx *[]int
 	if !isFzNewSorted(rows) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzNew(rows[i], rows[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	_, colMask, flagMask, _ := computeFzInsertAscKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertAsc.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -566,7 +566,13 @@ func (pl *Pipeline) FzInsertAsc(rows []FzNew) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertAscParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzInsertAsc", Package: "fzpg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzInsertAsc",
+			Package:   "fzpg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 13),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -713,13 +719,13 @@ func (q *Queries) FzInsertDesc(ctx context.Context, rows []FzNew) (sql.Result, e
 	p := paramsFzInsertDesc{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	var sortedIdx *[]int
 	if !isFzNewSorted(rows) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzNew(rows[i], rows[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	_, colMask, flagMask, _ := computeFzInsertDescKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertDesc.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -785,7 +791,13 @@ func (pl *Pipeline) FzInsertDesc(rows []FzNew) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertDescParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzInsertDesc", Package: "fzpg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzInsertDesc",
+			Package:   "fzpg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 13),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -957,7 +969,13 @@ func (pl *Pipeline) FzInsertRaw(rows []FzNew) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertRawParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzInsertRaw", Package: "fzpg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzInsertRaw",
+			Package:   "fzpg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 13),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1087,13 +1105,13 @@ func (q *Queries) FzInsertLit(ctx context.Context, rows []FzLit) (sql.Result, er
 	p := paramsFzInsertLit{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 4)
 	var sortedIdx *[]int
 	if !isFzLitSorted(rows) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzLit(rows[i], rows[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 4)
 	_, colMask, flagMask, _ := computeFzInsertLitKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertLit.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1150,7 +1168,13 @@ func (pl *Pipeline) FzInsertLit(rows []FzLit) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertLitParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzInsertLit", Package: "fzpg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 4), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzInsertLit",
+			Package:   "fzpg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 4),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -3027,13 +3051,18 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 	if err := genrt.CheckCols("fzpg.FzByKeys", uint64(p.SelectCols), uint64(FzByKeysColsAll)); err != nil {
 		return nil, err
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	elems := keys
+	if totalRows > maxRows {
+		elems = genrt.DistinctElems(elems)
+		totalRows = len(elems)
+	}
 	var sortedIdx *[]int
-	if !isFzKeySorted(keys) {
+	if !isFzKeySorted(elems) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzKey(keys[i], keys[j]) })
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzKey(elems[i], elems[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	_, colMask, flagMask, _ := computeFzByKeysKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -3048,7 +3077,7 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := keys[offset : offset+chunkSize]
+		chunkRows := elems[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.Keys = chunkRows
 		vk, _, _, approxArgs := computeFzByKeysKey(chunkP)
@@ -3058,8 +3087,8 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
-				*argBuf = append(*argBuf, keys[k].Grp)
-				*argBuf = append(*argBuf, keys[k].K1)
+				*argBuf = append(*argBuf, elems[k].Grp)
+				*argBuf = append(*argBuf, elems[k].K1)
 			}
 		}
 		var tupleLensBuf [1]int
@@ -3099,13 +3128,18 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+		elems := keys
+		if totalRows > maxRows {
+			elems = genrt.DistinctElems(elems)
+			totalRows = len(elems)
+		}
 		var sortedIdx *[]int
-		if !isFzKeySorted(keys) {
+		if !isFzKeySorted(elems) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
-			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzKey(keys[i], keys[j]) })
+			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzKey(elems[i], elems[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		_, colMask, flagMask, _ := computeFzByKeysKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -3118,7 +3152,7 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 			if offset > 0 {
 				chunkSize = q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
-			chunkRows := keys[offset : offset+chunkSize]
+			chunkRows := elems[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.Keys = chunkRows
 			vk, _, _, approxArgs := computeFzByKeysKey(chunkP)
@@ -3128,8 +3162,8 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 			} else {
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
-					*argBuf = append(*argBuf, keys[k].Grp)
-					*argBuf = append(*argBuf, keys[k].K1)
+					*argBuf = append(*argBuf, elems[k].Grp)
+					*argBuf = append(*argBuf, elems[k].K1)
 				}
 			}
 			var tupleLensBuf [1]int
@@ -3178,7 +3212,13 @@ func (pl *Pipeline) FzByKeys(keys []FzKey, selectCols ...FzByKeysCols) *sqlgen.S
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzByKeysParams(argBuf, sqlDialect, p)
 	if len(p.Keys) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzByKeys", Package: "fzpg", Items: len(p.Keys), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzByKeys",
+			Package:   "fzpg",
+			Items:     len(p.Keys),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
@@ -3440,6 +3480,11 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	elems := ids
+	if totalRows > maxRows {
+		elems = genrt.DistinctElems(elems)
+		totalRows = len(elems)
+	}
 	_, colMask, flagMask, _ := computeFzByIDsKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -3454,7 +3499,7 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := ids[offset : offset+chunkSize]
+		chunkRows := elems[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeFzByIDsKey(chunkP, maxRows)
@@ -3498,6 +3543,11 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 			return
 		}
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		elems := ids
+		if totalRows > maxRows {
+			elems = genrt.DistinctElems(elems)
+			totalRows = len(elems)
+		}
 		_, colMask, flagMask, _ := computeFzByIDsKey(p, maxRows)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -3510,7 +3560,7 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 			if offset > 0 {
 				chunkSize = q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
-			chunkRows := ids[offset : offset+chunkSize]
+			chunkRows := elems[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeFzByIDsKey(chunkP, maxRows)
@@ -3569,7 +3619,13 @@ func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...FzByIDsCols) *sqlgen.Slic
 		expandErr = expandFzByIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzByIDs", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzByIDs",
+			Package:   "fzpg",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -3757,13 +3813,18 @@ func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("fzpg.FzBump", "IDs")
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
+	elems := ids
+	if totalRows > maxRows {
+		elems = genrt.DistinctElems(elems)
+		totalRows = len(elems)
+	}
 	var sortedIdx *[]int
-	if !isint64AscSorted(ids) {
+	if !isint64AscSorted(elems) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(elems[i], elems[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
 	_, colMask, flagMask, _ := computeFzBumpKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzBump.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -3778,7 +3839,7 @@ func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descFzBump.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := ids[offset : offset+chunkSize]
+		chunkRows := elems[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeFzBumpKey(chunkP, maxRows)
@@ -3790,7 +3851,7 @@ func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...
 			*argBuf = append(*argBuf, chunkP.Delta)
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
-				*argBuf = append(*argBuf, ids[k])
+				*argBuf = append(*argBuf, elems[k])
 			}
 			genrt.PadArgs(argBuf, chunkSize, maxRows)
 			if chunkP.blocks&(1<<0) != 0 {
@@ -3831,7 +3892,13 @@ func (pl *Pipeline) FzBump(delta int64, ids []int64, opts ...FzBumpOption) *sqlg
 		expandErr = expandFzBumpParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzBump", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzBump",
+			Package:   "fzpg",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -4002,13 +4069,18 @@ func (q *Queries) FzDelete(ctx context.Context, ids []int64, opts ...FzDeleteOpt
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("fzpg.FzDelete", "IDs")
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	elems := ids
+	if totalRows > maxRows {
+		elems = genrt.DistinctElems(elems)
+		totalRows = len(elems)
+	}
 	var sortedIdx *[]int
-	if !isint64DescSorted(ids) {
+	if !isint64DescSorted(elems) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
-		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(ids[i], ids[j]) })
+		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(elems[i], elems[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
 	_, colMask, flagMask, _ := computeFzDeleteKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzDelete.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -4023,7 +4095,7 @@ func (q *Queries) FzDelete(ctx context.Context, ids []int64, opts ...FzDeleteOpt
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descFzDelete.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := ids[offset : offset+chunkSize]
+		chunkRows := elems[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeFzDeleteKey(chunkP, maxRows)
@@ -4033,7 +4105,7 @@ func (q *Queries) FzDelete(ctx context.Context, ids []int64, opts ...FzDeleteOpt
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
-				*argBuf = append(*argBuf, ids[k])
+				*argBuf = append(*argBuf, elems[k])
 			}
 			genrt.PadArgs(argBuf, chunkSize, maxRows)
 			if chunkP.blocks&(1<<0) != 0 {
@@ -4073,7 +4145,13 @@ func (pl *Pipeline) FzDelete(ids []int64, opts ...FzDeleteOption) *sqlgen.ExecFu
 		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzDelete", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzDelete",
+			Package:   "fzpg",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -4808,13 +4886,13 @@ func (q *Queries) FzTypedInsert(ctx context.Context, rows []FzTypedNew) (sql.Res
 	p := paramsFzTypedInsert{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 6)
 	var sortedIdx *[]int
 	if !isFzTypedNewSorted(rows) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzTypedNew(rows[i], rows[j]) })
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 6)
 	_, colMask, flagMask, _ := computeFzTypedInsertKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzTypedInsert.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -4873,7 +4951,13 @@ func (pl *Pipeline) FzTypedInsert(rows []FzTypedNew) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzTypedInsertParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 6) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzTypedInsert", Package: "fzpg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 6), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzTypedInsert",
+			Package:   "fzpg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 6),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -5759,13 +5843,13 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 		var sortedIdx *[]int
 		if !isFzNewSorted(rows) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzNew(rows[i], rows[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 		_, colMask, flagMask, _ := computeFzInsertRetKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descFzInsertRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -5852,7 +5936,13 @@ func (pl *Pipeline) FzInsertRet(rows []FzNew, selectCols ...FzInsertRetCols) *sq
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertRetParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzInsertRet", Package: "fzpg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 13), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzInsertRet",
+			Package:   "fzpg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 13),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -6133,13 +6223,18 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+		elems := ids
+		if totalRows > maxRows {
+			elems = genrt.DistinctElems(elems)
+			totalRows = len(elems)
+		}
 		var sortedIdx *[]int
-		if !isint64DescSorted(ids) {
+		if !isint64DescSorted(elems) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
-			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(ids[i], ids[j]) })
+			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(elems[i], elems[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
 		_, colMask, flagMask, _ := computeFzDeleteRetKey(p, maxRows)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -6152,7 +6247,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 			if offset > 0 {
 				chunkSize = q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
-			chunkRows := ids[offset : offset+chunkSize]
+			chunkRows := elems[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeFzDeleteRetKey(chunkP, maxRows)
@@ -6162,7 +6257,7 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 			} else {
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
-					*argBuf = append(*argBuf, ids[k])
+					*argBuf = append(*argBuf, elems[k])
 				}
 				genrt.PadArgs(argBuf, chunkSize, maxRows)
 				if chunkP.blocks&(1<<0) != 0 {
@@ -6224,7 +6319,13 @@ func (pl *Pipeline) FzDeleteRet(ids []int64, opts ...FzDeleteRetOption) *sqlgen.
 		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzDeleteRet", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzDeleteRet",
+			Package:   "fzpg",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -6523,13 +6624,18 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
+		elems := ids
+		if totalRows > maxRows {
+			elems = genrt.DistinctElems(elems)
+			totalRows = len(elems)
+		}
 		var sortedIdx *[]int
-		if !isint64AscSorted(ids) {
+		if !isint64AscSorted(elems) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
 			defer genrt.ReleaseIndices(sortedIdx)
-			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
+			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(elems[i], elems[j]) })
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
 		_, colMask, flagMask, _ := computeFzBumpRetKey(p, maxRows)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descFzBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -6542,7 +6648,7 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 			if offset > 0 {
 				chunkSize = q.cache.PlanBatchChunk(descFzBumpRet.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 			}
-			chunkRows := ids[offset : offset+chunkSize]
+			chunkRows := elems[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
 			vk, _, _, approxArgs := computeFzBumpRetKey(chunkP, maxRows)
@@ -6554,7 +6660,7 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 				*argBuf = append(*argBuf, chunkP.Delta)
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
-					*argBuf = append(*argBuf, ids[k])
+					*argBuf = append(*argBuf, elems[k])
 				}
 				genrt.PadArgs(argBuf, chunkSize, maxRows)
 				if chunkP.blocks&(1<<0) != 0 {
@@ -6617,7 +6723,13 @@ func (pl *Pipeline) FzBumpRet(delta int64, ids []int64, opts ...FzBumpRetOption)
 		expandErr = expandFzBumpRetParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzBumpRet", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FzBumpRet",
+			Package:   "fzpg",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)

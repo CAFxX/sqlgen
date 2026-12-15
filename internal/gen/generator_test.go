@@ -170,6 +170,12 @@ statements:
     sql: |
       UPDATE batch_users SET points = points + :Bonus:int64 WHERE id IN (:IDs:[]int64 ASC)
 
+  # A write that reads its own table: never chunked (a later chunk would read the earlier chunks' writes).
+  - name: LiftScores
+    kind: exec
+    sql: |
+      UPDATE users SET score = (SELECT max(score) FROM users) + 1 WHERE id IN (:IDs:[]int64)
+
   # Padded IN lists (list_pad_test.go): NULL elements, NOT IN, a kind: one, and a list whose context cannot be judged.
   - name: UserIDsInNullable
     kind: many
@@ -2437,6 +2443,34 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 			`literal placeholder "?"`},
 		{"RETURNING on mysql", "mysql", "  - name: Q\n    kind: many\n    sql: |\n      INSERT INTO t (a) VALUES (:a:int64) RETURNING id:int64\n",
 			"MySQL has no RETURNING"},
+		// Two spellings of one Go name are two parameters to the reader, one to Go: refused, not merged.
+		{"two spellings of one parameter", "postgres",
+			one("SELECT id:int64 FROM t WHERE a = :userId:int64 AND b = :user_id:int64"),
+			"statement Q: :userId and :user_id are two spellings of the parameter userID"},
+		{"two spellings, the second a repeat", "postgres",
+			one("SELECT id:int64 FROM t WHERE a = :userId:int64 AND b = :user_id"),
+			"statement Q: :userId and :user_id are two spellings of the parameter userID"},
+		{"two spellings in an optional block", "sqlite",
+			one("SELECT id:int64 FROM t WHERE a = :user_id:int64 {?F: AND b = :UserID}"),
+			"statement Q: :user_id and :UserID are two spellings of the parameter userID"},
+		// Names in annotations are ASCII identifiers: anything else is refused for what it is, never truncated.
+		{"non-ASCII column name", "postgres", one("SELECT id AS ñame:int64, id AS z:int64 FROM t"),
+			`output column "ñame": a name with a type annotation must be an ASCII identifier`},
+		{"non-ASCII column name, non-ASCII last", "postgres", one("SELECT id AS été:int64 FROM t"),
+			`output column "été": a name with a type annotation must be an ASCII identifier`},
+		{"non-ASCII parameter name", "postgres", one("SELECT id:int64 FROM t WHERE x = :naïve:int64"),
+			`parameter ":naïve": a name with a type annotation must be an ASCII identifier`},
+		{"non-ASCII parameter name, non-ASCII first", "mysql", one("SELECT id:int64 FROM t WHERE x = :ñ:int64"),
+			`parameter ":ñ": a name with a type annotation must be an ASCII identifier`},
+		{"non-ASCII repeated parameter", "postgres", one("SELECT id:int64 FROM t WHERE x = :n:int64 AND y = :nñ"),
+			`parameter ":nñ": a name with a type annotation must be an ASCII identifier`},
+		{"quoted column name", "postgres", one(`SELECT id AS "abc":int64, id AS z:int64 FROM t`),
+			`output column "\"abc\"": a quoted name cannot carry a type annotation; ` +
+				`write an unquoted ASCII alias (AS name:int64)`},
+		{"backquoted column name", "mysql", one("SELECT id AS `abc`:int64 FROM t"),
+			"output column \"`abc`\": a quoted name cannot carry a type annotation"},
+		{"bracketed column name", "sqlite", one("SELECT id AS [abc]:int64 FROM t"),
+			`output column "[abc]": a quoted name cannot carry a type annotation`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2460,6 +2494,12 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 		{"RETURNING on mariadb", "mariadb", "  - name: Q\n    kind: many\n    sql: |\n      INSERT INTO t (a) VALUES (:a:int64) RETURNING id:int64\n"},
 		{"RETURNING on sqlite", "sqlite", "  - name: Q\n    kind: many\n    sql: |\n      INSERT INTO t (a) VALUES (:a:int64) RETURNING id:int64\n"},
 		{"RETURNING on cockroachdb", "cockroachdb", "  - name: Q\n    kind: many\n    sql: |\n      DELETE FROM t WHERE a = :a:int64 RETURNING id:int64\n"},
+		{"one spelling repeated", "postgres",
+			one("SELECT id:int64 FROM t WHERE a = :user_id:int64 AND b = :user_id {?F: AND c = :user_id}")},
+		{"non-ASCII and quoted names without annotations", "postgres",
+			one(`SELECT id:int64, "été" AS z:int64 FROM ñandú WHERE "ñ" = :x:int64 AND été = 'ü:x'`)},
+		{"non-ASCII and quoted names without annotations (mysql)", "mysql",
+			one("SELECT id:int64 FROM `ñandú` WHERE été = :x:int64 AND `a`=:y:int64")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -1136,6 +1136,11 @@ func (q *Queries) DropItems(ctx context.Context, p DropItemsParams) (sql.Result,
 		return nil, genrt.EmptySliceError("a.DropItems", "IDs")
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	elems := p.IDs
+	if totalRows > maxRows {
+		elems = genrt.DistinctElems(elems)
+		totalRows = len(elems)
+	}
 	_, colMask, flagMask, _ := computeDropItemsKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descDropItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1150,7 +1155,7 @@ func (q *Queries) DropItems(ctx context.Context, p DropItemsParams) (sql.Result,
 		if offset > 0 {
 			chunkSize = q.cache.PlanBatchChunk(descDropItems.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
 		}
-		chunkRows := p.IDs[offset : offset+chunkSize]
+		chunkRows := elems[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
 		vk, _, _, approxArgs := computeDropItemsKey(chunkP, maxRows)
@@ -1183,7 +1188,13 @@ func (pl *Pipeline) DropItems(p DropItemsParams) *sqlgen.ExecFuture {
 		expandErr = expandDropItemsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DropItems", Package: "a", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "DropItems",
+			Package:   "a",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)

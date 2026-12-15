@@ -317,6 +317,9 @@ func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 	if yields != 1 {
 		t.Fatalf("TopUsersInSeq yielded %d times, want the error once", yields)
 	}
+	// A write that reads its own table: chunked, a later chunk would read the earlier chunks' scores (H9).
+	_, err = small.LiftScores(ctx, ids)
+	tooLarge("LiftScores", err)
 
 	// Under the limit: one statement, the exact result.
 	big, tr := setupTraceDB(t)
@@ -334,8 +337,18 @@ func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 	if err != nil || !slices.Equal(top, []int64{30, 29, 28}) {
 		t.Fatalf("TopUsersIn = %v, %v; want [30 29 28]", top, err)
 	}
-	if tr.stmts() != 2 || tr.get("begin") != 0 {
-		t.Fatalf("statements=%d begin=%d, want 2 single statements", tr.stmts(), tr.get("begin"))
+	if res, err := big.LiftScores(ctx, ids); err != nil {
+		t.Fatal(err)
+	} else if n, _ := res.RowsAffected(); n != 30 {
+		t.Fatalf("LiftScores affected %d rows, want 30", n)
+	}
+	if tr.stmts() != 3 || tr.get("begin") != 0 {
+		t.Fatalf("statements=%d begin=%d, want 3 single statements", tr.stmts(), tr.get("begin"))
+	}
+	var lo, hi int64
+	err = big.db.QueryRow(`SELECT min(score), max(score) FROM users`).Scan(&lo, &hi)
+	if err != nil || lo != 1 || hi != 1 {
+		t.Fatalf("LiftScores: scores %d..%d (%v), want every row at the old max + 1 = 1", lo, hi, err)
 	}
 
 	// A decomposable statement is still chunked under the small limit.

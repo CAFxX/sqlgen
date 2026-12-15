@@ -41,11 +41,18 @@ func TestDecomposabilityClassification(t *testing.T) {
 		{KindExec, `WITH v(id, d) AS (VALUES :rows:[]D(ID:int64, D:int64)) UPDATE t SET n = n + v.d FROM v WHERE t.id = v.id`, true},
 		{KindExec, `UPDATE t SET n = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) WHERE t.id = v.id`, true},
 		{KindMany, `UPDATE t SET n = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) v(id, d) WHERE v.id = t.id AND t.org = :org:int64 RETURNING t.id:int64`, true},
-		{KindExec, `UPDATE t SET n = v.d FROM u, (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) WHERE u.id = t.uid AND t.id = v.id`, true},
-		{KindExec, `UPDATE t SET n = (SELECT max(u.x) FROM u WHERE u.k = v.d) FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) WHERE t.id = v.id`, true},
 		{KindExec, `DELETE FROM t USING (VALUES :rows:[]K(ID:int64)) AS v(id) WHERE t.id = v.id`, true},
 		{KindMany, `WITH v(id) AS (VALUES :rows:[]K(ID:int64)) DELETE FROM t USING v WHERE t.id = v.id RETURNING t.id:int64`, true},
 		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id SET t.n = t.n + v.d`, true}, // MySQL shape
+		// A write reads only the rows it writes (and its own chunk of the collection).
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET b = t.b + excluded.b WHERE t.b < 5`, true},
+		{KindExec, `UPDATE t SET n = extract(year FROM ts), m = substring(s FROM 2)
+			WHERE x IS DISTINCT FROM y AND id IN (:ids:[]int64)`, true},
+		{KindExec, `UPDATE ONLY t AS a SET n = a.n + 1 WHERE a.id IN (:ids:[]int64)`, true},
+		{KindExec, `DELETE FROM ONLY t WHERE id IN (:ids:[]int64)`, true},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64) AS new
+			ON DUPLICATE KEY UPDATE b = t.b + new.b`, true},
 
 		// Not decomposable: the result depends on rows outside one chunk.
 		{KindMany, `SELECT status:string, COUNT(*) AS n:int64 FROM t WHERE id IN (:ids:[]int64) GROUP BY status`, false},
@@ -98,6 +105,38 @@ func TestDecomposabilityClassification(t *testing.T) {
 		{KindExec, `DELETE FROM t WHERE id IN (:ids:[]int64) ORDER BY id LIMIT 10`, false}, // MySQL
 		{KindExec, `UPDATE t SET n = CASE WHEN id IN (:ids:[]int64) THEN 1 ELSE 0 END`, false},
 		{KindExec, `INSERT INTO t (a) SELECT a FROM u WHERE id IN (:ids:[]int64)`, false}, // only INSERT ... VALUES
+		// A write that reads any table besides the rows it writes: a later chunk would see the earlier chunks'
+		// writes (the table read may be the one written, under another name or through a view).
+		{KindExec, `UPDATE t SET n = (SELECT max(n) FROM t) + 1 WHERE id IN (:ids:[]int64)`, false},
+		{KindExec, `INSERT INTO t (id, n) VALUES :rows:[]R2(ID:int64, (SELECT count(*) FROM t))`, false},
+		{KindExec, `DELETE FROM t WHERE id IN (:ids:[]int64) AND n < (SELECT avg(n) FROM t)`, false},
+		{KindExec, `UPDATE t SET n = 1 WHERE id IN (:ids:[]int64)
+			AND EXISTS (SELECT 1 FROM u WHERE u.id = t.id)`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET b = (SELECT max(b) FROM t)`, false},
+		{KindMany, `DELETE FROM t WHERE id IN (:ids:[]int64) RETURNING (SELECT count(*) FROM t) AS n:int64`, false},
+		{KindExec, `UPDATE t SET n = t2.n FROM t AS t2 WHERE t.id IN (:ids:[]int64) AND t2.id = t.id + 1`, false},
+		{KindExec, `DELETE FROM t USING t AS t2 WHERE t.id IN (:ids:[]int64) AND t2.p = t.id`, false},
+		{KindExec, `UPDATE t JOIN u ON u.id = t.uid SET t.n = u.n WHERE t.id IN (:ids:[]int64)`, false},
+		{KindExec, `UPDATE t, u SET t.n = u.n WHERE t.id IN (:ids:[]int64) AND u.id = t.uid`, false},
+		{KindExec, `DELETE t FROM t JOIN u ON u.id = t.uid WHERE t.id IN (:ids:[]int64)`, false},
+		{KindExec, `DELETE FROM t, u USING t JOIN u ON u.id = t.uid WHERE t.id IN (:ids:[]int64)`, false},
+		{KindExec, `WITH c AS (SELECT max(id) AS m FROM u)
+			UPDATE t SET n = c.m FROM c WHERE t.id IN (:ids:[]int64)`, false},
+		{KindExec, `UPDATE t SET n = v.d FROM u, (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d)
+			WHERE u.id = t.uid AND t.id = v.id`, false},
+		{KindExec, `UPDATE t SET n = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d), u
+			WHERE u.id = t.uid AND t.id = v.id`, false},
+		{KindExec, `UPDATE t SET n = (SELECT max(u.x) FROM u WHERE u.k = v.d)
+			FROM (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) WHERE t.id = v.id`, false},
+		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id
+			JOIN u ON u.id = v.d SET t.n = u.n`, false},
+		{KindExec, `UPDATE t SET n = n + 1 WHERE id IN (:ids:[]int64) AND k IN (TABLE u)`, false},
+		// A data-modifying CTE runs once per chunk.
+		{KindMany, `WITH d AS (UPDATE u SET n = n + 1 RETURNING id)
+			SELECT id:int64 FROM t WHERE id IN (:ids:[]int64)`, false},
+		{KindMany, `WITH d AS (DELETE FROM u RETURNING id)
+			SELECT t.id:int64 FROM t, d WHERE t.id IN (:ids:[]int64)`, false},
 	} {
 		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: tc.kind, SQL: tc.sql}, stmtDialect{known: true, style: genrt.DialectDollar, family: "postgres"})
 		if err != nil {

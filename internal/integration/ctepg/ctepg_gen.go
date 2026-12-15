@@ -923,7 +923,12 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 		return nil, genrt.EmptySliceError("ctepg.DeleteIDs", "IDs")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "DeleteIDs", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "DeleteIDs",
+			Package:   "ctepg",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+		}
 	}
 	p := paramsDeleteIDs{
 		IDs: ids,
@@ -979,7 +984,13 @@ func (pl *Pipeline) DeleteIDs(ids []int64) *sqlgen.ExecFuture {
 		expandErr = expandDeleteIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteIDs", Package: "ctepg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "DeleteIDs",
+			Package:   "ctepg",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -1078,7 +1089,12 @@ func scanInsRowsRow(scanner interface{ Scan(...any) error }, dst *IDRow, colMask
 func (q *Queries) InsRows(ctx context.Context, rows []NewA) ([]IDRow, error) {
 	totalRows := len(rows)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "InsRows", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "InsRows",
+			Package:   "ctepg",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+		}
 	}
 	p := paramsInsRows{
 		Rows: rows,
@@ -1119,7 +1135,12 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "InsRows", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "InsRows",
+				Package:   "ctepg",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			})
 			return
 		}
 		p := paramsInsRows{
@@ -1189,7 +1210,13 @@ func (pl *Pipeline) InsRows(rows []NewA) *sqlgen.SliceFuture[IDRow] {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsRowsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "InsRows", Package: "ctepg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "InsRows",
+			Package:   "ctepg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1465,7 +1492,12 @@ func scanInsOrderedRow(scanner interface{ Scan(...any) error }, dst *KeyRow, col
 func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...InsOrderedCols) ([]KeyRow, error) {
 	totalRows := len(rows)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "InsOrdered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "InsOrdered",
+			Package:   "ctepg",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+		}
 	}
 	p := paramsInsOrdered{
 		Rows:       rows,
@@ -1510,7 +1542,12 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "InsOrdered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "InsOrdered",
+				Package:   "ctepg",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			})
 			return
 		}
 		p := paramsInsOrdered{
@@ -1586,7 +1623,13 @@ func (pl *Pipeline) InsOrdered(rows []NewA, selectCols ...InsOrderedCols) *sqlge
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsOrderedParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "InsOrdered", Package: "ctepg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "InsOrdered",
+			Package:   "ctepg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -1731,7 +1774,12 @@ func (q *Queries) InsFiltered(ctx context.Context, rows []NewA, opts ...InsFilte
 	}
 	totalRows := len(rows)
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "InsFiltered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "InsFiltered",
+			Package:   "ctepg",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 2),
+		}
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
 	_, colMask, flagMask, _ := computeInsFilteredKey(p)
@@ -1776,7 +1824,12 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, rows []NewA, opts ...InsFi
 			return
 		}
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
-			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "InsFiltered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)})
+			yield(zero, &sqlgen.CollectionTooLargeError{
+				Statement: "InsFiltered",
+				Package:   "ctepg",
+				Items:     totalRows,
+				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 2),
+			})
 			return
 		}
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
@@ -1846,7 +1899,13 @@ func (pl *Pipeline) InsFiltered(rows []NewA, opts ...InsFilteredOption) *sqlgen.
 		expandErr = expandInsFilteredParams(argBuf, sqlDialect, p)
 	}
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "InsFiltered", Package: "ctepg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 2), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "InsFiltered",
+			Package:   "ctepg",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 2),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
