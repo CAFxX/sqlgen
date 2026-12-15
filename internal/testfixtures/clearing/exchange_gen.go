@@ -1590,7 +1590,7 @@ var descCancelOrdersByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDesc
 	Package:      "clearing",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE orders\nSET status = 'cancelled', updated_seq = ", "\nWHERE ", "firm_id = ", "\n  AND status = 'open'\n  AND order_id IN (", ")\n", "RETURNING\n  ", "", ""},
+	Segments:     []string{"UPDATE orders\nSET status = 'cancelled', updated_seq = ", "\nWHERE ", "firm_id = ", "\n  AND status = 'open'\n  AND order_id IN (", ")", "\nRETURNING\n  ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotBranchGuardOpen},

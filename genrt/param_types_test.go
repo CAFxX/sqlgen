@@ -175,20 +175,28 @@ func TestGatedInsertDeclinesTheWirePath(t *testing.T) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	insSelect := &QueryDescriptor{StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (a) SELECT ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
-	insTwo := &QueryDescriptor{StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (a) VALUES (", "), (", ")"}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}}}
-	withDefault := &QueryDescriptor{StmtVerb: VerbInsert, UngatableValues: true, Segments: ptSingleIns.Segments, Slots: ptSingleIns.Slots}
-	for name, desc := range map[string]*QueryDescriptor{"INSERT ... SELECT": insSelect, "two VALUES rows": insTwo, "DEFAULT": withDefault} {
+	// The generator's classification (Ungatable) decides first; a descriptor it did not build, without a place for
+	// its gates, is refused by the renderer instead of being sent ungated.
+	insSelect := &QueryDescriptor{StmtVerb: VerbInsert, Ungatable: UngatableInsertRows, Segments: []string{"INSERT INTO t (a) SELECT ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
+	insTwo := &QueryDescriptor{StmtVerb: VerbInsert, Ungatable: UngatableInsertRows, Segments: []string{"INSERT INTO t (a) VALUES (", "), (", ")"}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}}}
+	withDefault := &QueryDescriptor{StmtVerb: VerbInsert, Ungatable: UngatableInsertValue, Segments: ptSingleIns.Segments, Slots: ptSingleIns.Slots}
+	unclassified := &QueryDescriptor{StmtVerb: VerbInsert, Segments: insSelect.Segments, Slots: insSelect.Slots}
+	for name, desc := range map[string]*QueryDescriptor{"INSERT ... SELECT": insSelect, "two VALUES rows": insTwo, "DEFAULT": withDefault, "unclassified": unclassified} {
 		op := PipelineOp{Desc: desc, Args: []any{1, 2}, Decorators: OpDecorators{AssertRows: -1}}
 		if _, err := ptRender(t, nil, nil, op); err != nil {
 			t.Errorf("%s, ungated: %v", name, err)
 		}
+		why := desc.Ungatable.String()
+		if desc.Ungatable == GateOK {
+			why = "the statement has no place for its gates"
+		}
 		op.Input.BranchGates = ptGates
 		_, err := ptRender(t, nil, nil, op)
-		if !errors.Is(err, ErrWireNotApplicable) || !strings.Contains(err.Error(), "a gated INSERT (in an If arm") {
+		if !errors.Is(err, ErrWireNotApplicable) || fallbackReasonOf(err) != FallbackStatement || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s, gated: %v", name, err)
 		}
-		if _, err := RenderMySQLBatch([]PipelineOp{op}, MySQLRenderOptions{Flavor: &MySQLFlavor{}}); !errors.Is(err, ErrWireNotApplicable) {
+		_, err = RenderMySQLBatch([]PipelineOp{op}, MySQLRenderOptions{Flavor: &MySQLFlavor{}})
+		if !errors.Is(err, ErrWireNotApplicable) || fallbackReasonOf(err) != FallbackStatement || !strings.Contains(err.Error(), why) {
 			t.Errorf("%s, gated, MySQL flavor: %v", name, err)
 		}
 	}

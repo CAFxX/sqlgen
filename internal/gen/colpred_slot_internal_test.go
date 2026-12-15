@@ -118,3 +118,124 @@ func TestSelectGuardPlacement(t *testing.T) {
 		}
 	}
 }
+
+// The gates of a write go where they keep its meaning (genrt.Ungatable): in an UPDATE's or DELETE's WHERE, before
+// ORDER BY, LIMIT and RETURNING; around the one VALUES row list of an INSERT (INSERT ... SELECT <row> ... WHERE
+// <gates>), not into the VALUES() of ON DUPLICATE KEY UPDATE. A statement without such a place is classified so,
+// and gated (in an If arm, or after an assertion on the MySQL flavor) it runs sequentially: never ungated.
+func TestWriteGatePlacement(t *testing.T) {
+	t.Parallel()
+	const (
+		my = "mysql"
+		pg = "postgres"
+	)
+	cases := []struct {
+		dialect, sql string
+		shape        genrt.Ungatable
+		want         string // the gated SQL contains it (GateOK only; "" checks only that the gates are written once)
+	}{
+		{my, "UPDATE t SET n = n + 1 LIMIT 1", genrt.GateOK, "UPDATE t SET n = n + 1 WHERE @sqlgen_c1=1 LIMIT 1;"},
+		{my, "DELETE FROM t ORDER BY id LIMIT 1", genrt.GateOK, "DELETE FROM t WHERE @sqlgen_c1=1 ORDER BY id LIMIT 1;"},
+		{my, "UPDATE t SET n = 1 WHERE id >= :A:int64 OR id = 3 ORDER BY id DESC LIMIT 1", genrt.GateOK,
+			"UPDATE t SET n = 1 WHERE (@sqlgen_c1=1) AND (id >= 7 OR id = 3) ORDER BY id DESC LIMIT 1;"},
+		{my, "DELETE FROM t WHERE id >= :A:int64 LIMIT 1", genrt.GateOK, "DELETE FROM t WHERE (@sqlgen_c1=1) AND (id >= 7) LIMIT 1;"},
+		{my, "UPDATE t SET n = 1 -- why\nLIMIT 1", genrt.GateOK, "UPDATE t SET n = 1 -- why\n WHERE @sqlgen_c1=1 LIMIT 1;"},
+		{my, "UPDATE t SET n = 1 -- why", genrt.GateOK, "UPDATE t SET n = 1 -- why\n WHERE @sqlgen_c1=1;"},
+		{my, "UPDATE t SET t.limit = 1 WHERE t.order = :A:int64", genrt.GateOK, "WHERE (@sqlgen_c1=1) AND (t.order = 7);"},
+		{my, "UPDATE t a JOIN u b ON b.id = a.id SET a.n = b.n WHERE a.id = :A:int64", genrt.GateOK, "SET a.n = b.n WHERE (@sqlgen_c1=1) AND (a.id = 7);"},
+		{my, "WITH x AS (SELECT :A:int64 AS id) UPDATE t SET n = 1 WHERE id IN (SELECT id FROM x)", genrt.GateOK, "WHERE (@sqlgen_c1=1) AND (id IN (SELECT id FROM x));"},
+		{my, "INSERT INTO t (id, n) VALUES (:A:int64, 5) ON DUPLICATE KEY UPDATE n = VALUES(n) + 1", genrt.GateOK,
+			"INSERT INTO t (id, n) SELECT 7, 5 FROM (SELECT 1) AS _sqlgen_dual WHERE @sqlgen_c1=1 ON DUPLICATE KEY UPDATE n = VALUES(n) + 1;"},
+		{my, "INSERT IGNORE INTO t (id) VALUES (:A:int64)", genrt.GateOK, "INSERT IGNORE INTO t (id) SELECT 7 FROM (SELECT 1) AS _sqlgen_dual WHERE @sqlgen_c1=1;"},
+		{my, "SELECT replace(name, 'a', 'b') AS r:string FROM t WHERE id = :A:int64", genrt.GateOK, "HAVING @sqlgen_c1=1"},
+		{my, "INSERT INTO t (id, n) VALUES (:A:int64, 5) AS new ON DUPLICATE KEY UPDATE n = new.n + 1", genrt.UngatableInsertTail, ""},
+		{my, "INSERT INTO t (id, n) VALUES (:A:int64, 5) {?U: ON DUPLICATE KEY UPDATE n = 1}", genrt.UngatableInsertTail, ""},
+		{my, "INSERT INTO t (id, n) VALUES (1, 2), (:A:int64, 4) ON DUPLICATE KEY UPDATE n = VALUES(n)", genrt.UngatableInsertRows, ""},
+		{my, "INSERT INTO t SET id = :A:int64", genrt.UngatableInsertRows, ""},
+		{my, "INSERT INTO t (id) SELECT id FROM u WHERE id = :A:int64", genrt.UngatableInsertRows, ""},
+		{my, "INSERT INTO t (id, n) VALUES (:A:int64, DEFAULT)", genrt.UngatableInsertValue, ""},
+		{my, "REPLACE INTO t (id, n) VALUES (:A:int64, 99)", genrt.UngatableStatement, ""},
+		{my, "/* first */ REPLACE t SET id = :A:int64", genrt.UngatableStatement, ""},
+		{my, "REPLACE INTO t (id, n) SELECT id, n FROM u WHERE id = :A:int64", genrt.UngatableStatement, ""},
+		{my, "CALL p(:A:int64)", genrt.UngatableStatement, ""},
+		{my, "UPDATE t SET n = 1 {?W: WHERE id = :A:int64}", genrt.UngatableClauseInBlock, ""},
+		{my, "DELETE FROM t WHERE id > :A:int64 {?L: LIMIT 1}", genrt.UngatableClauseInBlock, ""},
+		{my, "UPDATE t SET n = 1 WHERE id > :A:int64 {?O: ORDER BY id}", genrt.UngatableClauseInBlock, ""},
+		{pg, "UPDATE t SET n = 1 WHERE id = :A:int64 RETURNING id:int64", genrt.GateOK, "WHERE (current_setting('sqlgen.c1', true) = 'true') AND (id = $1) RETURNING id"},
+		{pg, "DELETE FROM t USING u WHERE u.id = t.id AND u.k = :A:int64", genrt.GateOK, "WHERE (current_setting('sqlgen.c1', true) = 'true') AND (u.id = t.id AND u.k = $1)"},
+		{pg, "INSERT INTO t AS g (id) VALUES (:A:int64) ON CONFLICT (id) DO UPDATE SET n = g.n + 1 WHERE g.n < 9", genrt.GateOK,
+			"INSERT INTO t AS g (id) SELECT $1 FROM (SELECT 1) AS _sqlgen_dual WHERE current_setting('sqlgen.c1', true) = 'true' ON CONFLICT (id) DO UPDATE SET n = g.n + 1 WHERE g.n < 9"},
+		{pg, "WITH merge AS (SELECT 1 AS id) SELECT id:int64 FROM merge", genrt.GateOK, ") AS _sqlgen_if WHERE current_setting('sqlgen.c1', true) = 'true'"},
+		{pg, "MERGE INTO t USING (SELECT :A:int64 AS id) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET n = 1", genrt.UngatableStatement, ""},
+		{pg, "UPSERT INTO t (id) VALUES (:A:int64)", genrt.UngatableStatement, ""},
+		{pg, "TRUNCATE t", genrt.UngatableStatement, ""},
+		{pg, "INSERT INTO t DEFAULT VALUES", genrt.UngatableInsertRows, ""},
+		{pg, "WITH d AS (DELETE FROM t WHERE id = :A:int64 RETURNING id) SELECT id:int64 FROM d", genrt.UngatableDataModCTE, ""},
+	}
+	gates := []genrt.BranchGate{{CondID: 1, WantTrue: true}}
+	for _, c := range cases {
+		kind := KindExec
+		if strings.Contains(c.sql, ":int64 FROM") || strings.Contains(c.sql, ":string FROM") || strings.Contains(c.sql, "id:int64\n") || strings.HasSuffix(c.sql, "RETURNING id:int64") {
+			kind = KindMany
+		}
+		sd := stmtDialect{known: true, style: genrt.DialectQuestion, family: "mysql"}
+		if c.dialect == pg {
+			sd = stmtDialect{known: true, style: genrt.DialectDollar, family: "postgres"}
+		}
+		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: kind, SQL: c.sql}, sd)
+		if err != nil {
+			t.Fatalf("%s: %v", c.sql, err)
+		}
+		cs.Dollar = c.dialect == pg
+		desc := blockDescriptor(cs, &cs.Root, true)
+		if desc.Ungatable != c.shape {
+			t.Errorf("%s: shape %v (%q), want %v", c.sql, desc.Ungatable, desc.Ungatable, c.shape)
+			continue
+		}
+		var args []any
+		for _, sl := range desc.Slots {
+			if sl.Kind == genrt.SlotScalar {
+				args = append(args, int64(7))
+			}
+		}
+		op := genrt.PipelineOp{Desc: desc, HasResultCols: kind == KindMany, Args: args,
+			Input: genrt.RenderInput{BranchGates: gates}, Decorators: genrt.OpDecorators{AssertRows: -1}}
+		var sql string
+		if c.dialect == my {
+			ops := []genrt.PipelineOp{op}
+			_, err = genrt.RenderMySQLBatch(ops, genrt.MySQLRenderOptions{Flavor: &genrt.MySQLFlavor{}})
+			sql = ops[0].SQL
+			if c.shape != genrt.GateOK {
+				if !errors.Is(err, genrt.ErrWireNotApplicable) || !strings.Contains(err.Error(), c.shape.String()) {
+					t.Errorf("%s: err = %v, want the statement fallback for %q", c.sql, err, c.shape)
+				}
+				// after an assertion the MySQL flavor gates every statement: the same fallback
+				assertion := genrt.PipelineOp{Desc: desc, Args: args, Decorators: genrt.OpDecorators{AssertRows: 1}}
+				ungated := op
+				ungated.Input = genrt.RenderInput{}
+				if _, err := genrt.RenderMySQLBatch([]genrt.PipelineOp{assertion, ungated}, genrt.MySQLRenderOptions{Flavor: &genrt.MySQLFlavor{}}); !errors.Is(err, genrt.ErrWireNotApplicable) {
+					t.Errorf("%s after an assertion: err = %v, want the statement fallback", c.sql, err)
+				}
+				continue
+			}
+			// (an INSERT also reads the gate to keep LAST_INSERT_ID: "IF((@sqlgen_c1=1) AND @sqlgen_lid<>0, ...")
+			if err != nil || strings.Count(sql, "@sqlgen_c1=1")-strings.Count(sql, "(@sqlgen_c1=1) AND @sqlgen_lid") != 1 {
+				t.Errorf("%s: err %v, want the gate written once:\n%s", c.sql, err, sql)
+				continue
+			}
+		} else {
+			if c.shape != genrt.GateOK {
+				continue // the $N flavor's fallback is decided per batch (renderPipelineBatch), from the same shape
+			}
+			in := op.Input
+			sql = genrt.BuildComposedSQL(desc, &in, genrt.DialectDollar)
+			if strings.Count(sql, "current_setting('sqlgen.c1', true)") != 1 {
+				t.Errorf("%s: want the gate written once:\n%s", c.sql, sql)
+				continue
+			}
+		}
+		if !strings.Contains(sql, c.want) {
+			t.Errorf("%s:\n got %s\nwant it to contain %q", c.sql, sql, c.want)
+		}
+	}
+}

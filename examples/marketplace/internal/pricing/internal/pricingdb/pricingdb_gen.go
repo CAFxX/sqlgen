@@ -219,7 +219,8 @@ var descEndOpenPrices = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 149, WithMain: 150,
-	Segments: []string{"WITH ended AS (\n  UPDATE pricing.listing_prices lp\n  SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')\n  FROM (", ") AS a\n  WHERE lp.tenant_id = ", " AND lp.listing_id = a.listing_id\n    AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor\n    AND lower(lp.period) < statement_timestamp()\n)\nSELECT statement_timestamp() AS at", "", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH ended AS (\n  UPDATE pricing.listing_prices lp\n  SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')\n  FROM (", ") AS a\n  WHERE lp.tenant_id = ", " AND lp.listing_id = a.listing_id\n    AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor\n    AND lower(lp.period) < statement_timestamp()\n)\nSELECT statement_timestamp() AS at", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
@@ -349,10 +350,11 @@ type paramsStartPrices struct {
 }
 
 var descStartPrices = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "StartPrices",
-	Package:  "pricingdb",
-	StmtVerb: genrt.VerbInsert,
-	Segments: []string{"INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)\nSELECT ", ", a.listing_id,\n       tstzrange(CAST(", " AS timestamptz), NULL, '[)'), a.price_minor\nFROM (", ") AS a\nWHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = ", "\n  AND lp.listing_id = a.listing_id AND upper_inf(lp.period)\n  AND lp.price_minor = a.price_minor)\nORDER BY a.listing_id"},
+	Name:      "StartPrices",
+	Package:   "pricingdb",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)\nSELECT ", ", a.listing_id,\n       tstzrange(CAST(", " AS timestamptz), NULL, '[)'), a.price_minor\nFROM (", ") AS a\nWHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = ", "\n  AND lp.listing_id = a.listing_id AND upper_inf(lp.period)\n  AND lp.price_minor = a.price_minor)\nORDER BY a.listing_id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -654,6 +656,7 @@ var descCreatePromotion = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	DataModCTE:   true,
 	HoistWith:    true, WithSeg: 2, WithEnd: 97, WithMain: 98,
 	StaticSQL: "WITH counted AS (\n  INSERT INTO pricing.promotion_counts (tenant_id, automatic)\n  SELECT $1, 1 WHERE NOT $2\n  ON CONFLICT (tenant_id) DO UPDATE\n    SET automatic = pricing.promotion_counts.automatic + 1\n)\nINSERT INTO pricing.promotions (tenant_id, name, kind, percent_bps, amount_minor, seller_id,\n  needs_coupon, period)\nVALUES ($3, $4, $5, $6,\n  $7, $8, $9,\n  tstzrange(CAST($10 AS timestamptz),\n    CAST($11 AS timestamptz), '[)'))\nRETURNING id",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH counted AS (\n  INSERT INTO pricing.promotion_counts (tenant_id, automatic)\n  SELECT ", ", 1 WHERE NOT ", "\n  ON CONFLICT (tenant_id) DO UPDATE\n    SET automatic = pricing.promotion_counts.automatic + 1\n)\nINSERT INTO pricing.promotions (tenant_id, name, kind, percent_bps, amount_minor, seller_id,\n  needs_coupon, period)\n", "", ", ", ", ", ", ", ",\n  ", ", ", ", ", ",\n  tstzrange(CAST(", " AS timestamptz),\n    CAST(", " AS timestamptz), '[)')", "\nRETURNING id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -796,6 +799,7 @@ var descEndPromotion = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 3, WithEnd: 58, WithMain: 59,
 	StaticSQL: "WITH ended AS (\n  UPDATE pricing.promotions SET status = 'ended'\n  WHERE tenant_id = $1 AND id = $2 AND status = 'active'\n  RETURNING id, needs_coupon\n), freed AS (\n  UPDATE pricing.promotion_counts SET automatic = automatic - 1\n  WHERE tenant_id = $3 AND EXISTS (SELECT 1 FROM ended WHERE NOT needs_coupon)\n)\nSELECT e.id FROM ended e",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH ended AS (\n  UPDATE pricing.promotions SET status = 'ended'\n  WHERE tenant_id = ", " AND id = ", " AND status = 'active'\n  RETURNING id, needs_coupon\n), freed AS (\n  UPDATE pricing.promotion_counts SET automatic = automatic - 1\n  WHERE tenant_id = ", " AND EXISTS (SELECT 1 FROM ended WHERE NOT needs_coupon)\n)\nSELECT e.id ", "FROM ended e", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -1566,6 +1570,7 @@ var descRecordRedemption = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescr
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 46, WithMain: 47,
 	StaticSQL: "WITH due AS (\n  SELECT c.id, c.max_per_party\n  FROM pricing.coupons c\n  JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\n  WHERE c.tenant_id = $1 AND c.code = $2 AND c.status = 'active'\n    AND p.status = 'active' AND p.period @> statement_timestamp()\n    AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id\n      AND r.coupon_id = c.id AND r.reference = $3)\n), party AS (\n  INSERT INTO pricing.coupon_parties (tenant_id, coupon_id, party_id, max_per_party,\n    redeemed_count)\n  SELECT $4, d.id, $5, d.max_per_party, 1 FROM due d\n  ON CONFLICT (tenant_id, coupon_id, party_id) DO UPDATE\n    SET redeemed_count = pricing.coupon_parties.redeemed_count + 1\n  RETURNING coupon_id\n), counted AS (\n  UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1\n  FROM party WHERE c.tenant_id = $6 AND c.id = party.coupon_id\n  RETURNING c.id\n)\nINSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)\nSELECT $7, c.id, $8, $9 FROM counted c",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH due AS (\n  SELECT c.id, c.max_per_party\n  FROM pricing.coupons c\n  JOIN pricing.promotions p ON p.tenant_id = c.tenant_id AND p.id = c.promotion_id\n  WHERE c.tenant_id = ", " AND c.code = ", " AND c.status = 'active'\n    AND p.status = 'active' AND p.period @> statement_timestamp()\n    AND NOT EXISTS (SELECT 1 FROM pricing.redemptions r WHERE r.tenant_id = c.tenant_id\n      AND r.coupon_id = c.id AND r.reference = ", ")\n), party AS (\n  INSERT INTO pricing.coupon_parties (tenant_id, coupon_id, party_id, max_per_party,\n    redeemed_count)\n  SELECT ", ", d.id, ", ", d.max_per_party, 1 FROM due d\n  ON CONFLICT (tenant_id, coupon_id, party_id) DO UPDATE\n    SET redeemed_count = pricing.coupon_parties.redeemed_count + 1\n  RETURNING coupon_id\n), counted AS (\n  UPDATE pricing.coupons c SET redeemed_count = c.redeemed_count + 1\n  FROM party WHERE c.tenant_id = ", " AND c.id = party.coupon_id\n  RETURNING c.id\n)\nINSERT INTO pricing.redemptions (tenant_id, coupon_id, party_id, reference)\nSELECT ", ", c.id, ", ", ", " FROM counted c"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -1816,7 +1821,8 @@ var descUnredeem = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 3, WithEnd: 87, WithMain: 88,
-	Segments: []string{"WITH returned AS (\n  UPDATE pricing.redemptions r SET returned_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.returned_at IS NULL\n    AND r.reference = ANY (ARRAY(SELECT s.reference FROM (", ") AS s))\n  RETURNING r.coupon_id, r.party_id\n), party AS (\n  UPDATE pricing.coupon_parties cp SET redeemed_count = cp.redeemed_count - 1\n  FROM returned x\n  WHERE cp.tenant_id = ", " AND cp.coupon_id = x.coupon_id AND cp.party_id = x.party_id\n  RETURNING cp.coupon_id\n)\nUPDATE pricing.coupons c SET redeemed_count = c.redeemed_count - 1\nFROM party WHERE ", "c.tenant_id = ", " AND c.id = party.coupon_id", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH returned AS (\n  UPDATE pricing.redemptions r SET returned_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.returned_at IS NULL\n    AND r.reference = ANY (ARRAY(SELECT s.reference FROM (", ") AS s))\n  RETURNING r.coupon_id, r.party_id\n), party AS (\n  UPDATE pricing.coupon_parties cp SET redeemed_count = cp.redeemed_count - 1\n  FROM returned x\n  WHERE cp.tenant_id = ", " AND cp.coupon_id = x.coupon_id AND cp.party_id = x.party_id\n  RETURNING cp.coupon_id\n)\nUPDATE pricing.coupons c SET redeemed_count = c.redeemed_count - 1\nFROM party WHERE ", "c.tenant_id = ", " AND c.id = party.coupon_id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},

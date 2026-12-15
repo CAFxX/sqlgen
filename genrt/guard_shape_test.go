@@ -28,9 +28,9 @@ func TestEveryGuardCTEIsReferencedByTheFinalSelect(t *testing.T) {
 	t.Parallel()
 	descs := map[string]*QueryDescriptor{
 		"select":           {StmtVerb: VerbSelect, Segments: []string{"SELECT id FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}},
-		"update":           {StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", ""}, Slots: []Slot{{Kind: SlotScalar}}},
-		"update-returning": {StmtVerb: VerbUpdate, HasReturning: true, Segments: []string{"UPDATE t SET v = ", " RETURNING id"}, Slots: []Slot{{Kind: SlotScalar}}},
-		"delete":           {StmtVerb: VerbDelete, Segments: []string{"DELETE FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}}},
+		"update":           {StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", "", ""}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardWhere}}},
+		"update-returning": {StmtVerb: VerbUpdate, HasReturning: true, Segments: []string{"UPDATE t SET v = ", "", " RETURNING id"}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardWhere}}},
+		"delete":           {StmtVerb: VerbDelete, Segments: []string{"DELETE FROM t WHERE ", "id = ", "", ""}, Slots: []Slot{{Kind: SlotBranchGuardOpen}, {Kind: SlotScalar}, {Kind: SlotBranchGuardClose}}},
 		"insert":           {StmtVerb: VerbInsert, Segments: []string{"INSERT INTO t (id) ", "", "", ""}, Slots: []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}}},
 	}
 	rows := func(k condKind, n int64) *PipelineCond { return &PipelineCond{kind: k, threshold: n} }

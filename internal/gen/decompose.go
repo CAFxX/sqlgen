@@ -406,7 +406,7 @@ func decomposable(cs *compiledStmt) (bool, string) {
 		}
 		if to+1 < len(toks) && (o == -1 || to+1 < match[o]) {
 			next := toks[to+1]
-			if !(next.kind == dtWord && (next.text == "and" || next.text == "returning" || next.text == "for" || nonDecomposableWords[next.text]) || next.kind == dtOp && next.text == ";") {
+			if !(next.kind == dtWord && (next.text == "and" || next.text == "returning" || next.text == "for" || nonDecomposableWords[next.text])) {
 				return false, "the IN list is part of a larger expression"
 			}
 		}
@@ -555,8 +555,7 @@ func colRef(toks []dtok, at, dir int) (from, to int, ok bool) {
 }
 
 // joinConjunct reports whether alias.col at toks[i:i+3] is one side of an equality with a column of another
-// table that is a whole conjunct (preceded by WHERE / ON / AND, followed by AND, a clause keyword, ";" or
-// the end).
+// table that is a whole conjunct (preceded by WHERE / ON / AND, followed by AND, a clause keyword or the end).
 func joinConjunct(toks []dtok, i int, alias string) bool {
 	isEq := func(k int) bool { return k >= 0 && k < len(toks) && toks[k].kind == dtOp && toks[k].text == "=" }
 	var from, to int
@@ -580,7 +579,7 @@ func joinConjunct(toks []dtok, i int, alias string) bool {
 		return false
 	}
 	n := to + 1
-	return n >= len(toks) || toks[n].kind == dtWord && (toks[n].text == "and" || clauseWords[toks[n].text]) || toks[n].kind == dtOp && toks[n].text == ";"
+	return n >= len(toks) || toks[n].kind == dtWord && (toks[n].text == "and" || clauseWords[toks[n].text])
 }
 
 // isDistinctFromPredicate reports whether the DISTINCT at lvl[k] is part of `IS [NOT] DISTINCT FROM`.

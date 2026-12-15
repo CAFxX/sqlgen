@@ -92,7 +92,7 @@ func (r *mysqlBatchRender) renderOp(i int, op *PipelineOp, failGate bool) error 
 	if desc == nil {
 		return errors.New("operation without a statement descriptor")
 	}
-	if why := op.gatedNeedsSequential(len(op.Input.BranchGates) > 0 || r.scope != ""); why != "" {
+	if why := op.gatedNeedsSequential(len(op.Input.BranchGates) > 0 || r.scope != "" || failGate); why != "" {
 		return NotApplicable(FallbackStatement, "%s", why)
 	}
 	if desc.readsLastInsertID() {
@@ -330,15 +330,7 @@ func (r *mysqlBatchRender) writeStatement(w *strings.Builder, i int, op *Pipelin
 		w.WriteString(s.rowRec.Expr)
 		w.WriteByte(')')
 	}
-	if cur.my.st.err != nil {
-		return cur.my.st.err
-	}
-	if r.scope != "" && !cur.my.gated {
-		// Only a statement that generated code did not render lacks the slots for its gates. In a Try block it would
-		// run whatever the block's state says: in an Else, after the block committed.
-		return NotApplicable(FallbackStatement, "the statement has no place for the gates of the Try blocks around it")
-	}
-	return nil
+	return cur.my.st.err
 }
 
 // named writes operation i's statement, rendered with placeholders in r.sb (values in r.st.bind), as the

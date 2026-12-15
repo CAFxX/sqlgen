@@ -5906,7 +5906,7 @@ var descFzDeleteRet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Package:      "fzmy",
 	StmtVerb:     genrt.VerbDelete,
 	HasReturning: true,
-	Segments:     []string{"DELETE FROM fz_rows\nWHERE ", "id IN (", ")\n  ", "\n", "RETURNING ", "", ""},
+	Segments:     []string{"DELETE FROM fz_rows\nWHERE ", "id IN (", ")\n  ", "", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotSlice},

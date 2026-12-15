@@ -764,6 +764,8 @@ type compiledStmt struct {
 	Dollar bool
 	// With: the top-level WITH clause of a statement generated for PostgreSQL or CockroachDB (see analyzeWith).
 	With withSplit
+	// ungatable: why the parser found no sound place for the statement's gates (see gateShape).
+	ungatable genrt.Ungatable
 
 	Root           parsedBlock
 	SelectColExprs []string
@@ -916,7 +918,7 @@ func isEndOfProjectionItem(lx sqlLexer, span string, pos int) bool {
 		}
 		break
 	}
-	if i >= len(span) || span[i] == ',' || span[i] == ';' {
+	if i >= len(span) || span[i] == ',' {
 		return true
 	}
 	if isIdentStartByte(span[i]) {
@@ -1177,8 +1179,13 @@ type stmtParser struct {
 	seenMainSel  bool
 	inProjection bool
 
+	// The gates of a write (genrt.Ungatable): verbKnown once the statement's verb is decided; hasTopWhere /
+	// needBranchGuardClose place an UPDATE's or DELETE's gates in its WHERE; seenInsertValues once the INSERT's
+	// row list (its first top-level VALUES) was read, inSingleInsertValues inside a one-row one.
+	verbKnown            bool
 	hasTopWhere          bool
 	needBranchGuardClose bool
+	seenInsertValues     bool
 	inSingleInsertValues bool
 
 	// projTop: the output column list being parsed (inProjection) is the statement's own, at the top level
@@ -1218,6 +1225,31 @@ type stmtParser struct {
 	cs *compiledStmt
 	sd stmtDialect
 	lx sqlLexer
+}
+
+// checkInsertTail records (compiledStmt.ungatable) that what follows an INSERT's VALUES list at pos cannot follow
+// it in the gated form, INSERT ... SELECT ... WHERE <gates>, as well: only nothing, ON (ON CONFLICT, ON DUPLICATE
+// KEY UPDATE) or RETURNING can; not a row alias (VALUES (...) AS new) nor an optional block.
+func (p *stmtParser) checkInsertTail(span string, pos int) {
+	if pos = p.lx.skipBlank(span, pos); pos == len(span) || followedBy(span, pos, "on") || followedBy(span, pos, "returning") {
+		return
+	}
+	if p.cs.ungatable == genrt.GateOK {
+		p.cs.ungatable = genrt.UngatableInsertTail
+	}
+}
+
+// followedBy reports whether the text at pos, after white space, is word (a keyword, matched without case and
+// not as the prefix of a longer name) or, for "(", that parenthesis.
+func followedBy(span string, pos int, word string) bool {
+	for pos < len(span) && isSpaceByte(span[pos]) {
+		pos++
+	}
+	if word == "(" {
+		return pos < len(span) && span[pos] == '('
+	}
+	end := pos + len(word)
+	return end <= len(span) && strings.EqualFold(span[pos:end], word) && (end == len(span) || !isIdentContByte(span[end]))
 }
 
 // removeSlotKind removes every slot of kind from blk (top level), joining the segments around it. Only
@@ -1497,19 +1529,34 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		}
 	}
 
-	flushBranchGuardBeforeEnd := func() {
-		if !isTopLevel || p.inOptBlock {
+	// flushBranchGuardBeforeEnd ends an UPDATE's or DELETE's WHERE with its gates (or adds a WHERE of them) where
+	// the statement ends or, clause set, where a later clause starts (ORDER BY, LIMIT, RETURNING). The white space
+	// before the clause follows the gates, which may end in a digit (@sqlgen_c1=1), unless it ends a line comment.
+	flushBranchGuardBeforeEnd := func(clause bool) {
+		if !isTopLevel || p.inOptBlock || p.cs.StmtVerb != genrt.VerbUpdate && p.cs.StmtVerb != genrt.VerbDelete {
 			return
 		}
-		if p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete {
-			if p.needBranchGuardClose {
-				p.needBranchGuardClose = false
-				emitSlot(slotRef{Kind: genrt.SlotBranchGuardClose, ParamIdx: -1})
-			} else if !p.hasTopWhere {
-				p.hasTopWhere = true
-				emitSlot(slotRef{Kind: genrt.SlotBranchGuardWhere, ParamIdx: -1})
-			}
+		kind := genrt.SlotBranchGuardClose
+		switch {
+		case p.needBranchGuardClose:
+			p.needBranchGuardClose = false
+		case !p.hasTopWhere:
+			p.hasTopWhere = true
+			kind = genrt.SlotBranchGuardWhere
+		default:
+			return
 		}
+		body := bytes.TrimRight(seg, " \t\r\n")
+		if p.lx.endsInLineComment(string(body)) {
+			body = seg
+		}
+		space := string(seg[len(body):])
+		if clause && space == "" {
+			space = " "
+		}
+		seg = body
+		emitSlot(slotRef{Kind: kind, ParamIdx: -1})
+		seg = append(seg, space...)
 	}
 
 	for i < len(span) {
@@ -1590,6 +1637,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				p.inSingleInsertValues = false
 				emitSlot(slotRef{Kind: genrt.SlotInsertValuesClose, ParamIdx: -1})
 				i++
+				p.checkInsertTail(span, i)
 				continue
 			}
 			seg = append(seg, ch)
@@ -1597,14 +1645,10 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			continue
 		}
 
-		// Top-level semicolon
-		if ch == ';' && isTopLevel && p.parenDepth == 0 && p.bracketDepth == 0 {
-			endProjection()
-			flushSelectGuard()
-			flushBranchGuardBeforeEnd()
-			seg = append(seg, ch)
-			i++
-			continue
+		// One statement per text: a prepared statement holds one on every engine, so several cannot run with
+		// parameters, and the single-round-trip path writes its gates and wrappers around the one statement.
+		if ch == ';' {
+			return fmt.Errorf("statement %s: ';' is not allowed: a statement is one SQL statement, without a terminating ';' (queue several statements on one pipeline instead)", p.spec.Name)
 		}
 
 		// Track top-level comma separating unconditional projection items
@@ -1749,7 +1793,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				// Plain SQL word (identifier or keyword)
 				if p.parenDepth == 0 && p.bracketDepth == 0 {
 					low := strings.ToLower(ident)
-					if p.cs.StmtVerb == genrt.VerbOther {
+					if !p.verbKnown {
+						// The verb is the first of these words at the top level (a WITH's CTE names come first).
+						p.verbKnown = true
 						switch low {
 						case "select":
 							p.cs.StmtVerb = genrt.VerbSelect
@@ -1759,7 +1805,17 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							p.cs.StmtVerb = genrt.VerbUpdate
 						case "delete":
 							p.cs.StmtVerb = genrt.VerbDelete
+						case "replace", "merge", "upsert":
+							// VerbOther (no place for gates), unless the word names a function or a CTE: replace(...),
+							// WITH merge AS (...).
+							p.verbKnown = !followedBy(span, identEnd, "(") && !followedBy(span, identEnd, "as")
+						default:
+							p.verbKnown = false
 						}
+					}
+					if p.inOptBlock && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) &&
+						(low == "where" || low == "order" || low == "limit" || low == "returning") && p.cs.ungatable == genrt.GateOK {
+						p.cs.ungatable = genrt.UngatableClauseInBlock
 					}
 
 					if low == "union" || low == "intersect" || low == "except" {
@@ -1847,7 +1903,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							return fmt.Errorf("statement %s: MySQL has no RETURNING clause (MariaDB 10.5+, PostgreSQL, CockroachDB and SQLite do); use dialect: mariadb for MariaDB, or read the rows back with a SELECT", p.spec.Name)
 						}
 						if isTopLevel && !p.inOptBlock {
-							flushBranchGuardBeforeEnd()
+							flushBranchGuardBeforeEnd(true)
 						}
 						p.inProjection = true
 						p.projTop = isTopLevel && !p.inOptBlock
@@ -1866,6 +1922,10 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							p.projItemStartByte = p.projStartByteIdx
 						}
 						continue
+					} else if isTopLevel && !p.inOptBlock && (low == "order" || low == "limit") && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) &&
+						!(tokenStart > 0 && span[tokenStart-1] == '.') {
+						// MySQL's UPDATE / DELETE ... [WHERE ...] ORDER BY ... LIMIT ...: the gates go before them.
+						flushBranchGuardBeforeEnd(true)
 					} else if isTopLevel && !p.inOptBlock && low == "where" && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) && !p.hasTopWhere {
 						p.inProjection = false
 						p.hasTopWhere = true
@@ -1878,7 +1938,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 						emitSlot(slotRef{Kind: genrt.SlotBranchGuardOpen, ParamIdx: -1})
 						continue
-					} else if isTopLevel && !p.inOptBlock && low == "values" && p.cs.StmtVerb == genrt.VerbInsert {
+					} else if isTopLevel && !p.inOptBlock && low == "values" && p.cs.StmtVerb == genrt.VerbInsert && !p.seenInsertValues {
+						// The INSERT's row list; a later VALUES is the function of ON DUPLICATE KEY UPDATE (VALUES(n)).
+						p.seenInsertValues = true
 						p.inProjection = false
 						j := identEnd
 						for j < len(span) && isSpaceByte(span[j]) {
@@ -1929,6 +1991,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 										emitSlot(slotRef{Kind: genrt.SlotTupleSlice, ParamIdx: pIdx, Tuple: td})
 										emitSlot(slotRef{Kind: genrt.SlotInsertTupleValuesClose, ParamIdx: -1})
 										i = closeParen + 1
+										p.checkInsertTail(span, i)
 										continue
 									}
 								}
@@ -2149,7 +2212,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		}
 		endProjection()
 		flushSelectGuard()
-		flushBranchGuardBeforeEnd()
+		flushBranchGuardBeforeEnd(false)
 	}
 
 	blk.Segments = append(blk.Segments, string(seg))
@@ -2651,7 +2714,7 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, rootPkg, genrtPkg string
 // statement's meaning on the PostgreSQL flavor: DEFAULT (an INSERT ... SELECT has no DEFAULT), and, for the
 // rows of a multi-row INSERT (rows), a string literal or NULL, which the plain statement types by the
 // target column and the gated rows (a CTE's VALUES) type as text. Such an INSERT, when gated, runs on the
-// sequential path (genrt.QueryDescriptor.UngatableValues).
+// sequential path (genrt.UngatableInsertValue).
 func valuesNeedPlainInsert(lx sqlLexer, segs []string, rows bool) bool {
 	const field = "\x00" // where a placeholder goes, between two segments
 	joined := strings.Join(segs, field)
@@ -3154,6 +3217,7 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *genrt.Que
 		d.SortKeyMods = cs.SortKeyMods
 		d.HasReturning = cs.HasReturning
 		d.DataModCTE = cs.With.dataMod
+		d.Ungatable = cs.gateShape()
 		if cs.With.dataMod && cs.With.hoistable {
 			d.HoistWith, d.WithSeg, d.WithEnd, d.WithMain = true, cs.With.seg, cs.With.end, cs.With.main
 		}
@@ -3181,22 +3245,11 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *genrt.Que
 			d.OrderSQL = cs.OrderSQL
 		}
 	}
-	for i, sl := range blk.Slots {
+	for _, sl := range blk.Slots {
 		rs := genrt.Slot{Kind: sl.Kind}
 		switch sl.Kind {
-		case genrt.SlotInsertValuesOpen:
-			// the one-row value list: the segments up to the matching close
-			for j := i + 1; j < len(blk.Slots); j++ {
-				if blk.Slots[j].Kind == genrt.SlotInsertValuesClose {
-					d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, blk.Segments[i+1:j+1], false)
-					break
-				}
-			}
 		case genrt.SlotTupleSlice:
 			rs.Tuple = &genrt.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
-			if i > 0 && blk.Slots[i-1].Kind == genrt.SlotInsertTupleValuesOpen {
-				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, sl.Tuple.Segments, cs.Dollar)
-			}
 		case genrt.SlotOptBlock:
 			rs.FlagBit = sl.FlagBit
 			rs.Inner = blockDescriptor(cs, sl.Inner, false)
@@ -3204,6 +3257,57 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *genrt.Que
 		d.Slots = append(d.Slots, rs)
 	}
 	return d
+}
+
+// gateShape classifies the statement for its gated form (see genrt.Ungatable): the gates a gated operation
+// needs (an If arm; on the MySQL flavor also a Try block, or an earlier assertion) have a sound place in a
+// SELECT (around it, or in its HAVING), in an UPDATE's or DELETE's WHERE (before ORDER BY, LIMIT and RETURNING),
+// and in an INSERT whose rows are one VALUES list (INSERT ... SELECT <row> ... WHERE <gates>); every other
+// statement, gated, runs on the sequential path.
+func (cs *compiledStmt) gateShape() genrt.Ungatable {
+	switch {
+	case cs.With.dataMod:
+		return genrt.UngatableDataModCTE
+	case cs.StmtVerb == genrt.VerbOther:
+		return genrt.UngatableStatement
+	case cs.StmtVerb != genrt.VerbInsert:
+		return cs.ungatable
+	}
+	blk, rows := &cs.Root, false
+	for i, sl := range blk.Slots {
+		switch sl.Kind {
+		case genrt.SlotInsertValuesOpen:
+			// the one-row value list: the segments up to the matching close
+			rows = true
+			for j := i + 1; j < len(blk.Slots); j++ {
+				if blk.Slots[j].Kind == genrt.SlotInsertValuesClose {
+					if valuesNeedPlainInsert(cs.lx, blk.Segments[i+1:j+1], false) {
+						return genrt.UngatableInsertValue
+					}
+					break
+				}
+			}
+		case genrt.SlotInsertTupleValuesOpen:
+			rows = true
+			if valuesNeedPlainInsert(cs.lx, blk.Slots[i+1].Tuple.Segments, cs.Dollar) {
+				return genrt.UngatableInsertValue
+			}
+		}
+	}
+	if !rows {
+		return genrt.UngatableInsertRows
+	}
+	return cs.ungatable
+}
+
+// ungatableNames spells each statement shape as the generated code writes it (GateOK, the zero value, omitted).
+var ungatableNames = map[genrt.Ungatable]string{
+	genrt.UngatableStatement:     "genrt.UngatableStatement",
+	genrt.UngatableInsertRows:    "genrt.UngatableInsertRows",
+	genrt.UngatableInsertValue:   "genrt.UngatableInsertValue",
+	genrt.UngatableInsertTail:    "genrt.UngatableInsertTail",
+	genrt.UngatableClauseInBlock: "genrt.UngatableClauseInBlock",
+	genrt.UngatableDataModCTE:    "genrt.UngatableDataModCTE",
 }
 
 // slotKindNames spells each slot kind as the generated code writes it.
@@ -3265,8 +3369,8 @@ func emitBlockLiteral(b *bytes.Buffer, d *genrt.QueryDescriptor, isRoot bool) {
 		if d.StaticSQL != "" {
 			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(d.StaticSQL))
 		}
-		if d.UngatableValues {
-			b.WriteString("\tUngatableValues: true,\n")
+		if v, ok := ungatableNames[d.Ungatable]; ok {
+			b.WriteString("\tUngatable: " + v + ",\n")
 		}
 	}
 	b.WriteString("\tSegments: []string{")
@@ -4484,7 +4588,7 @@ func refersByPosition(lx sqlLexer, s string) bool {
 						break
 					}
 				}
-				if k == len(s) || s[k] == ',' || s[k] == ')' || s[k] == ';' || isIdentStartByte(s[k]) {
+				if k == len(s) || s[k] == ',' || s[k] == ')' || isIdentStartByte(s[k]) {
 					return true
 				}
 			}

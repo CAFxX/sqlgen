@@ -2741,8 +2741,8 @@ func staticExecDesc(id uint32, table string) *QueryDescriptor {
 	return &QueryDescriptor{
 		StmtID:   id,
 		StmtVerb: VerbUpdate,
-		Segments: []string{"UPDATE " + table + " SET x = ", ""},
-		Slots:    []Slot{{Kind: SlotScalar}},
+		Segments: []string{"UPDATE " + table + " SET x = ", "", ""},
+		Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardWhere}},
 	}
 }
 
@@ -2988,7 +2988,8 @@ var runtimeGuardRe = regexp.MustCompile(`\('sqlgen:(assert|abort):' \|\| (COUNT\
 
 func TestPipelineSQLOverflowGuardIsNotConstantFoldable(t *testing.T) {
 	t.Parallel()
-	upd := &QueryDescriptor{StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", " WHERE id = ", ""}, Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}}}
+	upd := &QueryDescriptor{StmtVerb: VerbUpdate, Segments: []string{"UPDATE t SET v = ", " WHERE ", "id = ", "", ""},
+		Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardOpen}, {Kind: SlotScalar}, {Kind: SlotBranchGuardClose}}}
 	gates := []BranchGate{{CondID: 1, WantTrue: true}}
 	for name, got := range map[string]string{
 		"assert":      renderPipelineOp(t, DialectDollar, upd, RenderInput{}, OpDecorators{AssertRows: 1}),

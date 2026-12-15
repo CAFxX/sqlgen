@@ -378,7 +378,7 @@ func TestMySQLTryNotApplicable(t *testing.T) {
 
 	p := NewPipeline(context.Background(), nil, NewStmtCache(), nil, false, EngineMySQL)
 	ins := cloneDesc(shapeDescs()[5].desc) // a multi-row INSERT with a literal among its rows
-	ins.UngatableValues = true
+	ins.Ungatable = UngatableInsertValue
 	try(p, func(p *Pipeline) {
 		p.QueueExec(9, ins, RenderInput{TupleLens: []int{1}}, MakeVariantKey(9, 0, 0, 0), nil,
 			&[]any{"DEFAULT", "x", int64(1)}, nil)

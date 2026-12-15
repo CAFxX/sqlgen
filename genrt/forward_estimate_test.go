@@ -22,6 +22,8 @@ func TestPropertyEstimateCoversManyForwardedValuesAndGates(t *testing.T) {
 				types[i] = "t" + strconv.Itoa(i+1)
 			}
 			consumer.Segments[values] = ""
+			consumer.Slots = append(consumer.Slots, Slot{Kind: SlotBranchGuardWhere})
+			consumer.Segments = append(consumer.Segments, "")
 
 			p := fwdPipeline(EnginePostgres)
 			gate := fwdRow(p, fwdGetOrder, "gate")

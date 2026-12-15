@@ -5,7 +5,7 @@ package gen
 // An absent option switches its block off, so a statement whose filter sits in blocks widens when a caller
 // forgets one. For SELECT that is the point; for a write it can rewrite or empty a table. checkWrites therefore
 // generates a statement with optional blocks or composed queries only when, for each write in it that can change
-// rows already there (wherever it stands: a data-modifying CTE, after EXPLAIN, after a ';'), it can prove from
+// rows already there (wherever it stands: a data-modifying CTE, after EXPLAIN), it can prove from
 // the text a filter that no option takes away. For an UPDATE or DELETE:
 //
 //   - the WHERE keyword is outside every block, and nothing at the top level of what follows it, inside the
@@ -843,17 +843,6 @@ func typeEnd(nodes []condNode, i int) int {
 	return i
 }
 
-// statementEnd is the length of the statement that starts nodes: up to the first ';', or the first block that
-// holds one (a block that ends a statement may as well end it early: the span only shrinks).
-func statementEnd(nodes []condNode) int {
-	for i, n := range nodes {
-		if n.is(";") || n.group == '{' && slices.ContainsFunc(flat(n.kids), func(k condNode) bool { return k.is(";") }) {
-			return i
-		}
-	}
-	return len(nodes)
-}
-
 // firstNode is the first node of nodes, blocks transparent; the zero node when there is none.
 func firstNode(nodes []condNode) condNode {
 	for _, n := range nodes {
@@ -875,8 +864,8 @@ var writeWords = setOf("update", "delete", "insert", "replace", "merge")
 // EXECUTE, ...) can change rows in ways it does not read.
 var readStatements = setOf("select", "values", "table", "with", "insert", "replace", "update", "delete", "merge")
 
-// unreadStatement returns the first token of the first statement of toks (statements are separated by ';')
-// that does not start with one of readStatements, or "" when there is none.
+// unreadStatement returns the first token of the statement toks when it does not start with one of
+// readStatements, or "" when it does.
 func unreadStatement(toks []condTok) string {
 	const start, explain, inside = 0, 1, 2
 	state := start
@@ -884,8 +873,6 @@ func unreadStatement(toks []condTok) string {
 		word := t.kind == ctWord && readStatements[t.text]
 		switch {
 		case t.kind == ctOpenBlk || t.kind == ctCloseBlk:
-		case t.kind == ctOp && t.text == ";":
-			state = start
 		case state == inside:
 		case word:
 			state = inside
@@ -902,7 +889,7 @@ func unreadStatement(toks []condTok) string {
 }
 
 // walk finds the writes of a node list: every UPDATE, DELETE, INSERT, REPLACE and MERGE that can change rows
-// already there, each analyzed over the text up to the end of its statement.
+// already there, each analyzed over the text after it.
 func (a *writeAnalyzer) walk(nodes []condNode) {
 	for i, n := range nodes {
 		if n.group != 0 {
@@ -916,9 +903,6 @@ func (a *writeAnalyzer) walk(nodes []condNode) {
 			continue
 		}
 		span := nodes[i+1:]
-		if n.kind == ctWord && writeWords[n.text] {
-			span = span[:statementEnd(span)]
-		}
 		// A word that a parenthesised list follows is a function: MySQL's INSERT(...) and REPLACE(...).
 		next := firstNode(span)
 		switch {
@@ -1177,7 +1161,7 @@ func checkWrites(cs *compiledStmt, dialect string, allow bool) error {
 		_, err = a.f.checkBlockJoins(&cs.Root, nil)
 	}
 	if err != nil {
-		// Unread text may hold a write, after a ';' as well: only allow_unfiltered accepts it.
+		// Unread text may hold a write: only allow_unfiltered accepts it.
 		if allow && !cs.hasBlocks() {
 			return nil
 		}

@@ -36,7 +36,8 @@ var wireTxTestDesc = &QueryDescriptor{
 	StmtID:    7,
 	StmtVerb:  VerbUpdate,
 	StaticSQL: "UPDATE items SET score = 1",
-	Segments:  []string{"UPDATE items SET score = 1"},
+	Segments:  []string{"UPDATE items SET score = 1", ""},
+	Slots:     []Slot{{Kind: SlotBranchGuardWhere}},
 }
 
 func queueTestExec(p *Pipeline) *ExecFuture {

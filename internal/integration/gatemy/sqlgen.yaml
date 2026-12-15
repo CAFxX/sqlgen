@@ -1,0 +1,119 @@
+# The write shapes of TestRealEngineGatedWriteShapes (wire_gate_shapes_test.go) for the MySQL dialect (MySQL,
+# MariaDB, TiDB): each one queued in an If arm, taken and not, and after a failed assertion, on the sequential
+# and the single-round-trip path. A shape whose gates have a sound place runs gated in the batch; any other
+# runs sequentially (FallbackStatement). Table: sg_gate (id, n), rows (1, 0), (2, 0), (3, 0).
+package: gatemy
+out: gatemy_gen.go
+dialect: mysql
+
+statements:
+  - name: GetN
+    kind: one
+    sql: |
+      SELECT n:int64 FROM sg_gate WHERE id = :id:int64
+
+  - name: InsValues
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 7)
+
+  - name: InsIgnore
+    kind: exec
+    sql: |
+      INSERT IGNORE INTO sg_gate (id, n) VALUES (:id:int64, 8)
+
+  - name: InsRows
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRow(ID:int64, N:int64)
+
+  - name: UpsertPlain
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 5) ON DUPLICATE KEY UPDATE n = n + 10
+
+  - name: UpsertValuesFn
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 5) ON DUPLICATE KEY UPDATE n = VALUES(n) + 1
+
+  - name: UpsertRowAlias
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 5) AS new ON DUPLICATE KEY UPDATE n = new.n + 1000
+
+  - name: UpsertRows
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRow(ID:int64, N:int64) ON DUPLICATE KEY UPDATE n = VALUES(n) + 100
+
+  - name: InsSelect
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = :id:int64
+
+  - name: InsSet
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate SET id = :id:int64, n = 3
+
+  - name: RepValues
+    kind: exec
+    sql: |
+      REPLACE INTO sg_gate (id, n) VALUES (:id:int64, 99)
+
+  - name: RepSet
+    kind: exec
+    sql: |
+      /* a comment first */ REPLACE INTO sg_gate SET id = :id:int64, n = 98
+
+  - name: RepSelect
+    kind: exec
+    sql: |
+      REPLACE INTO sg_gate (id, n) SELECT id, n + 50 FROM sg_gate WHERE id = :id:int64
+
+  - name: UpdWhere
+    kind: exec
+    sql: |
+      UPDATE sg_gate SET n = n + 1 WHERE id = :id:int64
+
+  - name: UpdAll
+    kind: exec
+    sql: |
+      UPDATE sg_gate SET n = n + 2
+
+  - name: UpdLimit
+    kind: exec
+    sql: |
+      UPDATE sg_gate SET n = n + 1 LIMIT 1
+
+  - name: UpdWhereOrderLimit
+    kind: exec
+    sql: |
+      UPDATE sg_gate SET n = n + 1000 WHERE id >= :id:int64 OR id = 3 ORDER BY id DESC LIMIT 1
+
+  - name: DelOrderLimit
+    kind: exec
+    sql: |
+      DELETE FROM sg_gate ORDER BY id LIMIT 1
+
+  - name: DelWhereLimit
+    kind: exec
+    sql: |
+      DELETE FROM sg_gate WHERE id >= :id:int64 LIMIT 1
+
+  - name: UpdJoin
+    kind: exec
+    sql: |
+      UPDATE sg_gate a JOIN sg_gate b ON b.id = a.id + 1 SET a.n = b.id + 20 WHERE a.id = :id:int64
+
+  - name: DelJoin
+    kind: exec
+    sql: |
+      DELETE a FROM sg_gate a JOIN sg_gate b ON b.id = a.id + 1 WHERE b.id = :id:int64
+
+  - name: UpdCTE
+    kind: exec
+    sql: |
+      WITH x AS (SELECT :id:int64 AS id) UPDATE sg_gate SET n = n + 30 WHERE id IN (SELECT id FROM x)
+

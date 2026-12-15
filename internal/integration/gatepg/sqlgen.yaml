@@ -1,0 +1,95 @@
+# The write shapes of TestRealEngineGatedWriteShapes (wire_gate_shapes_test.go) for the $N dialect (PostgreSQL,
+# CockroachDB, YugabyteDB): each one queued in an If arm, taken and not, and after a failed assertion, on the
+# sequential and the single-round-trip path. A shape whose gates have a sound place runs gated in the batch; any
+# other runs sequentially (FallbackStatement). Table: sg_gate (id, n), rows (1, 0), (2, 0), (3, 0).
+package: gatepg
+out: gatepg_gen.go
+dialect: postgres
+
+statements:
+  - name: GetN
+    kind: one
+    sql: |
+      SELECT n:int64 FROM sg_gate WHERE id = :id:int64
+
+  - name: InsValues
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 7)
+
+  - name: InsRows
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRow(ID:int64, N:int64)
+
+  - name: UpsertUpdate
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 5) ON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n + sg_gate.n + 1
+
+  - name: UpsertUpdateWhere
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate AS g (id, n) VALUES (:id:int64, 5) ON CONFLICT (id) DO UPDATE SET n = g.n + 10 WHERE g.n < 100
+
+  - name: UpsertNothing
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 6) ON CONFLICT DO NOTHING
+
+  - name: UpsertRows
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRow(ID:int64, N:int64) ON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n + 100
+
+  - name: InsReturning
+    kind: one
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 9) RETURNING n:int64
+
+  - name: InsSelect
+    kind: exec
+    sql: |
+      INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = :id:int64
+
+  - name: UpdWhere
+    kind: exec
+    sql: |
+      UPDATE sg_gate SET n = n + 1 WHERE id = :id:int64
+
+  - name: UpdAll
+    kind: exec
+    sql: |
+      UPDATE sg_gate SET n = n + 2
+
+  - name: UpdReturning
+    kind: many
+    sql: |
+      UPDATE sg_gate SET n = n + 3 WHERE id >= :id:int64 RETURNING id:int64
+
+  - name: UpdFrom
+    kind: exec
+    sql: |
+      UPDATE sg_gate SET n = s.id + 20 FROM sg_gate s WHERE s.id = sg_gate.id + 1 AND sg_gate.id = :id:int64
+
+  - name: DelUsing
+    kind: exec
+    sql: |
+      DELETE FROM sg_gate USING sg_gate s WHERE s.id = sg_gate.id + 1 AND s.id = :id:int64
+
+  - name: UpdCTE
+    kind: exec
+    sql: |
+      WITH x AS (SELECT CAST(:id:int64 AS BIGINT) AS id) UPDATE sg_gate SET n = n + 30 WHERE id IN (SELECT id FROM x)
+
+  - name: DataModCTE
+    kind: exec
+    sql: |
+      WITH d AS (DELETE FROM sg_gate WHERE id = :id:int64 RETURNING id) UPDATE sg_gate SET n = n + 40 WHERE id IN (SELECT id + 1 FROM d)
+
+  - name: Mrg
+    kind: exec
+    sql: |
+      MERGE INTO sg_gate USING (SELECT CAST(:id:int64 AS BIGINT) AS id) s ON sg_gate.id = s.id
+      WHEN MATCHED THEN UPDATE SET n = sg_gate.n + 3 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 3)
+

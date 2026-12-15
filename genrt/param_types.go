@@ -171,34 +171,14 @@ func describedAnew(ctx context.Context, err error) bool {
 	return changed
 }
 
-// hasInsertValues reports whether d is an INSERT whose value list the runtime can gate (a one-row VALUES
-// list or the rows of a tuple slice).
-func (d *QueryDescriptor) hasInsertValues() bool {
-	for i := range d.Slots {
-		if k := d.Slots[i].Kind; k == SlotInsertValuesOpen || k == SlotInsertTupleValuesOpen {
-			return true
-		}
-	}
-	return false
-}
-
-// gatedNeedsSequential returns why op, queued inside an If arm (or, gated set, otherwise gated: in a Try block
-// of the MySQL flavor), cannot be sent gated on a single-round-trip path with the plain statement's meaning (""
-// when it can): an INSERT without a value list the runtime can gate (INSERT ... SELECT, several literal VALUES
-// rows) would run whatever the branch, and an INSERT with a DEFAULT value, or an untyped literal among its
-// rows, fails or stores another value in its gated form (QueryDescriptor.UngatableValues).
+// gatedNeedsSequential returns why op, when gated (queued inside an If arm; on the MySQL flavor also in a Try
+// block or after an operation with an assertion), cannot be sent on a single-round-trip path with the plain
+// statement's meaning ("" when it can): see Ungatable.
 func (op *PipelineOp) gatedNeedsSequential(gated bool) string {
-	d := op.Desc
-	if !gated || d == nil || d.StmtVerb != VerbInsert {
+	if !gated || op.Desc == nil || op.Desc.Ungatable == GateOK {
 		return ""
 	}
-	switch {
-	case !d.hasInsertValues():
-		return "a gated INSERT (in an If arm, or a Try block of the MySQL flavor) whose rows are not a VALUES list the runtime can gate"
-	case d.UngatableValues:
-		return "a gated INSERT (in an If arm, or a Try block of the MySQL flavor) with a DEFAULT value or a literal among its rows"
-	}
-	return ""
+	return "a gated statement (in an If arm, or on the MySQL flavor in a Try block or after an assertion): " + op.Desc.Ungatable.String()
 }
 
 // needsParamTypes reports whether rendering op for the PostgreSQL flavor needs the types the server gives

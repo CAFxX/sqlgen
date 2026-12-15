@@ -6537,6 +6537,7 @@ var descFwdAutoInsertTwo = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescr
 	Package:   "myq",
 	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_fwd_auto (v) VALUES (?), (?)",
+	Ungatable: genrt.UngatableInsertRows,
 	Segments:  []string{"INSERT INTO sg_fwd_auto (v) VALUES (", "), (", ")"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -6684,6 +6685,7 @@ var descFwdAutoReplace = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	Name:      "FwdAutoReplace",
 	Package:   "myq",
 	StaticSQL: "REPLACE INTO sg_fwd_auto (id, v) VALUES (?, ?)",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"REPLACE INTO sg_fwd_auto (id, v) VALUES (", ", ", ")"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},

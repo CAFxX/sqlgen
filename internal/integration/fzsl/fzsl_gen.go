@@ -5906,7 +5906,7 @@ var descFzDeleteRet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Package:      "fzsl",
 	StmtVerb:     genrt.VerbDelete,
 	HasReturning: true,
-	Segments:     []string{"DELETE FROM fz_rows\nWHERE ", "id IN (", ")\n  ", "\n", "RETURNING ", "", ""},
+	Segments:     []string{"DELETE FROM fz_rows\nWHERE ", "id IN (", ")\n  ", "", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotSlice},
@@ -6281,7 +6281,7 @@ var descFzBumpRet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:      "fzsl",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE fz_rows SET k1 = k1 + ", ", k2 = k2 - ", "\nWHERE ", "id IN (", ")\n  ", "\n", "RETURNING ", "", ""},
+	Segments:     []string{"UPDATE fz_rows SET k1 = k1 + ", ", k2 = k2 - ", "\nWHERE ", "id IN (", ")\n  ", "", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},

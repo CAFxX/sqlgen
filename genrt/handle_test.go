@@ -23,7 +23,7 @@ func newHandleDB(t testing.TB, cfg *mockDriverConfig, opts ...CacheOption) *DB {
 
 // engineExecDesc is wireTxTestDesc as generated code registers it for engine.
 func engineExecDesc(engine Engine) *QueryDescriptor {
-	return &QueryDescriptor{StmtID: 7, StmtVerb: VerbUpdate, StaticSQL: wireTxTestDesc.StaticSQL, Segments: wireTxTestDesc.Segments, engine: engine}
+	return &QueryDescriptor{StmtID: 7, StmtVerb: VerbUpdate, StaticSQL: wireTxTestDesc.StaticSQL, Segments: wireTxTestDesc.Segments, Slots: wireTxTestDesc.Slots, engine: engine}
 }
 
 func queueOn(p *Pipeline, desc *QueryDescriptor) *ExecFuture {
