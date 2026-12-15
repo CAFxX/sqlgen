@@ -143,6 +143,40 @@ func TestDecomposabilityClassification(t *testing.T) {
 		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(K:int64, NK:int64)) v(k, nk) ON t.k = v.k SET t.k = v.nk`, false},
 		{KindExec, `MERGE INTO t USING (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id
 			WHEN MATCHED THEN UPDATE SET n = v.d WHEN NOT MATCHED THEN INSERT (id, n) VALUES (v.id, v.d)`, false},
+		// IS [NOT] DISTINCT FROM is a comparison, not a FROM clause: the SET list, the conjuncts and the WHERE go on.
+		{KindExec, `UPDATE t SET f = a IS DISTINCT FROM b, k = k + 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET s = x IS DISTINCT FROM y, k = 0
+			FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk) WHERE t.k = v.ok`, false},
+		{KindExec, `UPDATE t SET k = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
+			WHERE t.k IS NOT DISTINCT FROM v.ok`, false},
+		{KindExec, `UPDATE t SET k = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
+			WHERE t.x IS DISTINCT FROM 1 AND t.k = v.ok`, false},
+		// ... as are the FROM and IN of a call's arguments.
+		{KindExec, `UPDATE t SET y = EXTRACT(year FROM d), k = k + 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET s = SUBSTRING(s FROM 2), k = 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET s = TRIM(BOTH 'x' FROM s), k = 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET s = OVERLAY(s PLACING 'a' FROM 2), k = 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET p = POSITION('a' IN s), k = 2 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `UPDATE t SET f = a IS DISTINCT FROM b, n = 1 WHERE k IN (:ks:[]int64)`, true},
+		{KindExec, `UPDATE t SET y = EXTRACT(year FROM d), s = TRIM(BOTH 'x' FROM s) WHERE k IN (:ks:[]int64)`, true},
+		// An upsert that changes its conflict target: on PostgreSQL one statement fails when a row it changed
+		// conflicts again ("cannot affect row a second time"), where a later chunk would change it again.
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET a = excluded.a + 1`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (b, lower(a)) WHERE b > 0 DO UPDATE SET n = 1, "b" = 2`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT ON CONSTRAINT t_pkey DO UPDATE SET b = excluded.b`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET b = excluded.b + t.b`, true},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) WHERE b IS DISTINCT FROM 0 DO UPDATE SET b = 1`, true},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64) ON CONFLICT ON CONSTRAINT t_pkey DO NOTHING`,
+			true},
+		{KindExec, `INSERT INTO t (conflict, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (conflict) DO UPDATE SET b = excluded.b`, true},
+		{KindExec, `UPDATE t SET n = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
+			WHERE t.x IS DISTINCT FROM 1 AND t.k = v.ok`, true},
 		// ... and one that changes only other columns.
 		{KindExec, `UPDATE t SET status = 'done' WHERE status = 'new' AND id IN (:ids:[]int64)`, true},
 		{KindExec, `UPDATE t SET n = CASE WHEN k = 1 THEN 2 ELSE n END, m = 0
@@ -167,6 +201,27 @@ func TestDecomposabilityClassification(t *testing.T) {
 		}
 		if cs.CanStream && !cs.Decomposable {
 			t.Errorf("%s: a non-decomposable statement must not have a Stream form", tc.sql)
+		}
+	}
+	// MySQL, MariaDB and SQLite apply an upsert's rows one after the other, each seeing the rows before it, as
+	// chunks do: one that changes its key is chunked there, and on CockroachDB (which fails as PostgreSQL) it is not.
+	for _, tc := range []struct {
+		dialect, sql string
+		want         bool
+	}{
+		{"sqlite", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON CONFLICT (a) DO UPDATE SET a = excluded.a + 1`, true},
+		{"mysql", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON DUPLICATE KEY UPDATE a = a + 1`, true},
+		{"mariadb", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON DUPLICATE KEY UPDATE a = VALUES(a) + 1`, true},
+		{"cockroachdb", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON CONFLICT (a) DO UPDATE SET a = 0`, false},
+	} {
+		sd := stmtDialect{known: true, style: engineStyle[tc.dialect], family: tc.dialect}
+		cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindExec, SQL: tc.sql}, sd)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.sql, err)
+		}
+		if cs.Decomposable != tc.want {
+			t.Errorf("%s %s: decomposable = %v (%s), want %v", tc.dialect, tc.sql, cs.Decomposable,
+				cs.NotDecomposableWhy, tc.want)
 		}
 	}
 }

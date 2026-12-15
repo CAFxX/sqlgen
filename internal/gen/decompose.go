@@ -243,7 +243,7 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 
 // decomposable reports whether the CanBatch statement cs may be chunked, and if not, why.
 func decomposable(cs *compiledStmt) (bool, string) {
-	toks := lexDecomp(cs)
+	toks := distinctFromAsOp(lexDecomp(cs))
 	if ok, why := decomposableShape(cs, toks); !ok {
 		return false, why
 	}
@@ -267,13 +267,19 @@ func decomposable(cs *compiledStmt) (bool, string) {
 // what its collection matches on (UPDATE t SET k = k + 1 WHERE k IN (...)): a row an earlier chunk changed may then
 // match a later chunk's elements and be changed again. What it matches on is the conjunct holding an IN list, or
 // the WHERE / ON conjuncts naming the VALUES rows joined in. Names compare case-insensitively.
+//
+// On PostgreSQL and CockroachDB, also an upsert whose update sets a column of its conflict target (ON CONFLICT (k)
+// DO UPDATE SET k = excluded.k + 1), or of a constraint it names: one statement fails when a row it changed
+// conflicts with a later row ("cannot affect row a second time"), where a later chunk would change it again.
+// MySQL, MariaDB and SQLite apply the rows of one statement one after the other, each seeing the rows before it,
+// as the chunks do.
 func chunkedUpdateMovesRows(cs *compiledStmt, toks []dtok) string {
 	match := matchParens(toks)
 	word := func(i int, w string) bool {
 		return i >= 0 && i < len(toks) && toks[i].kind == dtWord && toks[i].text == w
 	}
 	name := func(t dtok) string { return strings.ToLower(unquoteName(t, cs.dialect)) }
-	set := -1
+	set, conflict := -1, -1
 	for i := 0; i < len(toks); i++ {
 		switch {
 		case toks[i].kind == dtOpen:
@@ -282,9 +288,11 @@ func chunkedUpdateMovesRows(cs *compiledStmt, toks []dtok) string {
 			return "it is a MERGE: a later chunk would match the rows the earlier chunks inserted"
 		case set < 0 && word(i, "set"):
 			set = i
+		case conflict < 0 && word(i, "conflict") && word(i-1, "on"):
+			conflict = i
 		}
 	}
-	if cs.StmtVerb != genrt.VerbUpdate || set < 0 {
+	if set < 0 || cs.StmtVerb != genrt.VerbUpdate && cs.StmtVerb != genrt.VerbInsert {
 		return ""
 	}
 	// The columns the SET list assigns: each item is [qualifier.]column = ... or (a, b, ...) = ...
@@ -319,6 +327,9 @@ func chunkedUpdateMovesRows(cs *compiledStmt, toks []dtok) string {
 			i++
 		}
 		i++
+	}
+	if cs.StmtVerb == genrt.VerbInsert {
+		return upsertMovesKey(cs, toks, match, conflict, assigned)
 	}
 	// conjunct returns the names of the conjunct holding toks[i], at i's own level: up to an AND, a clause keyword
 	// or the enclosing parenthesis on either side, groups included.
@@ -396,6 +407,25 @@ func chunkedUpdateMovesRows(cs *compiledStmt, toks []dtok) string {
 	return ""
 }
 
+// upsertMovesKey reports why the INSERT in toks, whose top-level ON CONFLICT is at toks[c] (or c < 0) and whose
+// update assigns the columns assigned, may not be chunked, or "" (see chunkedUpdateMovesRows).
+func upsertMovesKey(cs *compiledStmt, toks []dtok, match []int, c int, assigned map[string]bool) string {
+	if c < 0 || engineStyle[cs.dialect] != genrt.DialectDollar {
+		return ""
+	}
+	const fails = "one statement fails when a row it changed conflicts again (cannot affect row a second time), " +
+		"where a later chunk would change it again"
+	if c+1 == len(toks) || toks[c+1].kind != dtOpen {
+		return "its ON CONFLICT names no columns (ON CONSTRAINT), and its update may set the constraint's: " + fails
+	}
+	for k := c + 2; k < match[c+1]; k++ {
+		if n := strings.ToLower(unquoteName(toks[k], cs.dialect)); isNameTok(toks[k]) && assigned[n] {
+			return "its ON CONFLICT update sets " + n + ", a column of its conflict target: " + fails
+		}
+	}
+	return ""
+}
+
 // decomposableShape reports whether the collection of cs stands where its chunks' results concatenate.
 func decomposableShape(cs *compiledStmt, toks []dtok) (bool, string) {
 	ci := -1
@@ -448,13 +478,10 @@ func decomposableShape(cs *compiledStmt, toks []dtok) (bool, string) {
 	}
 	checkLevel := func(o int, orToo bool) (bool, string) {
 		lvl := levelToks(o)
-		for k, i := range lvl {
+		for _, i := range lvl {
 			t := toks[i]
 			if t.kind != dtWord {
 				continue
-			}
-			if t.text == "distinct" && isDistinctFromPredicate(toks, lvl, k) {
-				continue // a IS [NOT] DISTINCT FROM b: a row-wise comparison
 			}
 			if nonDecomposableWords[t.text] {
 				w := strings.ToUpper(t.text)
@@ -570,9 +597,6 @@ func decomposableShape(cs *compiledStmt, toks []dtok) (bool, string) {
 			// The first clause keyword before the conjunct must be WHERE.
 			for k := start - 1; k >= 0; k-- {
 				if t := toks[lvl[k]]; t.kind == dtWord && clauseWords[t.text] {
-					if t.text == "from" && k > 0 && toks[lvl[k-1]].text == "distinct" {
-						continue // IS [NOT] DISTINCT FROM
-					}
 					if t.text != "where" {
 						return false, "the collection is not in the WHERE clause"
 					}
@@ -670,8 +694,6 @@ func chunkedWriteReads(cs *compiledStmt, toks []dtok) string {
 			inList = false
 		case t.text == "update" || t.text == "delete" || t.text == "insert":
 			inList, verbSeen = t.text == "update", true // UPDATE t: the written table
-		case t.text == "from" && word(i-1, "distinct"):
-			// IS [NOT] DISTINCT FROM
 		case t.text == "from" && deleteFrom(i):
 			inList = true
 		case t.text == "from" || t.text == "using" || t.text == "join" || t.text == "straight_join":
@@ -843,16 +865,20 @@ func joinConjunct(toks []dtok, i int, alias string) bool {
 	return n >= len(toks) || toks[n].kind == dtWord && (toks[n].text == "and" || clauseWords[toks[n].text])
 }
 
-// isDistinctFromPredicate reports whether the DISTINCT at lvl[k] is part of `IS [NOT] DISTINCT FROM`.
-func isDistinctFromPredicate(toks []dtok, lvl []int, k int) bool {
-	word := func(j int) string {
-		if j < 0 || j >= len(lvl) || toks[lvl[j]].kind != dtWord {
-			return ""
+// distinctFromAsOp turns the DISTINCT FROM of `a IS [NOT] DISTINCT FROM b` into one operator token: a row-wise
+// comparison, neither the DISTINCT nor the FROM clause of the level that holds it.
+func distinctFromAsOp(toks []dtok) []dtok {
+	word := func(i int, w string) bool {
+		return i >= 0 && i < len(toks) && toks[i].kind == dtWord && toks[i].text == w
+	}
+	out := make([]dtok, 0, len(toks))
+	for i := 0; i < len(toks); i++ {
+		if word(i, "distinct") && word(i+1, "from") && (word(i-1, "is") || word(i-1, "not") && word(i-2, "is")) {
+			out = append(out, dtok{kind: dtOp, text: "distinct from", opt: toks[i].opt})
+			i++
+			continue
 		}
-		return toks[lvl[j]].text
+		out = append(out, toks[i])
 	}
-	if word(k+1) != "from" {
-		return false
-	}
-	return word(k-1) == "is" || word(k-1) == "not" && word(k-2) == "is"
+	return out
 }

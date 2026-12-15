@@ -330,7 +330,7 @@ func TestChunkingCallsOutsideSelectList(t *testing.T) {
 		{"postgres", "SELECT id:int64 FROM zz_rows(1) r WHERE zz(name) = 'a' AND id IN (:ids:[]int64)"},
 		{"postgres", "UPDATE t SET n = zz(n) WHERE id IN (:ids:[]int64) RETURNING zz(n) AS n:int64"},
 		{"postgres", "DELETE FROM t WHERE zz(id) IN (:ids:[]int64) RETURNING id:int64"},
-		{"postgres", "INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON CONFLICT (a) DO UPDATE SET a = zz(excluded.a) RETURNING zz(a) AS a:int64"},
+		{"postgres", "INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON CONFLICT (a) DO UPDATE SET b = zz(excluded.b) RETURNING zz(a) AS a:int64"},
 		{"sqlite", "UPDATE t SET n = max(n, 0) WHERE id IN (:ids:[]int64) RETURNING n:int64"},
 		{"postgres", "WITH w AS (SELECT zz(1) AS z) SELECT id:int64 FROM t, w WHERE id IN (:ids:[]int64)"},
 	} {

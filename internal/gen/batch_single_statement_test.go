@@ -122,7 +122,8 @@ func setupTraceDB(t *testing.T, opts ...sqlgen.CacheOption) (*Queries, *trace) {
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.Exec(`CREATE TABLE batch_users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, points INTEGER NOT NULL);
 		CREATE TABLE quad_items (id INTEGER PRIMARY KEY, group_key TEXT NOT NULL, priority INTEGER NOT NULL, created_ts INTEGER NOT NULL);
-		CREATE TABLE users (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, score INTEGER NOT NULL, bio TEXT NOT NULL)`); err != nil {
+		CREATE TABLE users (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, score INTEGER NOT NULL, bio TEXT NOT NULL);
+		CREATE TABLE fwd_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, customer TEXT NOT NULL, total INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	q := New(db, opts...)
@@ -232,6 +233,44 @@ func TestBatchOverTheLimitChunksInOneTransaction(t *testing.T) {
 	}
 	if want := 3 * (10 + 11 + 20 + 25 + 31); count != want {
 		t.Fatalf("rows stored = %d, want %d", count, want)
+	}
+}
+
+// The rows of a chunked INSERT are all inserted, repeats included, as one statement inserts them: only the elements
+// of a list that matches rows (IN, VALUES joined into an UPDATE / DELETE) lose their repeats. A repeated key fails
+// the call, and leaves nothing behind, as the one statement would.
+func TestChunkedInsertKeepsRepeatedRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	q, tr := setupTraceDB(t, sqlgen.WithMaxBatchParams(40)) // 20 FwdOrderRows, 10 QuadInputs per statement
+	count := func(table string) (n int) {
+		t.Helper()
+		if err := q.db.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	rows := slices.Repeat([]FwdOrderRow{{Customer: "c", Total: 1}}, 25) // no unique key: 25 rows
+	res, err := q.FwdInsertOrders(ctx, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := res.RowsAffected(); n != 25 || count("fwd_orders") != 25 || tr.get("begin") != 1 {
+		t.Fatalf("25 equal rows: affected %d, stored %d, %d transactions; want 25, 25, 1 (chunked)", n,
+			count("fwd_orders"), tr.get("begin"))
+	}
+
+	quads := make([]QuadInput, 11) // one over the limit, the last a repeat of the first
+	for i := range quads[:10] {
+		quads[i] = QuadInput{ID: int64(i + 1), GroupKey: "g", Priority: 1, CreatedTs: 2}
+	}
+	quads[10] = quads[0]
+	if _, err := q.InsertQuadBatch(ctx, quads); err == nil || !strings.Contains(err.Error(), "UNIQUE constraint") {
+		t.Fatalf("a repeated key: err = %v, want the UNIQUE constraint failure of one statement", err)
+	}
+	if n := count("quad_items"); n != 0 {
+		t.Fatalf("a failed chunked INSERT left %d rows", n)
 	}
 }
 
