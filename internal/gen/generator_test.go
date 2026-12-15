@@ -2483,6 +2483,13 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 				`SELECT/RETURNING item, after an unquoted ASCII name)`},
 		{"quoted name in a SET", "mysql", one("UPDATE t SET `n`:int64 = 1 WHERE id = 1 RETURNING id:int64"),
 			"\"`n`\":int64 is not an output column"},
+		{"quoted name, pointer type", "postgres", one(`SELECT "id":*int64, b:int64 FROM t`),
+			`output column "\"id\"": a quoted name cannot carry a type annotation; ` +
+				`write an unquoted ASCII alias (AS name:*int64)`},
+		{"quoted name in a WHERE, slice type", "postgres", one(`SELECT id:int64 FROM t WHERE "x":[]byte IS NULL`),
+			`"\"x\"":[]byte is not an output column`},
+		{"non-ASCII column name, pointer type", "postgres", one("SELECT id AS été:*int64 FROM t"),
+			`output column "été": a name with a type annotation must be an ASCII identifier`},
 		{"quoted name inside a projection item", "postgres", one(`SELECT "a":int64 + 1 AS b:int64 FROM t`),
 			`"\"a\"":int64 is not an output column`},
 		// One statement per text: several cannot run with parameters (a prepared statement holds one), and the

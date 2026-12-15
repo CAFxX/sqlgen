@@ -1829,7 +1829,8 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		// Names in annotations are ASCII identifiers. Any other name before a colon is refused for what it is,
 		// never read as a shorter name (ñame:int64 as the column ame) or as the parameter after the colon
 		// (été:int64, :ñ:int64, "abc":int64 as :int64).
-		if ch == ':' && i > 0 && i+1 < len(span) && isIdentStartByte(span[i+1]) && p.bracketDepth == 0 {
+		if ch == ':' && i > 0 && i+1 < len(span) && (isIdentStartByte(span[i+1]) || span[i+1] == '*' || span[i+1] == '[') &&
+			p.bracketDepth == 0 {
 			typ, next := "int64", i+1
 			if gt, n, ok := scanGoType(span, i+1); ok {
 				typ, next = gt, n

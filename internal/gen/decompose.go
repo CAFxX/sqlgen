@@ -64,7 +64,8 @@ var leftOperandBadWords = setOf("not", "case", "when", "then", "else", "end", "e
 
 // lexDecomp flattens the root block of a statement into tokens. Optional blocks are inlined (a flag may
 // turn them on), the SelectCols projection is replaced by its column expressions, the chunked collection
-// becomes a dtColl token and every other placeholder a dtValue.
+// becomes a dtColl token, every other placeholder a dtValue, and IS [NOT] DISTINCT FROM one operator
+// (distinctFromAsOp).
 func lexDecomp(cs *compiledStmt) []dtok {
 	var toks []dtok
 	var walk func(blk *parsedBlock, root bool)
@@ -100,7 +101,7 @@ func lexDecomp(cs *compiledStmt) []dtok {
 		}
 	}
 	walk(&cs.Root, true)
-	return toks
+	return distinctFromAsOp(toks)
 }
 
 const opBytes = "+-*/<>=~!@#%^&|:;[]{}"
@@ -243,7 +244,7 @@ func lexDecompSQL(lx sqlLexer, toks []dtok, s string) []dtok {
 
 // decomposable reports whether the CanBatch statement cs may be chunked, and if not, why.
 func decomposable(cs *compiledStmt) (bool, string) {
-	toks := distinctFromAsOp(lexDecomp(cs))
+	toks := lexDecomp(cs)
 	if ok, why := decomposableShape(cs, toks); !ok {
 		return false, why
 	}
@@ -295,23 +296,31 @@ func chunkedUpdateMovesRows(cs *compiledStmt, toks []dtok) string {
 	if set < 0 || cs.StmtVerb != genrt.VerbUpdate && cs.StmtVerb != genrt.VerbInsert {
 		return ""
 	}
-	// The columns the SET list assigns: each item is [qualifier.]column = ... or (a, b, ...) = ...
+	if engineStyle[cs.dialect] == genrt.DialectDollar && hasUnicodeName(toks) {
+		return `it sets columns and has a U&"..." identifier, which sqlgen does not decode`
+	}
+	// The columns the SET list assigns: each item is (a, b, ...) = ... or [qualifier.]column = ..., the column being
+	// the first name on PostgreSQL (c.f is the field f of the composite column c) and the last one elsewhere
+	// (t.c). An upsert's k = excluded.k keeps k: the conflicting row has the key of the row proposed.
 	assigned := map[string]bool{}
 	for i := set + 1; i < len(toks); {
-		if toks[i].kind == dtOpen {
+		switch {
+		case keepsKey(cs, toks, i):
+		case toks[i].kind == dtOpen:
 			for k := i + 1; k < match[i]; k++ {
 				if isNameTok(toks[k]) {
 					assigned[name(toks[k])] = true
 				}
 			}
-		} else {
-			last := i
-			for k := i; k < len(toks) && (isNameTok(toks[k]) || isDotTok(toks[k])); k++ {
+		default:
+			col := i
+			for k := i; engineStyle[cs.dialect] != genrt.DialectDollar && k < len(toks) &&
+				(isNameTok(toks[k]) || isDotTok(toks[k])); k++ {
 				if isNameTok(toks[k]) {
-					last = k
+					col = k
 				}
 			}
-			assigned[name(toks[last])] = true
+			assigned[name(toks[col])] = true
 		}
 		// to the next item: past a top-level comma, or the end of the list
 		for i < len(toks) && toks[i].kind != dtComma {
@@ -405,6 +414,21 @@ func chunkedUpdateMovesRows(cs *compiledStmt, toks []dtok) string {
 		}
 	}
 	return ""
+}
+
+// keepsKey reports whether the SET item at toks[i] of an INSERT's upsert is k = excluded.k, alone.
+func keepsKey(cs *compiledStmt, toks []dtok, i int) bool {
+	word := func(i int, w string) bool {
+		return i < len(toks) && toks[i].kind == dtWord && toks[i].text == w
+	}
+	if cs.StmtVerb != genrt.VerbInsert || i+4 >= len(toks) || !isNameTok(toks[i]) || toks[i+1].kind != dtOp ||
+		toks[i+1].text != "=" || !word(i+2, "excluded") || !isDotTok(toks[i+3]) || !isNameTok(toks[i+4]) ||
+		!strings.EqualFold(unquoteName(toks[i], cs.dialect), unquoteName(toks[i+4], cs.dialect)) {
+		return false
+	}
+	n := i + 5
+	return n == len(toks) || toks[n].kind == dtComma || word(n, "where") || word(n, "returning") ||
+		toks[n].kind == dtOp && toks[n].text == ";"
 }
 
 // upsertMovesKey reports why the INSERT in toks, whose top-level ON CONFLICT is at toks[c] (or c < 0) and whose

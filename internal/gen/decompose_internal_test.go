@@ -43,7 +43,7 @@ func TestDecomposabilityClassification(t *testing.T) {
 		{KindMany, `UPDATE t SET n = v.d FROM (VALUES :rows:[]D(ID:int64, D:int64)) v(id, d) WHERE v.id = t.id AND t.org = :org:int64 RETURNING t.id:int64`, true},
 		{KindExec, `DELETE FROM t USING (VALUES :rows:[]K(ID:int64)) AS v(id) WHERE t.id = v.id`, true},
 		{KindMany, `WITH v(id) AS (VALUES :rows:[]K(ID:int64)) DELETE FROM t USING v WHERE t.id = v.id RETURNING t.id:int64`, true},
-		{KindExec, `UPDATE t JOIN (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id SET t.n = t.n + v.d`, true}, // MySQL shape
+		{KindExec, `UPDATE t SET k.f = 0 WHERE k IN (:ks:[]int64)`, false}, // the field f of the composite k
 		// A write reads only the rows it writes (and its own chunk of the collection).
 		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
 			ON CONFLICT (a) DO UPDATE SET b = t.b + excluded.b WHERE t.b < 5`, true},
@@ -151,6 +151,8 @@ func TestDecomposabilityClassification(t *testing.T) {
 			WHERE t.k IS NOT DISTINCT FROM v.ok`, false},
 		{KindExec, `UPDATE t SET k = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
 			WHERE t.x IS DISTINCT FROM 1 AND t.k = v.ok`, false},
+		{KindMany, `SELECT a IS DISTINCT FROM b AS d:bool FROM t WHERE id IN (:ids:[]int64)`, true},
+		{KindMany, `SELECT DISTINCT a IS NOT DISTINCT FROM b AS d:bool FROM t WHERE id IN (:ids:[]int64)`, false},
 		// ... as are the FROM and IN of a call's arguments.
 		{KindExec, `UPDATE t SET y = EXTRACT(year FROM d), k = k + 1 WHERE k IN (:ks:[]int64)`, false},
 		{KindExec, `UPDATE t SET s = SUBSTRING(s FROM 2), k = 1 WHERE k IN (:ks:[]int64)`, false},
@@ -173,6 +175,21 @@ func TestDecomposabilityClassification(t *testing.T) {
 			ON CONFLICT (a) WHERE b IS DISTINCT FROM 0 DO UPDATE SET b = 1`, true},
 		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
 			ON CONFLICT ON CONSTRAINT t_pkey DO NOTHING`, true},
+		// A name sqlgen does not decode, and a field of a composite column, may be the target's.
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (a) DO UPDATE SET U&"\0061" = excluded.a + 1`, false},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (U&"\0061") DO UPDATE SET a = excluded.a + 1`, false},
+		{KindExec, `INSERT INTO t (c, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (c) DO UPDATE SET c.f = 1`, false},
+		{KindExec, `UPDATE t SET U&"\006b" = k + 1 WHERE k IN (:ks:[]int64)`, false},
+		{KindExec, `INSERT INTO t (id, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (id) DO UPDATE SET id = excluded.id + 0`, false},
+		{KindExec, `INSERT INTO t (id, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (id) DO UPDATE SET id = excluded.b`, false},
+		// Setting the key to the conflicting row's own key keeps it: the "set every column" upsert.
+		{KindExec, `INSERT INTO t (id, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT (id) DO UPDATE SET id = excluded.id, b = excluded.b`, true},
 		{KindExec, `INSERT INTO t (conflict, b) VALUES :rows:[]R(A:int64, B:int64)
 			ON CONFLICT (conflict) DO UPDATE SET b = excluded.b`, true},
 		{KindExec, `UPDATE t SET n = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
@@ -213,6 +230,10 @@ func TestDecomposabilityClassification(t *testing.T) {
 			ON CONFLICT (a) DO UPDATE SET a = excluded.a + 1`, true},
 		{"mysql", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON DUPLICATE KEY UPDATE a = a + 1`, true},
 		{"mariadb", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON DUPLICATE KEY UPDATE a = VALUES(a) + 1`, true},
+		// t.n is the column n of t (on PostgreSQL, the field n of the column t).
+		{"mysql", `UPDATE t JOIN (VALUES :rows:[]D(ID:int64, D:int64)) AS v(id, d) ON t.id = v.id
+			SET t.n = t.n + v.d`, true},
+		{"mysql", `UPDATE t SET t.k = t.k + 1 WHERE t.k IN (:ks:[]int64)`, false},
 		{"cockroachdb", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON CONFLICT (a) DO UPDATE SET a = 0`, false},
 	} {
 		sd := stmtDialect{known: true, style: engineStyle[tc.dialect], family: tc.dialect}
