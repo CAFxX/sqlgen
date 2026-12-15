@@ -51,7 +51,8 @@ func my(p *sqlgen.Pipeline) *gatemy.Pipeline { return gatemy.WrapPipeline(p) }
 func pg(p *sqlgen.Pipeline) *gatepg.Pipeline { return gatepg.WrapPipeline(p) }
 
 // gateCorpus reads the shapes of a corpus (gatemy / gatepg sqlgen.yaml): every statement but GetN, queued through
-// its generated method on wrap(p), an int64 parameter given arg and a []GateRow the rows {arg, 1}, {5, 2}. Its doc
+// its generated method on wrap(p), an int64 parameter given arg and a []GateRow the rows {arg, 1}, {5, 2} (ID only
+// for a row type without N). Its doc
 // says "gated" or "sequential" (fallback), and "arg=N" (default 1).
 func gateCorpus(t *testing.T, file string, wrap func(*sqlgen.Pipeline) any) []gateShape {
 	t.Helper()
@@ -86,7 +87,9 @@ func gateCorpus(t *testing.T, file string, wrap func(*sqlgen.Pipeline) any) []ga
 					in[i] = reflect.MakeSlice(typ, 2, 2)
 					for j, row := range [][2]int64{{arg, 1}, {5, 2}} {
 						in[i].Index(j).FieldByName("ID").SetInt(row[0])
-						in[i].Index(j).FieldByName("N").SetInt(row[1])
+						if n := in[i].Index(j).FieldByName("N"); n.IsValid() {
+							n.SetInt(row[1])
+						}
 					}
 				default:
 					panic(fmt.Sprintf("%s: parameter of type %v", name, typ))
@@ -131,7 +134,7 @@ func gateUnslotted(e engine) gateShape {
 const gateTableInit = "1:0,2:0,3:0,"
 
 // gateDDL is the table of the gatemy / gatepg corpora.
-const gateDDL = "CREATE TABLE sg_gate (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)"
+const gateDDL = "CREATE TABLE sg_gate (id BIGINT PRIMARY KEY, n BIGINT NOT NULL DEFAULT 6)"
 
 func gateSnapshot(t *testing.T, db *sql.DB) string {
 	t.Helper()

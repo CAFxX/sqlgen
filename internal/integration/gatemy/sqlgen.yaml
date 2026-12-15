@@ -67,6 +67,36 @@ statements:
     sql: |
       INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRow(ID:int64, N:int64) ON DUPLICATE KEY UPDATE n = VALUES(n) + 100
 
+  - name: UpsertNoSpace
+    kind: exec
+    doc: gated
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 5)ON DUPLICATE KEY UPDATE n = n + 3
+
+  - name: UpsertRowsNoSpace
+    kind: exec
+    doc: gated
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRow(ID:int64, N:int64)ON DUPLICATE KEY UPDATE n = n + 4
+
+  - name: InsColumnRef
+    kind: exec
+    doc: sequential arg=4
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, id * 2)
+
+  - name: InsDefaultFn
+    kind: exec
+    doc: sequential arg=4
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, DEFAULT(n) + 1)
+
+  - name: InsSubqueryValue
+    kind: exec
+    doc: gated arg=4
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, (SELECT max(g.n) + 1 FROM sg_gate AS g))
+
   - name: UpsertSelectValuesFn
     kind: exec
     doc: sequential

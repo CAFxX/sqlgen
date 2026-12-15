@@ -83,7 +83,7 @@ const (
 	GateOK                     Ungatable = iota // the gates have a sound place: a SELECT, an INSERT ... VALUES, an UPDATE, a DELETE
 	UngatableStatement                          // not a SELECT, INSERT, UPDATE or DELETE: REPLACE, MERGE, UPSERT, CALL, ...
 	UngatableInsertRows                         // an INSERT whose rows are not exactly one VALUES list: a query (SELECT, (SELECT ...), UNION, WITH, TABLE), SET, DEFAULT VALUES, several literal rows
-	UngatableInsertValue                        // DEFAULT, or (DialectDollar) an untyped literal among the rows of a multi-row INSERT
+	UngatableInsertValue                        // DEFAULT, (MySQL) a column of the row, or (DialectDollar) an untyped literal among the rows of a multi-row INSERT
 	UngatableInsertTail                         // the VALUES list is followed by what INSERT ... SELECT cannot carry: a row alias (AS new)
 	UngatableClauseInBlock                      // an UPDATE / DELETE whose WHERE, ORDER BY, LIMIT or RETURNING is in an optional block
 	UngatableDataModCTE                         // a data-modifying WITH (DialectDollar), whose CTEs run whatever the statement's gates say
@@ -101,7 +101,7 @@ func (u Ungatable) String() string {
 	case UngatableInsertRows:
 		return "an INSERT whose rows are not exactly one VALUES list the runtime can gate (a query: INSERT ... SELECT, (SELECT ...), UNION, WITH, TABLE; INSERT ... SET, DEFAULT VALUES, several literal rows)"
 	case UngatableInsertValue:
-		return "an INSERT with a DEFAULT value or an untyped literal among its rows, which its gated form (INSERT ... SELECT) would change"
+		return "an INSERT with a DEFAULT value, a value naming a column of the row (MySQL) or an untyped literal among its rows, which its gated form (INSERT ... SELECT) cannot carry"
 	case UngatableInsertTail:
 		return "an INSERT whose VALUES list is followed by text its gated form (INSERT ... SELECT) cannot carry (a row alias VALUES (...) AS new, another row, an optional block)"
 	case UngatableClauseInBlock:

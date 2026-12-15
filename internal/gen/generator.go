@@ -1087,6 +1087,11 @@ func parseTupleBody(lx sqlLexer, structName, body string) (*tupleStructDef, erro
 		if end, kind, err := lx.token(body, i); err != nil {
 			return nil, fmt.Errorf("tuple body: %w", err)
 		} else if kind != tokNone {
+			if kind == tokComment && lx.fam == lexMySQL && body[i] == '/' {
+				if _, runs := mysqlExecutableBody(body[i+2 : end-2]); runs && body[i+2] != '+' {
+					return nil, fmt.Errorf("tuple %s: an executable comment (/*! ... */) is not allowed in a tuple template: it is SQL the rows' placement does not read", structName)
+				}
+			}
 			seg = append(seg, body[i:end]...)
 			if kind == tokComment && body[i] != '/' && end == len(body) {
 				// A line comment is copied verbatim (SPEC 4.1) and always terminated, so a comment at the very
@@ -1095,6 +1100,9 @@ func parseTupleBody(lx sqlLexer, structName, body string) (*tupleStructDef, erro
 			}
 			i = end
 			continue
+		}
+		if ch == ';' {
+			return nil, fmt.Errorf("tuple %s: ';' is not allowed in a tuple template: a statement is one SQL statement", structName)
 		}
 		if ch == ':' && i+1 < len(body) && (body[i+1] == ':' || body[i+1] == '=') {
 			seg = append(seg, body[i:i+2]...)
@@ -1247,13 +1255,17 @@ type stmtParser struct {
 // checkInsertTail records (compiledStmt.ungatable) that what follows an INSERT's VALUES list at pos cannot follow
 // it in the gated form, INSERT ... SELECT ... WHERE <gates>, as well: only nothing, ON (ON CONFLICT, ON DUPLICATE
 // KEY UPDATE) or RETURNING can; not a row alias (VALUES (...) AS new) nor an optional block.
-func (p *stmtParser) checkInsertTail(span string, pos int) {
+func (p *stmtParser) checkInsertTail(span string, pos int, seg []byte) []byte {
+	if pos < len(span) && !isSpaceByte(span[pos]) {
+		seg = append(seg, ' ') // the gated form ends in a value: "...=1ON DUPLICATE" would read as one word
+	}
 	if pos = p.lx.skipBlank(span, pos); pos == len(span) || followedBy(span, pos, "on") || followedBy(span, pos, "returning") {
-		return
+		return seg
 	}
 	if p.cs.ungatable == genrt.GateOK {
 		p.cs.ungatable = genrt.UngatableInsertTail
 	}
+	return seg
 }
 
 // insertRowSourceWords start, at an INSERT's top level, rows that are not one VALUES list (a query, MySQL's SET,
@@ -1696,7 +1708,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				p.inSingleInsertValues = false
 				emitSlot(slotRef{Kind: genrt.SlotInsertValuesClose, ParamIdx: -1})
 				i++
-				p.checkInsertTail(span, i)
+				seg = p.checkInsertTail(span, i, seg)
 				continue
 			}
 			seg = append(seg, ch)
@@ -2068,7 +2080,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 										emitSlot(slotRef{Kind: genrt.SlotTupleSlice, ParamIdx: pIdx, Tuple: td})
 										emitSlot(slotRef{Kind: genrt.SlotInsertTupleValuesClose, ParamIdx: -1})
 										i = closeParen + 1
-										p.checkInsertTail(span, i)
+										seg = p.checkInsertTail(span, i, seg)
 										continue
 									}
 								}
@@ -2789,45 +2801,103 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, rootPkg, genrtPkg string
 }
 
 // valuesNeedPlainInsert reports whether the values of an INSERT ... VALUES list (segs: the text around its
-// placeholders, one value list) contain one that the gated form of the INSERT cannot carry with the plain
-// statement's meaning on the PostgreSQL flavor: DEFAULT (an INSERT ... SELECT has no DEFAULT), and, for the
-// rows of a multi-row INSERT (rows), a string literal or NULL, which the plain statement types by the
-// target column and the gated rows (a CTE's VALUES) type as text. Such an INSERT, when gated, runs on the
-// sequential path (genrt.UngatableInsertValue).
+// placeholders, one value list) contain one that the gated form of the INSERT (INSERT ... SELECT) cannot carry
+// with the plain statement's meaning. Such an INSERT, when gated, runs on the sequential path
+// (genrt.UngatableInsertValue). The values that cannot be carried:
+//   - DEFAULT, or DEFAULT(col): an INSERT ... SELECT has none;
+//   - on the MySQL flavor, a column name (bare or quoted): VALUES may refer to a column set earlier in the
+//     row, a SELECT may not (a word the scan does not know as a keyword counts as one: a false positive only
+//     costs the batch); a subquery's own names are its tables' and are not read;
+//   - for the rows of a multi-row INSERT on the PostgreSQL flavor (rows), a value that is only a string
+//     literal or NULL, which the plain statement types by the target column and the gated rows (a CTE's
+//     VALUES) type as text.
 func valuesNeedPlainInsert(lx sqlLexer, segs []string, rows bool) bool {
 	const field = "\x00" // where a placeholder goes, between two segments
 	joined := strings.Join(segs, field)
-	var items []string
-	depth, start := 0, 0
-	for i := 0; i < len(joined); i++ {
-		if end := lx.skip(joined, i); end != i {
-			i = end - 1
+	depth := 0
+	var item []string // the significant tokens of the current value: "'" for a string, a word, or a byte
+	for i := 0; i <= len(joined); i++ {
+		if i == len(joined) || joined[i] == ',' && depth == 0 {
+			if rows && len(item) == 1 && (item[0] == "'" || item[0] == "null") {
+				return true
+			}
+			item = item[:0]
 			continue
 		}
-		switch joined[i] {
-		case '(', '[':
-			depth++
-		case ')', ']':
-			depth--
-		case ',':
-			if depth == 0 {
-				items = append(items, joined[start:i])
-				start = i + 1
+		end, kind, _ := lx.token(joined, i)
+		switch {
+		case kind == tokComment:
+		case kind == tokString:
+			if n := len(item); n > 0 && item[n-1] != "'" && isIdentStartByte(item[n-1][0]) &&
+				isIdentContByte(joined[i-1]) {
+				item = item[:n-1] // a literal's prefix (E'...', _utf8mb4'...', X'...'): one string
+			}
+			item = append(item, "'")
+		case kind == tokQuotedIdent:
+			if lx.fam == lexMySQL {
+				return true // `col`
+			}
+			item = append(item, "\"")
+		case joined[i] == '(' && startsQuery(lx, joined, i+1):
+			// a subquery: its names are its own tables' (and an INSERT ... SELECT gives it the same outer scope)
+			close, err := findMatchingParen(lx, joined, i)
+			if err != nil {
+				close = len(joined) - 1
+			}
+			item = append(item, "(")
+			end = close + 1
+		case isIdentStartByte(joined[i]) || joined[i] >= '0' && joined[i] <= '9':
+			end = i + 1
+			for end < len(joined) && isIdentContByte(joined[end]) {
+				end++
+			}
+			word := strings.ToLower(joined[i:end])
+			item = append(item, word)
+			qualified := i > 0 && strings.IndexByte(".@$", joined[i-1]) >= 0
+			if qualified || joined[i] <= '9' {
+				break // a name's part, a variable, a number
+			}
+			if word == "default" {
+				return true
+			}
+			call := followedBy(joined, lx.skipBlank(joined, end), "(")
+			if lx.fam == lexMySQL && !call && !mysqlValueWords[word] && !(end < len(joined) && (joined[end] == '\'' || joined[end] == '"')) {
+				return true // a column of the row (a word followed by a quote prefixes a literal)
+			}
+		default:
+			end = i + 1
+			switch joined[i] {
+			case '(', '[':
+				depth++
+			case ')', ']':
+				depth--
+			}
+			if !isSpaceByte(joined[i]) {
+				item = append(item, joined[i:end])
 			}
 		}
-	}
-	items = append(items, joined[start:])
-	for _, item := range items {
-		v := strings.TrimSpace(item)
-		if strings.EqualFold(v, "DEFAULT") {
-			return true
-		}
-		if rows && (strings.EqualFold(v, "NULL") || (len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'')) {
-			return true
+		if end > i {
+			i = end - 1
 		}
 	}
 	return false
 }
+
+// mysqlValueWords are the MySQL keywords a value of an INSERT's VALUES list may hold that are not columns:
+// any other word not followed by "(" is read as a column (valuesNeedPlainInsert).
+var mysqlValueWords = func() map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(`null true false unknown and or not xor is in between like regexp rlike escape
+		sounds member of case when then else end as interval binary collate div mod distinct using
+		current_timestamp current_date current_time current_user localtime localtimestamp utc_date utc_time
+		utc_timestamp microsecond second minute hour day week month quarter year second_microsecond
+		minute_microsecond minute_second hour_microsecond hour_second hour_minute day_microsecond day_second
+		day_minute day_hour year_month signed unsigned integer int char nchar date datetime time decimal
+		double float real json`) {
+		m[w] = true
+	}
+	return m
+}()
 
 func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *genrt.QueryDescriptor {
 	d := &genrt.QueryDescriptor{

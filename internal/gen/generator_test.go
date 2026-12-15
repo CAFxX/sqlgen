@@ -2450,6 +2450,12 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 		{"';' in an executable comment", "mariadb", one("SELECT id:int64 FROM t /*M! ; DELETE FROM t */"),
 			"';' is not allowed, in an executable comment"},
 		{"';' in parentheses", "mysql", one("SELECT id:int64 FROM (SELECT 1 AS id; ) AS x"), "';' is not allowed"},
+		{"';' in a tuple template (mysql)", "mysql", "  - name: Q\n    kind: exec\n    sql: " +
+			"INSERT INTO t (id) VALUES :rows:[]R(A:int64 FROM DUAL; DELETE FROM u; SELECT 1)\n", "';' is not allowed"},
+		{"';' in a tuple template (postgres)", "postgres", "  - name: Q\n    kind: exec\n    sql: " +
+			"INSERT INTO t (id) VALUES :rows:[]R(A:int64; DELETE FROM u)\n", "';' is not allowed"},
+		{"executable comment in a tuple template", "mysql", "  - name: Q\n    kind: exec\n    sql: " +
+			"INSERT INTO t (id, n) VALUES :rows:[]R(A:int64, B:int64 /*!), (99, 99 */)\n", "executable comment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

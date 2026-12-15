@@ -62,6 +62,19 @@ statements:
     sql: |
       INSERT INTO sg_gate (id, n) OVERRIDING USER VALUE VALUES (:id:int64, 9)
 
+  - name: InsDefault
+    kind: exec
+    doc: sequential arg=4
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, /* the column's */ DEFAULT)
+
+  - name: InsRowsNull
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRowS(ID:int64, /* typed by the column */ '7')
+      ON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n + 1
+
   - name: InsSelect
     kind: exec
     doc: sequential

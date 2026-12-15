@@ -24,7 +24,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[30]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[31]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -34,7 +34,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([30]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([31]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -161,6 +161,17 @@ type GateRow struct {
 var gateRowChunkPool = sync.Pool{
 	New: func() any {
 		s := make([]GateRow, 0, 256)
+		return &s
+	},
+}
+
+type GateRowS struct {
+	ID int64
+}
+
+var gateRowSChunkPool = sync.Pool{
+	New: func() any {
+		s := make([]GateRowS, 0, 256)
 		return &s
 	},
 }
@@ -1120,6 +1131,244 @@ func (pl *Pipeline) InsOverriding(id int64) *sqlgen.ExecFuture {
 	return (*sqlgen.ExecFuture)(fut)
 }
 
+type paramsInsDefault struct {
+	ID int64
+}
+
+var descInsDefault = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsDefault",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) VALUES ($1, /* the column's */ DEFAULT)",
+	Ungatable: genrt.UngatableInsertValue,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) ", "", ", /* the column's */ DEFAULT", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+	},
+})
+
+func expandInsDefaultParams(dst *[]any, dialect genrt.Dialect, p paramsInsDefault) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsDefaultKey(p paramsInsDefault) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsDefault.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential arg=4
+func (q *Queries) InsDefault(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsDefault{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsDefaultKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsDefaultParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsDefault.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descInsDefault, &in, (*argBuf)...)
+}
+
+// sequential arg=4
+func (pl *Pipeline) InsDefault(id int64) *sqlgen.ExecFuture {
+	p := paramsInsDefault{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsDefaultKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsDefaultParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[7]
+	}
+	fut := pl.p.QueueExec(descInsDefault.StmtID, descInsDefault, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsRowsNull struct {
+	Rows []GateRowS
+}
+
+var descInsRowsNull = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsRowsNull",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertValue,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) ", "", "", "\nON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n + 1"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertTupleValuesOpen},
+		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", /* typed by the column */ '7'"}, NumFields: 1}},
+		{Kind: genrt.SlotInsertTupleValuesClose},
+	},
+	NumTuples: 1,
+})
+
+func expandInsRowsNullParams(dst *[]any, dialect genrt.Dialect, p paramsInsRowsNull) error {
+	_ = dialect
+	_ = p
+	if len(p.Rows) == 0 {
+		return genrt.EmptySliceError("gatepg.InsRowsNull", "Rows")
+	}
+	for i := range p.Rows {
+		*dst = append(*dst, p.Rows[i].ID)
+	}
+	return nil
+}
+
+func computeInsRowsNullKey(p paramsInsRowsNull) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = uint64(len(p.Rows))
+	approxArgs += len(p.Rows) * 1
+	vk := genrt.MakeVariantKey(descInsRowsNull.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsRowsNull(ctx context.Context, rows []GateRowS) (sql.Result, error) {
+	if len(rows) == 0 {
+		return genrt.BatchExecResult{}, nil
+	}
+	totalRows := len(rows)
+	p := paramsInsRowsNull{
+		Rows: rows,
+	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	_, colMask, flagMask, _ := computeInsRowsNullKey(p)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
+	firstChunk := q.cache.PlanBatchChunk(descInsRowsNull.StmtID, colMask, flagMask, totalRows, maxRows, true)
+	var run genrt.ChunkRun
+	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
+		descInsRowsNull, shapeTag, genrt.ChunkCount(totalRows, firstChunk)); err != nil {
+		return nil, err
+	}
+	defer run.Close()
+	for offset := 0; offset < totalRows; {
+		chunkSize := firstChunk
+		if offset > 0 {
+			chunkSize = q.cache.PlanBatchChunk(descInsRowsNull.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+		}
+		chunkRows := rows[offset : offset+chunkSize]
+		chunkP := p
+		chunkP.Rows = chunkRows
+		vk, _, _, approxArgs := computeInsRowsNullKey(chunkP)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		_ = expandInsRowsNullParams(argBuf, sqlDialect, chunkP)
+		var tupleLensBuf [1]int
+		tupleLensBuf[0] = len(chunkP.Rows)
+		in := genrt.RenderInput{
+			ColMask:   colMask,
+			FlagMask:  flagMask,
+			TupleLens: tupleLensBuf[:],
+		}
+		if err := run.Exec(vk, chunkSize, in, argBuf); err != nil {
+			return nil, err
+		}
+		offset += chunkSize
+	}
+	return run.Finish()
+}
+
+// sequential
+func (pl *Pipeline) InsRowsNull(rows []GateRowS) *sqlgen.ExecFuture {
+	if len(rows) == 0 {
+		return (*sqlgen.ExecFuture)(pl.p.QueueExecNoop())
+	}
+	p := paramsInsRowsNull{
+		Rows: rows,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsRowsNullKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsRowsNullParams(argBuf, sqlDialect, p)
+	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{Statement: "InsRowsNull", Package: "gatepg", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
+	}
+	var tupleLensBuf [1]int
+	tupleLensBuf[0] = len(p.Rows)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		TupleLens: tupleLensBuf[:],
+	}
+	fut := pl.p.QueueExec(descInsRowsNull.StmtID, descInsRowsNull, in, vk, nil, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+// InsRowsNullStream runs InsRowsNull over the rows rows pulled from seq, in chunks, and sums the results.
+// seq provides the rows of the collection parameter.
+// An empty seq inserts nothing (a successful no-op).
+//
+// sequential
+func (q *Queries) InsRowsNullStream(ctx context.Context, seq iter.Seq2[GateRowS, error]) (sql.Result, error) {
+	if seq == nil {
+		return nil, sqlgen.ErrNilArgument
+	}
+	chunkCap := genrt.StreamBatchRows
+	chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
+	bufPtr := gateRowSChunkPool.Get().(*[]GateRowS)
+	chunk := (*bufPtr)[:0]
+	defer func() {
+		clear(chunk[:cap(chunk)])
+		*bufPtr = chunk[:0]
+		gateRowSChunkPool.Put(bufPtr)
+	}()
+	var batchRes genrt.BatchExecResult
+	defer genrt.BeginParts(q.txCache, true).End()
+	flushChunk := func() error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		res, err := q.InsRowsNull(ctx, chunk)
+		if err != nil {
+			return err
+		}
+		genrt.AddResult(&batchRes, res)
+		chunk, chunkBytes = chunk[:0], 0
+		return nil
+	}
+	for item, err := range seq {
+		if err != nil {
+			return nil, err
+		}
+		chunk = append(chunk, item)
+		chunkBytes += 1 * genrt.ArgBytes
+		if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
+			if err := flushChunk(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := flushChunk(); err != nil {
+		return nil, err
+	}
+	return batchRes, nil
+}
+
 type paramsInsSelect struct {
 	ID int64
 }
@@ -1168,7 +1417,7 @@ func (q *Queries) InsSelect(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descInsSelect, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descInsSelect, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1185,7 +1434,7 @@ func (pl *Pipeline) InsSelect(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[7]
+		slot = &pl.q.fastSlots[8]
 	}
 	fut := pl.p.QueueExec(descInsSelect.StmtID, descInsSelect, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1241,7 +1490,7 @@ func (q *Queries) InsParenUnionValues(ctx context.Context, id int64) (sql.Result
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsParenUnionValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descInsParenUnionValues, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsParenUnionValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descInsParenUnionValues, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1258,7 +1507,7 @@ func (pl *Pipeline) InsParenUnionValues(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[8]
+		slot = &pl.q.fastSlots[9]
 	}
 	fut := pl.p.QueueExec(descInsParenUnionValues.StmtID, descInsParenUnionValues, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1314,7 +1563,7 @@ func (q *Queries) InsSelectUnionValues(ctx context.Context, id int64) (sql.Resul
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectUnionValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descInsSelectUnionValues, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectUnionValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descInsSelectUnionValues, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1331,7 +1580,7 @@ func (pl *Pipeline) InsSelectUnionValues(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[9]
+		slot = &pl.q.fastSlots[10]
 	}
 	fut := pl.p.QueueExec(descInsSelectUnionValues.StmtID, descInsSelectUnionValues, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1389,7 +1638,7 @@ func (q *Queries) InsValuesUnionSelect(ctx context.Context, id int64) (sql.Resul
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsValuesUnionSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descInsValuesUnionSelect, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsValuesUnionSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descInsValuesUnionSelect, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1406,7 +1655,7 @@ func (pl *Pipeline) InsValuesUnionSelect(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[10]
+		slot = &pl.q.fastSlots[11]
 	}
 	fut := pl.p.QueueExec(descInsValuesUnionSelect.StmtID, descInsValuesUnionSelect, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1460,7 +1709,7 @@ func (q *Queries) InsSelectExcept(ctx context.Context, id int64) (sql.Result, er
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectExcept.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descInsSelectExcept, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectExcept.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descInsSelectExcept, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1477,7 +1726,7 @@ func (pl *Pipeline) InsSelectExcept(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[11]
+		slot = &pl.q.fastSlots[12]
 	}
 	fut := pl.p.QueueExec(descInsSelectExcept.StmtID, descInsSelectExcept, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1531,7 +1780,7 @@ func (q *Queries) InsSelectIntersect(ctx context.Context, id int64) (sql.Result,
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectIntersect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descInsSelectIntersect, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectIntersect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descInsSelectIntersect, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1548,7 +1797,7 @@ func (pl *Pipeline) InsSelectIntersect(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[12]
+		slot = &pl.q.fastSlots[13]
 	}
 	fut := pl.p.QueueExec(descInsSelectIntersect.StmtID, descInsSelectIntersect, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1602,7 +1851,7 @@ func (q *Queries) InsParenValues(ctx context.Context, id int64) (sql.Result, err
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsParenValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descInsParenValues, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsParenValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descInsParenValues, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1619,7 +1868,7 @@ func (pl *Pipeline) InsParenValues(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[13]
+		slot = &pl.q.fastSlots[14]
 	}
 	fut := pl.p.QueueExec(descInsParenValues.StmtID, descInsParenValues, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1673,7 +1922,7 @@ func (q *Queries) InsNestedParen(ctx context.Context, id int64) (sql.Result, err
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsNestedParen.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descInsNestedParen, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsNestedParen.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descInsNestedParen, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1690,7 +1939,7 @@ func (pl *Pipeline) InsNestedParen(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[14]
+		slot = &pl.q.fastSlots[15]
 	}
 	fut := pl.p.QueueExec(descInsNestedParen.StmtID, descInsNestedParen, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1744,7 +1993,7 @@ func (q *Queries) InsWithSelect(ctx context.Context, id int64) (sql.Result, erro
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsWithSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descInsWithSelect, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsWithSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descInsWithSelect, &in, (*argBuf)...)
 }
 
 // sequential
@@ -1761,7 +2010,7 @@ func (pl *Pipeline) InsWithSelect(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[15]
+		slot = &pl.q.fastSlots[16]
 	}
 	fut := pl.p.QueueExec(descInsWithSelect.StmtID, descInsWithSelect, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1816,7 +2065,7 @@ func (q *Queries) InsValuesSubqueryUnion(ctx context.Context, id int64) (sql.Res
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsValuesSubqueryUnion.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descInsValuesSubqueryUnion, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsValuesSubqueryUnion.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descInsValuesSubqueryUnion, &in, (*argBuf)...)
 }
 
 // gated
@@ -1833,7 +2082,7 @@ func (pl *Pipeline) InsValuesSubqueryUnion(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[16]
+		slot = &pl.q.fastSlots[17]
 	}
 	fut := pl.p.QueueExec(descInsValuesSubqueryUnion.StmtID, descInsValuesSubqueryUnion, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1888,7 +2137,7 @@ func (q *Queries) InsCTEValues(ctx context.Context, id int64) (sql.Result, error
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsCTEValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descInsCTEValues, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsCTEValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descInsCTEValues, &in, (*argBuf)...)
 }
 
 // gated
@@ -1905,7 +2154,7 @@ func (pl *Pipeline) InsCTEValues(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[17]
+		slot = &pl.q.fastSlots[18]
 	}
 	fut := pl.p.QueueExec(descInsCTEValues.StmtID, descInsCTEValues, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1960,7 +2209,7 @@ func (q *Queries) UpdWhere(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdWhere.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descUpdWhere, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdWhere.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descUpdWhere, &in, (*argBuf)...)
 }
 
 // gated
@@ -1977,7 +2226,7 @@ func (pl *Pipeline) UpdWhere(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[18]
+		slot = &pl.q.fastSlots[19]
 	}
 	fut := pl.p.QueueExec(descUpdWhere.StmtID, descUpdWhere, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2026,7 +2275,7 @@ func (q *Queries) UpdAll(ctx context.Context) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdAll.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descUpdAll, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdAll.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descUpdAll, &in, (*argBuf)...)
 }
 
 // gated
@@ -2041,7 +2290,7 @@ func (pl *Pipeline) UpdAll() *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[19]
+		slot = &pl.q.fastSlots[20]
 	}
 	fut := pl.p.QueueExec(descUpdAll.StmtID, descUpdAll, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2125,7 +2374,7 @@ func (q *Queries) UpdReturningSeq(ctx context.Context, id int64) iter.Seq2[int64
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdReturning.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descUpdReturning, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdReturning.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descUpdReturning, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -2165,7 +2414,7 @@ func (pl *Pipeline) UpdReturning(id int64) *sqlgen.SliceFuture[int64] {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[20]
+		slot = &pl.q.fastSlots[21]
 	}
 	fut := genrt.QueueSlice(pl.p, descUpdReturning.StmtID, descUpdReturning, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanUpdReturningRow(rs, dst, colMask) },
@@ -2222,7 +2471,7 @@ func (q *Queries) UpdFrom(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdFrom.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descUpdFrom, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdFrom.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descUpdFrom, &in, (*argBuf)...)
 }
 
 // gated
@@ -2239,7 +2488,7 @@ func (pl *Pipeline) UpdFrom(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[21]
+		slot = &pl.q.fastSlots[22]
 	}
 	fut := pl.p.QueueExec(descUpdFrom.StmtID, descUpdFrom, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2294,7 +2543,7 @@ func (q *Queries) UpdFromValues(ctx context.Context, id int64) (sql.Result, erro
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdFromValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descUpdFromValues, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdFromValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[23], sqlDialect, descUpdFromValues, &in, (*argBuf)...)
 }
 
 // gated
@@ -2311,7 +2560,7 @@ func (pl *Pipeline) UpdFromValues(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[22]
+		slot = &pl.q.fastSlots[23]
 	}
 	fut := pl.p.QueueExec(descUpdFromValues.StmtID, descUpdFromValues, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2366,7 +2615,7 @@ func (q *Queries) UpdLiteralsComments(ctx context.Context, id int64) (sql.Result
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdLiteralsComments.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[23], sqlDialect, descUpdLiteralsComments, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdLiteralsComments.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[24], sqlDialect, descUpdLiteralsComments, &in, (*argBuf)...)
 }
 
 // gated
@@ -2383,7 +2632,7 @@ func (pl *Pipeline) UpdLiteralsComments(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[23]
+		slot = &pl.q.fastSlots[24]
 	}
 	fut := pl.p.QueueExec(descUpdLiteralsComments.StmtID, descUpdLiteralsComments, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2438,7 +2687,7 @@ func (q *Queries) DelUsing(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDelUsing.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[24], sqlDialect, descDelUsing, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDelUsing.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[25], sqlDialect, descDelUsing, &in, (*argBuf)...)
 }
 
 // gated arg=2
@@ -2455,7 +2704,7 @@ func (pl *Pipeline) DelUsing(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[24]
+		slot = &pl.q.fastSlots[25]
 	}
 	fut := pl.p.QueueExec(descDelUsing.StmtID, descDelUsing, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2510,7 +2759,7 @@ func (q *Queries) UpdCTE(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdCTE.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[25], sqlDialect, descUpdCTE, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdCTE.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[26], sqlDialect, descUpdCTE, &in, (*argBuf)...)
 }
 
 // gated arg=2
@@ -2527,7 +2776,7 @@ func (pl *Pipeline) UpdCTE(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[25]
+		slot = &pl.q.fastSlots[26]
 	}
 	fut := pl.p.QueueExec(descUpdCTE.StmtID, descUpdCTE, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2582,7 +2831,7 @@ func (q *Queries) UpdCTERecursive(ctx context.Context, id int64) (sql.Result, er
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdCTERecursive.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[26], sqlDialect, descUpdCTERecursive, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdCTERecursive.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[27], sqlDialect, descUpdCTERecursive, &in, (*argBuf)...)
 }
 
 // gated arg=2
@@ -2599,7 +2848,7 @@ func (pl *Pipeline) UpdCTERecursive(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[26]
+		slot = &pl.q.fastSlots[27]
 	}
 	fut := pl.p.QueueExec(descUpdCTERecursive.StmtID, descUpdCTERecursive, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2657,7 +2906,7 @@ func (q *Queries) DataModCTE(ctx context.Context, id int64) (sql.Result, error) 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDataModCTE.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[27], sqlDialect, descDataModCTE, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDataModCTE.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[28], sqlDialect, descDataModCTE, &in, (*argBuf)...)
 }
 
 // sequential
@@ -2674,7 +2923,7 @@ func (pl *Pipeline) DataModCTE(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[27]
+		slot = &pl.q.fastSlots[28]
 	}
 	fut := pl.p.QueueExec(descDataModCTE.StmtID, descDataModCTE, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2727,7 +2976,7 @@ func (q *Queries) Mrg(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descMrg.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[28], sqlDialect, descMrg, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descMrg.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[29], sqlDialect, descMrg, &in, (*argBuf)...)
 }
 
 // sequential
@@ -2744,7 +2993,7 @@ func (pl *Pipeline) Mrg(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[28]
+		slot = &pl.q.fastSlots[29]
 	}
 	fut := pl.p.QueueExec(descMrg.StmtID, descMrg, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2799,7 +3048,7 @@ func (q *Queries) UpdDollarName(ctx context.Context, id int64) (sql.Result, erro
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdDollarName.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[29], sqlDialect, descUpdDollarName, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdDollarName.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[30], sqlDialect, descUpdDollarName, &in, (*argBuf)...)
 }
 
 // gated
@@ -2816,7 +3065,7 @@ func (pl *Pipeline) UpdDollarName(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[29]
+		slot = &pl.q.fastSlots[30]
 	}
 	fut := pl.p.QueueExec(descUpdDollarName.StmtID, descUpdDollarName, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
