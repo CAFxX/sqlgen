@@ -1463,9 +1463,10 @@ var descHandBack = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	SortKeys:    []string{"h.expires_at", "h.public_id"},
 	SortKeyMods: []string{"", ""},
 	DataModCTE:  true,
-	HoistWith:   true, WithSeg: 5, WithEnd: 154, WithMain: 155,
-	Segments: []string{"WITH due AS (\n  SELECT i.id, i.attempted_at FROM payments.intents i\n  WHERE i.tenant_id = ", "\n    AND i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n          'capturing')\n    AND i.expires_at <= ", " AND i.attempted_at <= ", "\n  ORDER BY i.expires_at, i.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF i SKIP LOCKED\n), handed AS (\n  UPDATE payments.intents i SET attempted_at = statement_timestamp()\n  FROM due d\n  WHERE i.tenant_id = ", " AND i.id = d.id\n  RETURNING i.tenant_id, i.public_id, i.status, i.expires_at,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since\n)\nSELECT h.public_id, h.status,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payment', h.public_id)],\n         workflow_id => 'pay:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id\n", "FROM handed h\n", "ORDER BY h.expires_at, h.public_id"},
+	HoistWith:   true, WithSeg: 6, WithEnd: 154, WithMain: 155,
+	Segments: []string{"WITH due AS (\n  SELECT i.id, i.attempted_at FROM payments.intents i\n  WHERE i.tenant_id = ", "\n    AND i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n          'capturing')\n    AND i.expires_at <= ", " AND i.attempted_at <= ", "\n  ORDER BY i.expires_at, i.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF i SKIP LOCKED\n), handed AS (\n  UPDATE payments.intents i\n  SET attempted_at = greatest(statement_timestamp(),\n        CAST(", " AS timestamptz) + interval '1 microsecond')\n  FROM due d\n  WHERE i.tenant_id = ", " AND i.id = d.id\n  RETURNING i.tenant_id, i.public_id, i.status, i.expires_at,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since\n)\nSELECT h.public_id, h.status,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payment', h.public_id)],\n         workflow_id => 'pay:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id\n", "FROM handed h\n", "ORDER BY h.expires_at, h.public_id"},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1486,6 +1487,7 @@ func expandHandBackParams(dst *[]any, dialect genrt.Dialect, p HandBackParams) e
 	*dst = append(*dst, p.Ended)
 	*dst = append(*dst, p.Quiet)
 	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, p.Quiet)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Workflow)
 	*dst = append(*dst, p.Queue)
@@ -2629,9 +2631,10 @@ var descHandBackRefunds = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	SortKeys:    []string{"h.id"},
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
-	HoistWith:   true, WithSeg: 4, WithEnd: 149, WithMain: 150,
-	Segments: []string{"WITH due AS (\n  SELECT r.id, r.attempted_at FROM payments.refunds r\n  WHERE r.tenant_id = ", " AND r.status = 'requested'\n    AND r.attempted_at <= ", "\n  ORDER BY r.attempted_at, r.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF r SKIP LOCKED\n), handed AS (\n  UPDATE payments.refunds r SET attempted_at = statement_timestamp()\n  FROM due d\n  WHERE r.tenant_id = ", " AND r.id = d.id\n  RETURNING r.tenant_id, r.id, r.public_id, r.intent_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since\n)\nSELECT h.public_id, i.public_id AS payment,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'refund', h.public_id)],\n         workflow_id => 'refund:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id\n", "FROM handed h\nJOIN payments.intents i ON i.tenant_id = h.tenant_id AND i.id = h.intent_id\n", "ORDER BY h.id"},
+	HoistWith:   true, WithSeg: 5, WithEnd: 149, WithMain: 150,
+	Segments: []string{"WITH due AS (\n  SELECT r.id, r.attempted_at FROM payments.refunds r\n  WHERE r.tenant_id = ", " AND r.status = 'requested'\n    AND r.attempted_at <= ", "\n  ORDER BY r.attempted_at, r.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF r SKIP LOCKED\n), handed AS (\n  UPDATE payments.refunds r\n  SET attempted_at = greatest(statement_timestamp(),\n        CAST(", " AS timestamptz) + interval '1 microsecond')\n  FROM due d\n  WHERE r.tenant_id = ", " AND r.id = d.id\n  RETURNING r.tenant_id, r.id, r.public_id, r.intent_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since\n)\nSELECT h.public_id, i.public_id AS payment,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'refund', h.public_id)],\n         workflow_id => 'refund:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id\n", "FROM handed h\nJOIN payments.intents i ON i.tenant_id = h.tenant_id AND i.id = h.intent_id\n", "ORDER BY h.id"},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -2650,6 +2653,7 @@ func expandHandBackRefundsParams(dst *[]any, dialect genrt.Dialect, p HandBackRe
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Quiet)
 	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, p.Quiet)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Workflow)
 	*dst = append(*dst, p.Queue)

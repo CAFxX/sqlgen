@@ -207,7 +207,7 @@ func TestAWorkflowToldTheWrongThingChangesNothing(t *testing.T) {
 
 // A work item read back from DBOS's tables that the application did not seal as it is there,
 // changed or sealed for another payment, ends the workflow before anything is asked;
-// reconciliation, which reads the payment, still ends it.
+// reconciliation hands the payment back to a new workflow, which ends it.
 func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)

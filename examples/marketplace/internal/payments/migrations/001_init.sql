@@ -139,19 +139,19 @@ GRANT UPDATE (outcome, reason) ON payments.inbox TO marketplace_app, marketplace
 
 -- What reconciliation reads, across the marketplaces (so no index starts with the tenant but where
 -- it is the key's order) and in a marketplace's scope: the payments not final, by the end of their
--- window, the notifications still disputed, and the declined refunds nobody has resolved; the
--- refunds not ended it reads through refunds_holding. No index holds attempted_at, which every
--- attempt sets: its updates stay heap-only.
+-- window, the notifications still disputed, the declined refunds nobody has resolved, and the
+-- refunds not ended (refunds_unfinished, below). No index holds attempted_at, which every attempt
+-- that records an answer sets, so that its updates can be heap-only.
 CREATE INDEX intents_unfinished ON payments.intents (expires_at, tenant_id, id)
     WHERE status IN ('requires_authorization', 'authorization_pending', 'authorized', 'capturing');
 CREATE INDEX inbox_disputed ON payments.inbox (tenant_id, provider, provider_event_id)
     WHERE outcome = 'rejected';
 CREATE INDEX refunds_declined ON payments.refunds (tenant_id, id)
     WHERE status = 'declined' AND resolution IS NULL;
--- What keeps a suborder's money from being released to its seller (HeldSuborders), and the refunds
--- reconciliation hands back.
+-- What keeps a suborder's money from being released to its seller (HeldSuborders).
 CREATE INDEX refunds_holding ON payments.refunds (tenant_id, suborder_id)
     WHERE status IN ('requested', 'declined');
+CREATE INDEX refunds_unfinished ON payments.refunds (tenant_id, id) WHERE status = 'requested';
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE payments.intents ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,

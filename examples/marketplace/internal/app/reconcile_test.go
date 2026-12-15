@@ -628,7 +628,7 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 		case strings.Contains(s.SQL, "FROM payments.inbox n"):
 			index = "inbox_disputed"
 		case strings.Contains(s.SQL, "JOIN payments.refunds r ON r.attempted_at"):
-			index = "refunds_holding"
+			index = "refunds_unfinished"
 		case strings.Contains(s.SQL, "r.status = 'declined'"):
 			index = "refunds_declined"
 		case strings.Contains(s.SQL, "ORDER BY h.ship_by"):

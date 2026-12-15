@@ -325,7 +325,9 @@ statements:
         LIMIT :limit:int64
         FOR NO KEY UPDATE OF p SKIP LOCKED
       ), handed AS (
-        UPDATE ledger.payouts p SET attempted_at = statement_timestamp()
+        UPDATE ledger.payouts p
+        SET attempted_at = greatest(statement_timestamp(),
+              CAST(:quiet AS timestamptz) + interval '1 microsecond')
         FROM due d
         WHERE p.tenant_id = :tenant_id AND p.id = d.id
         RETURNING p.tenant_id, p.id, p.public_id,

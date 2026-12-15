@@ -1018,9 +1018,10 @@ verifies its item before it asks the provider anything, so an item written anywh
 workflow with nothing asked (`payments.ErrForged`, `TestAForgedWorkItemAsksNothing`); so does an item sealed for
 another payment than the workflow's. A sealed item can still be replayed: what it asks is asked again under the
 payment's idempotency key, so the provider must keep its keys longer than an item can be replayed (the workflow's
-life, at most `Attempts` waits). There is one key at a time: rotating it strands the items of the old one (their
-workflows end in error) until reconciliation hands them back to new workflows; accepted, as a rotation is rare and
-costs only a delay. The workflows of a refund and of a payout carry a work item in the same way, sealed with the same
+life, at most `Attempts` waits, and those of the workflows reconciliation hands the payment back to). There is one
+key at a time: rotating it strands the items of the old one (their workflows end in error) until reconciliation hands
+them back to new workflows; accepted, as a rotation is rare and costs only a delay. The workflows of a refund and of
+a payout carry a work item in the same way, sealed with the same
 key (`payments.RefundItem`, `payments.PayoutItem`: which one, its money, and the payment or the seller it goes to;
 each kind's seal covers its kind, so that none verifies as another's): their first step reads it
 (`app.Payments.BeginRefund`, `BeginPayout`), every later one asks from it without a read, and a forged item, or one of
@@ -1075,10 +1076,13 @@ is safe: what one hands back the others find attempted.
 
 Consequences to know: a payment whose workflow died is looked at only after its window, when the stock's hold has
 ended too, so an authorization that was not yet secured is voided and the sale lost rather than risked. A workflow
-handed something back runs only on a worker whose queue runs. While a provider is away, an attempt that gets no
-answer records none, so its item is handed back once every `Idle` (its first workflow, still waiting, and the new one
-then both repeat the call under the same key). The workflow rows of a retired executor id stay `PENDING`; should the
-id return, they find their payment final and end. Provider settlement against the marketplace's records (money moved
+handed something back runs only on a worker whose queue runs, and a notification wakes only the first workflow of a
+payment: one handed back moves on at its next attempt (`RetryMax` at most). An attempt the provider does not answer
+records nothing, so while a provider is away every open item looks stopped once per `Idle` and is handed back: the
+workflows of an item pile up, one per `Idle` of the outage, all repeating the call under the same key (no money
+moves twice) until it answers, when all but one find the item ended. The workflow rows of a retired executor id
+stay `PENDING`; should the id return, they find their payment final and end. Provider settlement against the
+marketplace's records (money moved
 that no notification and no answer ever told of) is not looked for (stages 5 and 6).
 
 ### 7.11 The payment endpoints
@@ -1135,7 +1139,8 @@ of 7.9 around that step, which carries the item) repeats it until it ends, or re
 a new one.
 Money is returned once because the key is the refund's and a refund is one per cause; the adapter's part is to keep
 that key, and answer a repeat under it as it answered first, for longer than the refund's item can be replayed (its
-workflow's life, at most `Attempts` waits: a workflow that wakes after something else ended the refund asks again).
+workflow's life, at most `Attempts` waits, and theirs it is handed back to: a workflow that wakes after something
+else ended the refund asks again).
 An answer about an ended refund that says otherwise than how it ended (money returned of one recorded declined) is
 `app.ErrUnconfirmed`, logged at Error, never no news. A declined refund returns its reservation, posts nothing and waits
 for a person (7.10): the example has no other way to pay the buyer.

@@ -80,12 +80,12 @@ var ErrForged = errors.New("payments: the work item is not sealed by this applic
 // ItemKey seals work items: the secret is the application's (its configuration), which nothing
 // the database's roles can read derives. One key at a time; its version is in every item it seals,
 // so that a new one makes the items of the old one refused (their workflows end in error, and
-// reconciliation, which reads the payments, takes them on). It prints as ItemKey(redacted).
+// reconciliation hands the payments back to new workflows). It prints as ItemKey(redacted).
 //
 // A sealed item can be replayed: what it asks is asked again, under the payment's idempotency key,
 // so the provider must keep its keys for longer than an item can be replayed (the life of the
-// workflow, at most payflow.Config.Attempts waits), for a replay to repeat an answer and not make
-// a new call.
+// workflow, at most payflow.Config.Attempts waits, and of those reconciliation hands the payment
+// back to), for a replay to repeat an answer and not make a new call.
 type ItemKey struct {
 	version int
 	secret  *[]byte // behind a pointer, so that printing what holds the key prints none of it

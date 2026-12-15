@@ -195,7 +195,8 @@ func TestAFailedPassIsLoggedAndMadeAgain(t *testing.T) {
 	m.overdue(t, id)
 	m.stall(t)
 	asked := m.calls(fakepay.Retrieve, fakepay.Unreachable)
-	m.start(t, nil, m.reconciling(t))
+	// an Idle of over an hour: the new workflow's unanswered attempts do not stop it again
+	m.start(t, nil, m.reconciling(t), func(c *Config) { c.AttemptTimeout = time.Hour })
 	eventually(t, "the new workflow asks again", func() bool { return asked() >= 2 })
 	if got := m.logs.matching("handed back"); len(got) != 1 ||
 		!strings.HasPrefix(got[0], "WARN payflow: a payment is not ended") {

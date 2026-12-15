@@ -106,7 +106,8 @@ CREATE TABLE ledger.payouts (
 GRANT UPDATE (status, updated_at) ON ledger.payouts TO marketplace_app, marketplace_operator;
 GRANT UPDATE (attempted_at) ON ledger.payouts TO marketplace_app;
 -- Also what reconciliation reads, across the marketplaces and in a marketplace's scope. No index
--- holds attempted_at, which every attempt sets: its updates stay heap-only.
+-- holds attempted_at, which every attempt that records an answer sets, so that its updates can be
+-- heap-only.
 CREATE UNIQUE INDEX payouts_one_in_flight ON ledger.payouts (tenant_id, seller_id)
     WHERE status = 'requested';
 

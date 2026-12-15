@@ -214,7 +214,8 @@ statements:
   # that gave up or that DBOS marked failed, one left to an executor that is gone, or none),
   # nothing is read of DBOS. A row another transaction holds is skipped: someone is on it. Each is
   # marked attempted in the statement that enqueues its workflow, so that a concurrent pass, which
-  # skips the row or reads it after this one, finds it attempted since and hands it back no more;
+  # skips the row or reads it after this one, finds it attempted since and hands it back no more
+  # (after :quiet even if the clock went back, so that the caller's pages end);
   # and the workflow's id names the attempt the payment was idle since (in microseconds since the
   # epoch), so that two hand-backs of one stop would still make one workflow, and the next stop
   # another. The input is HandOver's: the workflow begins by reading the payment.
@@ -233,7 +234,9 @@ statements:
         LIMIT :limit:int64
         FOR NO KEY UPDATE OF i SKIP LOCKED
       ), handed AS (
-        UPDATE payments.intents i SET attempted_at = statement_timestamp()
+        UPDATE payments.intents i
+        SET attempted_at = greatest(statement_timestamp(),
+              CAST(:quiet AS timestamptz) + interval '1 microsecond')
         FROM due d
         WHERE i.tenant_id = :tenant_id AND i.id = d.id
         RETURNING i.tenant_id, i.public_id, i.status, i.expires_at,
@@ -419,7 +422,9 @@ statements:
         LIMIT :limit:int64
         FOR NO KEY UPDATE OF r SKIP LOCKED
       ), handed AS (
-        UPDATE payments.refunds r SET attempted_at = statement_timestamp()
+        UPDATE payments.refunds r
+        SET attempted_at = greatest(statement_timestamp(),
+              CAST(:quiet AS timestamptz) + interval '1 microsecond')
         FROM due d
         WHERE r.tenant_id = :tenant_id AND r.id = d.id
         RETURNING r.tenant_id, r.id, r.public_id, r.intent_id,

@@ -1556,9 +1556,10 @@ var descHandBackPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	SortKeys:    []string{"h.id"},
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
-	HoistWith:   true, WithSeg: 4, WithEnd: 136, WithMain: 137,
-	Segments: []string{"WITH due AS (\n  SELECT p.id, p.attempted_at FROM ledger.payouts p\n  WHERE p.tenant_id = ", " AND p.status = 'requested'\n    AND p.attempted_at <= ", "\n  ORDER BY p.attempted_at, p.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF p SKIP LOCKED\n), handed AS (\n  UPDATE ledger.payouts p SET attempted_at = statement_timestamp()\n  FROM due d\n  WHERE p.tenant_id = ", " AND p.id = d.id\n  RETURNING p.tenant_id, p.id, p.public_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since\n)\nSELECT h.public_id,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payout', h.public_id)],\n         workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id\n", "FROM handed h\n", "ORDER BY h.id"},
+	HoistWith:   true, WithSeg: 5, WithEnd: 136, WithMain: 137,
+	Segments: []string{"WITH due AS (\n  SELECT p.id, p.attempted_at FROM ledger.payouts p\n  WHERE p.tenant_id = ", " AND p.status = 'requested'\n    AND p.attempted_at <= ", "\n  ORDER BY p.attempted_at, p.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF p SKIP LOCKED\n), handed AS (\n  UPDATE ledger.payouts p\n  SET attempted_at = greatest(statement_timestamp(),\n        CAST(", " AS timestamptz) + interval '1 microsecond')\n  FROM due d\n  WHERE p.tenant_id = ", " AND p.id = d.id\n  RETURNING p.tenant_id, p.id, p.public_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since\n)\nSELECT h.public_id,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payout', h.public_id)],\n         workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id\n", "FROM handed h\n", "ORDER BY h.id"},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1577,6 +1578,7 @@ func expandHandBackPayoutsParams(dst *[]any, dialect genrt.Dialect, p HandBackPa
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Quiet)
 	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, p.Quiet)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Workflow)
 	*dst = append(*dst, p.Queue)
