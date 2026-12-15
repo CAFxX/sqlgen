@@ -357,12 +357,12 @@ func (q *Queries) GetAccount(ctx context.Context, orgID int64, id int64, selectC
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetAccountKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetAccountParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

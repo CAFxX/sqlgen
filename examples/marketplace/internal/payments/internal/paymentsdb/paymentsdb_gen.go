@@ -474,12 +474,12 @@ func scanObserveRow(scanner interface{ Scan(...any) error }, dst *Seen, colMask 
 func (q *Queries) Observe(ctx context.Context, p ObserveParams) (Seen, error) {
 	var zero Seen
 	vk, colMask, flagMask, approxArgs := computeObserveKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandObserveParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -697,7 +697,7 @@ var descMove = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandMoveParams(dst *[]any, dialect genrt.Dialect, p MoveParams) error {
+func expandMoveParams(dst *[]any, dialect genrt.Dialect, p MoveParams, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Status)
@@ -711,13 +711,14 @@ func expandMoveParams(dst *[]any, dialect genrt.Dialect, p MoveParams) error {
 	for _, v := range p.From {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.From), padLimit)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Kind)
 	*dst = append(*dst, p.Event)
 	return nil
 }
 
-func computeMoveKey(p MoveParams) (genrt.VariantKey, uint64, uint64, int) {
+func computeMoveKey(p MoveParams, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -726,8 +727,8 @@ func computeMoveKey(p MoveParams) (genrt.VariantKey, uint64, uint64, int) {
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 12
 	var d0 uint64
-	d0 = uint64(len(p.From))
-	approxArgs += len(p.From)
+	d0 = uint64(genrt.PadLen(len(p.From), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descMove.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -740,9 +741,9 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 8, 1) {
 		return nil, &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 8, 1)}
 	}
-	_, colMask, flagMask, _ := computeMoveKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 8, 1)
+	_, colMask, flagMask, _ := computeMoveKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descMove.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -758,11 +759,11 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 		chunkRows := p.From[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.From = chunkRows
-		vk, _, _, approxArgs := computeMoveKey(chunkP)
+		vk, _, _, approxArgs := computeMoveKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandMoveParams(argBuf, sqlDialect, chunkP)
+		_ = expandMoveParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.From)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.From), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -777,14 +778,21 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 }
 
 func (pl *Pipeline) Move(p MoveParams) *sqlgen.ExecFuture {
-	vk, colMask, flagMask, approxArgs := computeMoveKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeMoveKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandMoveParams(argBuf, sqlDialect, p)
+	expandErr := expandMoveParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeMoveKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandMoveParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.From) > genrt.MaxRowsPerStatement(sqlDialect, 8, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: len(p.From), Limit: genrt.MaxRowsPerStatement(sqlDialect, 8, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.From)
+	sliceLensBuf[0] = genrt.PadLen(len(p.From), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -952,12 +960,12 @@ func (q *Queries) IntentOf(ctx context.Context, tenantID int64, payment platform
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeIntentOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandIntentOfParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1168,12 +1176,12 @@ func (q *Queries) PaymentAmong(ctx context.Context, tenantID int64, payment plat
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computePaymentAmongKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPaymentAmongParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Orders
 	in := genrt.RenderInput{
@@ -1317,12 +1325,12 @@ func (q *Queries) HandOver(ctx context.Context, workflow string, queue string, v
 		Order:    order,
 	}
 	vk, colMask, flagMask, approxArgs := computeHandOverKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandHandOverParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Order
 	in := genrt.RenderInput{
@@ -1452,12 +1460,12 @@ func (q *Queries) PaymentOf(ctx context.Context, tenantID int64, order sqlgen.Qu
 		Order:    order,
 	}
 	vk, colMask, flagMask, approxArgs := computePaymentOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPaymentOfParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Order
 	in := genrt.RenderInput{
@@ -1639,13 +1647,13 @@ func (q *Queries) EventsOfSeq(ctx context.Context, tenantID int64, payment platf
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeEventsOfKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandEventsOfParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1810,12 +1818,12 @@ func (q *Queries) OpenRefund(ctx context.Context, suborder sqlgen.Query, tenantI
 		Version:   version,
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenRefundKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandOpenRefundParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
 	in := genrt.RenderInput{
@@ -2006,12 +2014,12 @@ func (q *Queries) ReadRefund(ctx context.Context, suborders sqlgen.Query, tenant
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeReadRefundKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandReadRefundParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborders
 	in := genrt.RenderInput{
@@ -2217,10 +2225,10 @@ func scanReceiveRow(scanner interface{ Scan(...any) error }, dst *int32, colMask
 func (q *Queries) Receive(ctx context.Context, p ReceiveParams) (int32, error) {
 	var zero int32
 	vk, colMask, flagMask, approxArgs := computeReceiveKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandReceiveParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2541,12 +2549,12 @@ func (q *Queries) DeliveryOf(ctx context.Context, tenantID int64, provider strin
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeDeliveryOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandDeliveryOfParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2757,13 +2765,13 @@ func (q *Queries) UnfinishedSeq(ctx context.Context, p UnfinishedParams) iter.Se
 	return func(yield func(Unfinished, error) bool) {
 		var zero Unfinished
 		vk, colMask, flagMask, approxArgs := computeUnfinishedKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUnfinishedParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2939,13 +2947,13 @@ func (q *Queries) DisputedSeq(ctx context.Context, p DisputedParams) iter.Seq2[D
 	return func(yield func(Dispute, error) bool) {
 		var zero Dispute
 		vk, colMask, flagMask, approxArgs := computeDisputedKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandDisputedParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -3135,13 +3143,13 @@ func (q *Queries) UnfinishedRefundsSeq(ctx context.Context, p UnfinishedRefundsP
 	return func(yield func(UnfinishedRefund, error) bool) {
 		var zero UnfinishedRefund
 		vk, colMask, flagMask, approxArgs := computeUnfinishedRefundsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUnfinishedRefundsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -3311,13 +3319,13 @@ func (q *Queries) DeclinedRefundsSeq(ctx context.Context, p DeclinedRefundsParam
 	return func(yield func(DeclinedRefund, error) bool) {
 		var zero DeclinedRefund
 		vk, colMask, flagMask, approxArgs := computeDeclinedRefundsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandDeclinedRefundsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,

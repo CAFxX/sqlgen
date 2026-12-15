@@ -305,12 +305,12 @@ func (q *Queries) Open(ctx context.Context, withinSeconds int64, captured sqlgen
 		Suborders:     suborders,
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandOpenParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Captured
 	subsBuf[1] = p.Suborders
@@ -391,7 +391,7 @@ var descStep = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSubs:   1,
 })
 
-func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams) error {
+func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Status)
@@ -411,10 +411,11 @@ func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams) error {
 	for _, v := range p.From {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.From), padLimit)
 	return nil
 }
 
-func computeStepKey(p StepParams) (genrt.VariantKey, uint64, uint64, int) {
+func computeStepKey(p StepParams, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -425,23 +426,30 @@ func computeStepKey(p StepParams) (genrt.VariantKey, uint64, uint64, int) {
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Suborder)
 	var d1 uint64
-	d1 = uint64(len(p.From))
-	approxArgs += len(p.From)
+	d1 = uint64(genrt.PadLen(len(p.From), padLimit))
+	approxArgs += int(d1)
 	vk := genrt.MakeVariantKey(descStep.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
 }
 
 func (q *Queries) Step(ctx context.Context, p StepParams) (sql.Result, error) {
-	vk, colMask, flagMask, approxArgs := computeStepKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeStepKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandStepParams(argBuf, sqlDialect, p); err != nil {
+	if err := expandStepParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return nil, err
+	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeStepKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandStepParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
-	sliceLensBuf[0] = len(p.From)
+	sliceLensBuf[0] = genrt.PadLen(len(p.From), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -452,13 +460,20 @@ func (q *Queries) Step(ctx context.Context, p StepParams) (sql.Result, error) {
 }
 
 func (pl *Pipeline) Step(p StepParams) *sqlgen.ExecFuture {
-	vk, colMask, flagMask, approxArgs := computeStepKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeStepKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandStepParams(argBuf, sqlDialect, p)
+	expandErr := expandStepParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeStepKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandStepParams(argBuf, sqlDialect, p, padLimit)
+	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
-	sliceLensBuf[0] = len(p.From)
+	sliceLensBuf[0] = genrt.PadLen(len(p.From), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -614,12 +629,12 @@ func (q *Queries) ShipmentOf(ctx context.Context, suborder sqlgen.Query, tenantI
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeShipmentOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandShipmentOfParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
 	in := genrt.RenderInput{
@@ -815,13 +830,13 @@ func (q *Queries) OverdueSeq(ctx context.Context, p OverdueParams) iter.Seq2[Ove
 	return func(yield func(Overdue, error) bool) {
 		var zero Overdue
 		vk, colMask, flagMask, approxArgs := computeOverdueKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandOverdueParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Suborders
 		in := genrt.RenderInput{
@@ -968,12 +983,12 @@ func (q *Queries) LockReturnable(ctx context.Context, suborder sqlgen.Query, ten
 		Orders:   orders,
 	}
 	vk, colMask, flagMask, approxArgs := computeLockReturnableKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandLockReturnableParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Suborder
 	subsBuf[1] = p.Orders
@@ -1115,12 +1130,12 @@ func (q *Queries) OpenReturn(ctx context.Context, withinSeconds int64, suborder 
 		TenantID:      tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenReturnKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandOpenReturnParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
 	in := genrt.RenderInput{
@@ -1442,10 +1457,10 @@ func (q *Queries) MarkRestock(ctx context.Context, restock string, tenantID int6
 		Return:   returnParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeMarkRestockKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandMarkRestockParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1724,12 +1739,12 @@ func (q *Queries) ReturnUnder(ctx context.Context, lines []AskedLine, suborder s
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeReturnUnderKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandReturnUnderParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var tupleLensBuf [1]int
 	var subsBuf [2]sqlgen.Query
 	tupleLensBuf[0] = len(p.Lines)
@@ -1906,12 +1921,12 @@ func (q *Queries) ReturnOf(ctx context.Context, tenantID int64, returnParam plat
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeReturnOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandReturnOfParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2089,13 +2104,13 @@ func (q *Queries) OverdueReturnsSeq(ctx context.Context, p OverdueReturnsParams)
 	return func(yield func(OverdueReturn, error) bool) {
 		var zero OverdueReturn
 		vk, colMask, flagMask, approxArgs := computeOverdueReturnsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandOverdueReturnsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2236,12 +2251,12 @@ func (q *Queries) LockReleasable(ctx context.Context, tenantID int64, before *ti
 		Limit:    limit,
 	}
 	vk, colMask, flagMask, approxArgs := computeLockReleasableKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandLockReleasableParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Held
 	in := genrt.RenderInput{
@@ -2388,12 +2403,12 @@ func (q *Queries) Release(ctx context.Context, tenantID int64, locked string, he
 		Held:     held,
 	}
 	vk, colMask, flagMask, approxArgs := computeReleaseKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandReleaseParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Held
 	in := genrt.RenderInput{

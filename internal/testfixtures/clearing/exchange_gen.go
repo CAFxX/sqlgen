@@ -619,9 +619,9 @@ func (q *Queries) ApplyMarginSettlements(ctx context.Context, rows []MarginSettl
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareMarginSettlement(rows[i], rows[j]) })
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 8)
 	_, colMask, flagMask, _ := computeApplyMarginSettlementsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 8)
 	firstChunk := q.cache.PlanBatchChunk(descApplyMarginSettlements.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -884,12 +884,12 @@ func (q *Queries) GetMarginAccount(ctx context.Context, firmID int64, accountID 
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetMarginAccountKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetMarginAccountParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1045,10 +1045,10 @@ func (q *Queries) GetAccountCollateralCents(ctx context.Context, firmID int64, a
 		AccountID: accountID,
 	}
 	vk, colMask, flagMask, approxArgs := computeGetAccountCollateralCentsKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandGetAccountCollateralCentsParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1354,8 +1354,8 @@ func (q *Queries) IngestOrders(ctx context.Context, rows []OrderSubmission, epoc
 	if err := genrt.CheckCols("clearing.IngestOrders", uint64(p.SelectCols), uint64(IngestOrdersColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeIngestOrdersKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 9)
+	_, colMask, flagMask, _ := computeIngestOrdersKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -1403,9 +1403,9 @@ func (q *Queries) IngestOrdersSeq(ctx context.Context, rows []OrderSubmission, e
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareOrderSubmission(rows[i], rows[j]) })
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 9)
 		_, colMask, flagMask, _ := computeIngestOrdersKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 9)
 		firstChunk := q.cache.PlanBatchChunk(descIngestOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -1604,7 +1604,7 @@ var descCancelOrdersByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDesc
 	NumSlices:      1,
 })
 
-func expandCancelOrdersByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsCancelOrdersByIDs) error {
+func expandCancelOrdersByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsCancelOrdersByIDs, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("clearing.CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
@@ -1628,14 +1628,15 @@ func expandCancelOrdersByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsCa
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.OrderIDs), padLimit)
 	return nil
 }
 
 func expandCancelOrdersByIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandCancelOrdersByIDsParams(dst, dialect, params.(paramsCancelOrdersByIDs))
+	return expandCancelOrdersByIDsParams(dst, dialect, params.(paramsCancelOrdersByIDs), genrt.PadListLimit)
 }
 
-func computeCancelOrdersByIDsKey(p paramsCancelOrdersByIDs) (genrt.VariantKey, uint64, uint64, int) {
+func computeCancelOrdersByIDsKey(p paramsCancelOrdersByIDs, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & CancelOrdersByIDsColsAll)
@@ -1648,8 +1649,8 @@ func computeCancelOrdersByIDsKey(p paramsCancelOrdersByIDs) (genrt.VariantKey, u
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = uint64(len(p.OrderIDs))
-	approxArgs += len(p.OrderIDs)
+	d0 = uint64(genrt.PadLen(len(p.OrderIDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descCancelOrdersByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -1706,8 +1707,8 @@ func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID
 	if err := genrt.CheckCols("clearing.CancelOrdersByIDs", uint64(p.SelectCols), uint64(CancelOrdersByIDsColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
+	_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -1757,9 +1758,9 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(orderIDs[i], orderIDs[j]) })
 		}
-		_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
+		_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -1773,10 +1774,10 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 			chunkRows := orderIDs[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.OrderIDs = chunkRows
-			vk, _, _, approxArgs := computeCancelOrdersByIDsKey(chunkP)
+			vk, _, _, approxArgs := computeCancelOrdersByIDsKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
 			if sortedIdx == nil {
-				_ = expandCancelOrdersByIDsParams(argBuf, sqlDialect, chunkP)
+				_ = expandCancelOrdersByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 			} else {
 				*argBuf = append(*argBuf, chunkP.CancelSeq)
 				*argBuf = append(*argBuf, chunkP.FirmID)
@@ -1784,9 +1785,10 @@ func (q *Queries) CancelOrdersByIDsSeq(ctx context.Context, cancelSeq int64, fir
 				for _, k := range idx {
 					*argBuf = append(*argBuf, orderIDs[k])
 				}
+				genrt.PadArgs(argBuf, chunkSize, maxRows)
 			}
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.OrderIDs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.OrderIDs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -1829,14 +1831,21 @@ func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []
 		OrderIDs:   orderIDs,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeCancelOrdersByIDsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCancelOrdersByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandCancelOrdersByIDsParams(argBuf, sqlDialect, p)
+	expandErr := expandCancelOrdersByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCancelOrdersByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandCancelOrdersByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.OrderIDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "CancelOrdersByIDs", Package: "clearing", Items: len(p.OrderIDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.OrderIDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.OrderIDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -2069,13 +2078,13 @@ func (q *Queries) ListOpenOrdersForSymbolSeq(ctx context.Context, symbol string,
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListOpenOrdersForSymbolKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListOpenOrdersForSymbolParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2853,7 +2862,7 @@ var descEligibleAccountsSubquery = genrt.RegisterDescriptor(sqlEngine, &genrt.Qu
 	NumSlices: 1,
 })
 
-func expandEligibleAccountsSubqueryParams(dst *[]any, dialect genrt.Dialect, p paramsEligibleAccountsSubquery) error {
+func expandEligibleAccountsSubqueryParams(dst *[]any, dialect genrt.Dialect, p paramsEligibleAccountsSubquery, padLimit int) error {
 	_ = dialect
 	_ = p
 	if len(p.FirmIDs) == 0 {
@@ -2872,6 +2881,7 @@ func expandEligibleAccountsSubqueryParams(dst *[]any, dialect genrt.Dialect, p p
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.FirmIDs), padLimit)
 	*dst = append(*dst, p.RequiredStatus)
 	if p.blocks&(1<<0) != 0 {
 	}
@@ -2882,10 +2892,10 @@ func expandEligibleAccountsSubqueryParams(dst *[]any, dialect genrt.Dialect, p p
 }
 
 func expandEligibleAccountsSubqueryArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandEligibleAccountsSubqueryParams(dst, dialect, params.(paramsEligibleAccountsSubquery))
+	return expandEligibleAccountsSubqueryParams(dst, dialect, params.(paramsEligibleAccountsSubquery), genrt.PadListLimit)
 }
 
-func computeEligibleAccountsSubqueryKey(p paramsEligibleAccountsSubquery) (genrt.VariantKey, uint64, uint64, int) {
+func computeEligibleAccountsSubqueryKey(p paramsEligibleAccountsSubquery, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
@@ -2894,8 +2904,8 @@ func computeEligibleAccountsSubqueryKey(p paramsEligibleAccountsSubquery) (genrt
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = uint64(len(p.FirmIDs))
-	approxArgs += len(p.FirmIDs)
+	d0 = uint64(genrt.PadLen(len(p.FirmIDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descEligibleAccountsSubquery.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -2909,9 +2919,9 @@ func EligibleAccountsSubqueryQuery(firmIDs []int64, requiredStatus string, opts 
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeEligibleAccountsSubqueryKey(p)
+	_, colMask, flagMask, _ := computeEligibleAccountsSubqueryKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.FirmIDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.FirmIDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -2977,7 +2987,7 @@ var descActiveInstrumentsSubquery = genrt.RegisterDescriptor(sqlEngine, &genrt.Q
 	NumSlices: 1,
 })
 
-func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect genrt.Dialect, p paramsActiveInstrumentsSubquery) error {
+func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect genrt.Dialect, p paramsActiveInstrumentsSubquery, padLimit int) error {
 	_ = dialect
 	_ = p
 	if len(p.AssetClasses) == 0 {
@@ -2996,6 +3006,7 @@ func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect genrt.Dialect, p 
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.AssetClasses), padLimit)
 	if p.blocks&(1<<0) != 0 {
 	}
 	if p.blocks&(1<<1) != 0 {
@@ -3005,10 +3016,10 @@ func expandActiveInstrumentsSubqueryParams(dst *[]any, dialect genrt.Dialect, p 
 }
 
 func expandActiveInstrumentsSubqueryArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandActiveInstrumentsSubqueryParams(dst, dialect, params.(paramsActiveInstrumentsSubquery))
+	return expandActiveInstrumentsSubqueryParams(dst, dialect, params.(paramsActiveInstrumentsSubquery), genrt.PadListLimit)
 }
 
-func computeActiveInstrumentsSubqueryKey(p paramsActiveInstrumentsSubquery) (genrt.VariantKey, uint64, uint64, int) {
+func computeActiveInstrumentsSubqueryKey(p paramsActiveInstrumentsSubquery, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
@@ -3017,8 +3028,8 @@ func computeActiveInstrumentsSubqueryKey(p paramsActiveInstrumentsSubquery) (gen
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = uint64(len(p.AssetClasses))
-	approxArgs += len(p.AssetClasses)
+	d0 = uint64(genrt.PadLen(len(p.AssetClasses), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descActiveInstrumentsSubquery.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -3031,9 +3042,9 @@ func ActiveInstrumentsSubqueryQuery(assetClasses []string, opts ...ActiveInstrum
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeActiveInstrumentsSubqueryKey(p)
+	_, colMask, flagMask, _ := computeActiveInstrumentsSubqueryKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.AssetClasses)
+	sliceLensBuf[0] = genrt.PadLen(len(p.AssetClasses), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3326,7 +3337,7 @@ var descQueryRiskPositionsPage = genrt.RegisterDescriptor(sqlEngine, &genrt.Quer
 	NumSubs:        1,
 })
 
-func expandQueryRiskPositionsPageParams(dst *[]any, dialect genrt.Dialect, p paramsQueryRiskPositionsPage) error {
+func expandQueryRiskPositionsPageParams(dst *[]any, dialect genrt.Dialect, p paramsQueryRiskPositionsPage, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("clearing.QueryRiskPositionsPage", uint64(p.SelectCols), uint64(QueryRiskPositionsPageColsAll)); err != nil {
@@ -3358,6 +3369,7 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect genrt.Dialect, p par
 			}
 			genrt.ReleaseIndices(idxBuf)
 		}
+		genrt.PadArgs(dst, len(p.AccountIDs), padLimit)
 	}
 	if p.blocks&(1<<3) != 0 {
 		*dst = append(*dst, p.MinNotionalCents)
@@ -3375,10 +3387,10 @@ func expandQueryRiskPositionsPageParams(dst *[]any, dialect genrt.Dialect, p par
 }
 
 func expandQueryRiskPositionsPageArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandQueryRiskPositionsPageParams(dst, dialect, params.(paramsQueryRiskPositionsPage))
+	return expandQueryRiskPositionsPageParams(dst, dialect, params.(paramsQueryRiskPositionsPage), genrt.PadListLimit)
 }
 
-func computeQueryRiskPositionsPageKey(p paramsQueryRiskPositionsPage) (genrt.VariantKey, uint64, uint64, int) {
+func computeQueryRiskPositionsPageKey(p paramsQueryRiskPositionsPage, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & QueryRiskPositionsPageColsAll)
@@ -3399,8 +3411,8 @@ func computeQueryRiskPositionsPageKey(p paramsQueryRiskPositionsPage) (genrt.Var
 	d0 = genrt.QueryShapeTag(p.MatchingPositions)
 	var d1 uint64
 	if p.blocks&(1<<2) != 0 {
-		d1 = uint64(len(p.AccountIDs))
-		approxArgs += len(p.AccountIDs)
+		d1 = uint64(genrt.PadLen(len(p.AccountIDs), padLimit))
+		approxArgs += int(d1)
 	}
 	vk := genrt.MakeVariantKey(descQueryRiskPositionsPage.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
@@ -3417,12 +3429,12 @@ func QueryRiskPositionsPageQuery(matchingPositions sqlgen.Query, seek QueryRiskP
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeQueryRiskPositionsPageKey(p)
+	_, colMask, flagMask, _ := computeQueryRiskPositionsPageKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.MatchingPositions
 	if p.blocks&(1<<2) != 0 {
-		sliceLensBuf[0] = len(p.AccountIDs)
+		sliceLensBuf[0] = genrt.PadLen(len(p.AccountIDs), genrt.PadListLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -3517,19 +3529,26 @@ func (q *Queries) QueryRiskPositionsPageSeq(ctx context.Context, matchingPositio
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeQueryRiskPositionsPageKey(p)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeQueryRiskPositionsPageKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandQueryRiskPositionsPageParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandQueryRiskPositionsPageParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeQueryRiskPositionsPageKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandQueryRiskPositionsPageParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.MatchingPositions
 		if p.blocks&(1<<2) != 0 {
-			sliceLensBuf[0] = len(p.AccountIDs)
+			sliceLensBuf[0] = genrt.PadLen(len(p.AccountIDs), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -3573,17 +3592,24 @@ func (pl *Pipeline) QueryRiskPositionsPage(matchingPositions sqlgen.Query, seek 
 		Order:             order,
 		Limit:             limit,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeQueryRiskPositionsPageKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeQueryRiskPositionsPageKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandQueryRiskPositionsPageParams(argBuf, sqlDialect, p)
+		expandErr = expandQueryRiskPositionsPageParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeQueryRiskPositionsPageKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandQueryRiskPositionsPageParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.MatchingPositions
 	if p.blocks&(1<<2) != 0 {
-		sliceLensBuf[0] = len(p.AccountIDs)
+		sliceLensBuf[0] = genrt.PadLen(len(p.AccountIDs), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -3666,7 +3692,7 @@ var descPositionsByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	NumSlices:      1,
 })
 
-func expandPositionsByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsPositionsByIDs) error {
+func expandPositionsByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsPositionsByIDs, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("clearing.PositionsByIDs", uint64(p.SelectCols), uint64(PositionsByIDsColsAll)); err != nil {
@@ -3680,14 +3706,15 @@ func expandPositionsByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsPosit
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	return nil
 }
 
 func expandPositionsByIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandPositionsByIDsParams(dst, dialect, params.(paramsPositionsByIDs))
+	return expandPositionsByIDsParams(dst, dialect, params.(paramsPositionsByIDs), genrt.PadListLimit)
 }
 
-func computePositionsByIDsKey(p paramsPositionsByIDs) (genrt.VariantKey, uint64, uint64, int) {
+func computePositionsByIDsKey(p paramsPositionsByIDs, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & PositionsByIDsColsAll)
@@ -3700,8 +3727,8 @@ func computePositionsByIDsKey(p paramsPositionsByIDs) (genrt.VariantKey, uint64,
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descPositionsByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -3714,9 +3741,9 @@ func PositionsByIDsQuery(ids []int64, opts ...PositionsByIDsOption) sqlgen.Query
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computePositionsByIDsKey(p)
+	_, colMask, flagMask, _ := computePositionsByIDsKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3773,9 +3800,9 @@ func (q *Queries) PositionsByIDs(ctx context.Context, ids []int64, opts ...Posit
 	if err := genrt.CheckCols("clearing.PositionsByIDs", uint64(p.SelectCols), uint64(PositionsByIDsColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computePositionsByIDsKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	_, colMask, flagMask, _ := computePositionsByIDsKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descPositionsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -3791,11 +3818,11 @@ func (q *Queries) PositionsByIDs(ctx context.Context, ids []int64, opts ...Posit
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computePositionsByIDsKey(chunkP)
+		vk, _, _, approxArgs := computePositionsByIDsKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandPositionsByIDsParams(argBuf, sqlDialect, chunkP)
+		_ = expandPositionsByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -3839,9 +3866,9 @@ func (q *Queries) PositionsByIDsSeq(ctx context.Context, ids []int64, opts ...Po
 			yield(zero, err)
 			return
 		}
-		_, colMask, flagMask, _ := computePositionsByIDsKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		_, colMask, flagMask, _ := computePositionsByIDsKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descPositionsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -3855,11 +3882,11 @@ func (q *Queries) PositionsByIDsSeq(ctx context.Context, ids []int64, opts ...Po
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
-			vk, _, _, approxArgs := computePositionsByIDsKey(chunkP)
+			vk, _, _, approxArgs := computePositionsByIDsKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
-			_ = expandPositionsByIDsParams(argBuf, sqlDialect, chunkP)
+			_ = expandPositionsByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.IDs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -3899,17 +3926,24 @@ func (pl *Pipeline) PositionsByIDs(ids []int64, opts ...PositionsByIDsOption) *s
 	p, optErr := newParamsPositionsByIDs(paramsPositionsByIDs{
 		IDs: ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computePositionsByIDsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computePositionsByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandPositionsByIDsParams(argBuf, sqlDialect, p)
+		expandErr = expandPositionsByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computePositionsByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandPositionsByIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "PositionsByIDs", Package: "clearing", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3989,10 +4023,10 @@ func (q *Queries) TotalExchangeEquityCents(ctx context.Context) (int64, error) {
 	var zero int64
 	p := paramsTotalExchangeEquityCents{}
 	vk, colMask, flagMask, approxArgs := computeTotalExchangeEquityCentsKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTotalExchangeEquityCentsParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4102,10 +4136,10 @@ func (q *Queries) TotalNetPositionBySymbol(ctx context.Context, symbol string) (
 		Symbol: symbol,
 	}
 	vk, colMask, flagMask, approxArgs := computeTotalNetPositionBySymbolKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTotalNetPositionBySymbolParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4210,10 +4244,10 @@ func (q *Queries) CountClearingFills(ctx context.Context) (int64, error) {
 	var zero int64
 	p := paramsCountClearingFills{}
 	vk, colMask, flagMask, approxArgs := computeCountClearingFillsKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCountClearingFillsParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4323,10 +4357,10 @@ func (q *Queries) CountComplianceNotices(ctx context.Context, noticeKind string)
 		NoticeKind: noticeKind,
 	}
 	vk, colMask, flagMask, approxArgs := computeCountComplianceNoticesKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCountComplianceNoticesParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
