@@ -2039,7 +2039,7 @@ statements:
       VALUES :Rows:[]ParenTuple((1 + 2), 'x''y', "a""b", ` + "`c``d`" + `, $$tag$$, -- cmt
       /* blk */ ID:int64, Meta:string)
       RETURNING id:int64 -- trailing comment
-      /* block comment before terminator */ ;
+      /* block comment at the end */
   - name: ReuseInlineSliceAndNonValuesTuple
     kind: many
     sql: |
@@ -2163,7 +2163,7 @@ func FuzzParseYAML(f *testing.F) {
 
 // The generated descriptors carry no casts: the server types every placeholder (the runtime asks it where
 // the gated form of a statement needs the types). An INSERT whose gated form cannot keep its meaning is
-// marked UngatableValues: a DEFAULT value on every dialect, a literal among multi-row VALUES on the $N one.
+// marked UngatableInsertValue: a DEFAULT value on every dialect, a literal among multi-row VALUES on the $N one.
 func TestGeneratedDescriptorsMarkInsertsWhoseGatedFormChangesMeaning(t *testing.T) {
 	t.Parallel()
 	const stmts = `
@@ -2191,10 +2191,11 @@ statements:
 		}
 		return string(out)
 	}
-	// marked returns the statements whose descriptor carries UngatableValues.
+	// marked returns the statements whose descriptor carries UngatableInsertValue.
 	marked := func(src string) (names []string) {
 		for _, chunk := range strings.Split(src, "var desc")[1:] {
-			if head, _, _ := strings.Cut(chunk, "Segments:"); strings.Contains(head, "UngatableValues: true") {
+			head, _, _ := strings.Cut(chunk, "Segments:")
+			if strings.Contains(head, "Ungatable: genrt.UngatableInsertValue,") {
 				names = append(names, chunk[:strings.Index(chunk, " ")])
 			}
 		}
@@ -2471,6 +2472,24 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 			"output column \"`abc`\": a quoted name cannot carry a type annotation"},
 		{"bracketed column name", "sqlite", one("SELECT id AS [abc]:int64 FROM t"),
 			`output column "[abc]": a quoted name cannot carry a type annotation`},
+		// One statement per text: several cannot run with parameters (a prepared statement holds one), and the
+		// single-round-trip path gates and wraps the one statement.
+		{"two statements (mysql)", "mysql",
+			"  - name: Q\n    kind: exec\n    sql: UPDATE t SET n = 1 WHERE id = :a:int64; DELETE FROM t\n",
+			"statement Q: ';' is not allowed"},
+		{"two statements (postgres)", "postgres", one("SELECT id:int64 FROM t; DELETE FROM t"), "';' is not allowed"},
+		{"terminating ';' (sqlite)", "sqlite", one("SELECT id:int64 FROM t;"), "';' is not allowed"},
+		{"';' in an optional block", "postgres", one("SELECT id:int64 FROM t {?F: ; DELETE FROM t}"),
+			"';' is not allowed"},
+		{"';' in an executable comment", "mariadb", one("SELECT id:int64 FROM t /*M! ; DELETE FROM t */"),
+			"';' is not allowed, in an executable comment"},
+		{"';' in parentheses", "mysql", one("SELECT id:int64 FROM (SELECT 1 AS id; ) AS x"), "';' is not allowed"},
+		{"';' in a tuple template (mysql)", "mysql", "  - name: Q\n    kind: exec\n    sql: " +
+			"INSERT INTO t (id) VALUES :rows:[]R(A:int64 FROM DUAL; DELETE FROM u; SELECT 1)\n", "';' is not allowed"},
+		{"';' in a tuple template (postgres)", "postgres", "  - name: Q\n    kind: exec\n    sql: " +
+			"INSERT INTO t (id) VALUES :rows:[]R(A:int64; DELETE FROM u)\n", "';' is not allowed"},
+		{"executable comment in a tuple template", "mysql", "  - name: Q\n    kind: exec\n    sql: " +
+			"INSERT INTO t (id, n) VALUES :rows:[]R(A:int64, B:int64 /*!), (99, 99 */)\n", "executable comment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2483,6 +2502,8 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 	// The same shapes that are legitimate must keep generating.
 	for _, tc := range []struct{ name, dialect, stmts string }{
 		{"placeholder-looking text in literals and comments", "postgres", one("SELECT id:int64 FROM t WHERE a = '$1' AND b = \"$2\" -- $3\n      AND c = $$ $4 $$ /* $5 */")},
+		{"';' in literals and comments", "postgres",
+			one("SELECT id:int64 FROM t WHERE a = ';' AND b = \";\" -- ;\n      AND c = $$;$$ /* ; */")},
 		{"? in literals and comments", "mysql", one("SELECT id:int64 FROM t WHERE a = '?' AND b = `?` -- ?\n      AND c = :c:int64 /* ? */")},
 		{"jsonb ? operator on postgres", "postgres", one("SELECT id:int64 FROM t WHERE data ? 'k' AND data ?| array['a']")},
 		{"$1 text on mysql is not a placeholder", "mysql", one("SELECT id:int64 FROM t WHERE cost = '$1'")},

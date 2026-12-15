@@ -1041,11 +1041,11 @@ type paramsFzInsertLit struct {
 }
 
 var descFzInsertLit = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:            "FzInsertLit",
-	Package:         "fzpg",
-	StmtVerb:        genrt.VerbInsert,
-	UngatableValues: true,
-	Segments:        []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
+	Name:      "FzInsertLit",
+	Package:   "fzpg",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertValue,
+	Segments:  []string{"INSERT INTO fz_rows (id, grp, k1, k2, k3, k4, k5, k6, k7, k8, tag, tag2, note)\n", "", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertTupleValuesOpen},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", ", 1, 2, 3, 4, 5, 6, 7, ", ", 'a,)(', NULL"}, NumFields: 4}},
@@ -6071,7 +6071,7 @@ var descFzDeleteRet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Package:      "fzpg",
 	StmtVerb:     genrt.VerbDelete,
 	HasReturning: true,
-	Segments:     []string{"DELETE FROM fz_rows\nWHERE ", "id IN (", ")\n  ", "\n", "RETURNING ", "", ""},
+	Segments:     []string{"DELETE FROM fz_rows\nWHERE ", "id IN (", ")\n  ", "", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotSlice},
@@ -6466,7 +6466,7 @@ var descFzBumpRet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:      "fzpg",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE fz_rows SET k1 = k1 + ", ", k2 = k2 - ", "\nWHERE ", "id IN (", ")\n  ", "\n", "RETURNING ", "", ""},
+	Segments:     []string{"UPDATE fz_rows SET k1 = k1 + ", ", k2 = k2 - ", "\nWHERE ", "id IN (", ")\n  ", "", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},

@@ -38,6 +38,12 @@ func repoConfigs(t *testing.T, f family) []string {
 				// ...), which sqlgen-verify rightly warns about; TestRealEngineServerTypedParams checks it.
 				continue
 			}
+			gate, isGate := map[string]family{"gatemy": famMySQL, "gatepg": famPostgres}[filepath.Dir(file)]
+			if isGate && gate != f {
+				// The gate-shape corpora hold statements other engines of the family refuse on purpose (MySQL 8's row
+				// alias, MERGE); TestRealEngineGatedWriteShapes skips them there.
+				continue
+			}
 			c := parseConfig(t, file)
 			ok := false
 			switch d := c.Dialect; f {
@@ -71,6 +77,7 @@ func verifySchema(t *testing.T, e engine, db *sql.DB) {
 	}
 	ddls := []string{itemsDDL, wide + ")", fzDDL, "CREATE TABLE items (id BIGINT PRIMARY KEY, grp BIGINT NOT NULL, name VARCHAR(64) NOT NULL)"}
 	ddls = append(ddls, ksDDL...)
+	ddls = append(ddls, gateDDL)
 	switch {
 	case e.isPG():
 		ddls = append(ddls, fmt.Sprintf(fwdPgSrcDDL, "sg_fwd_src"), fmt.Sprintf(fwdPgSrcDDL, "sg_fwd_dst"))

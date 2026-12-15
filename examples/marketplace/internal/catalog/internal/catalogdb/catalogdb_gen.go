@@ -441,10 +441,11 @@ type paramsUpsertBrands struct {
 }
 
 var descUpsertBrands = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "UpsertBrands",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.brands (tenant_id, slug, name)\nSELECT ", ", b.slug, b.name\nFROM (VALUES ", ") AS b(slug, name)\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name"},
+	Name:      "UpsertBrands",
+	Package:   "catalogdb",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO catalog.brands (tenant_id, slug, name)\nSELECT ", ", b.slug, b.name\nFROM (VALUES ", ") AS b(slug, name)\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
@@ -748,10 +749,11 @@ type paramsUpsertCategories struct {
 }
 
 var descUpsertCategories = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "UpsertCategories",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)\nSELECT ", ", parent.id, c.slug, c.name, c.position\nFROM (VALUES ", ")\n  AS c(slug, name, parent_slug, position)\nLEFT JOIN catalog.categories parent ON parent.tenant_id = ", "\n  AND parent.slug = c.parent_slug\nWHERE c.parent_slug IS NULL OR parent.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position"},
+	Name:      "UpsertCategories",
+	Package:   "catalogdb",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)\nSELECT ", ", parent.id, c.slug, c.name, c.position\nFROM (VALUES ", ")\n  AS c(slug, name, parent_slug, position)\nLEFT JOIN catalog.categories parent ON parent.tenant_id = ", "\n  AND parent.slug = c.parent_slug\nWHERE c.parent_slug IS NULL OR parent.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", "::text,\n  ", "::integer"}, NumFields: 4}},
@@ -2543,10 +2545,11 @@ type paramsUpsertAttributeDefinitions struct {
 }
 
 var descUpsertAttributeDefinitions = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "UpsertAttributeDefinitions",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type,\n  unit, is_required, is_filterable, position)\nSELECT ", ", c.id, d.key, d.label, d.value_type, d.unit, d.is_required,\n       d.is_filterable, d.position\nFROM (VALUES ", ")\n  AS d(category_slug, key, label, value_type, unit, is_required, is_filterable, position)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = d.category_slug\nON CONFLICT (tenant_id, key) DO UPDATE SET\n  label = EXCLUDED.label, unit = EXCLUDED.unit, is_required = EXCLUDED.is_required,\n  is_filterable = EXCLUDED.is_filterable, position = EXCLUDED.position"},
+	Name:      "UpsertAttributeDefinitions",
+	Package:   "catalogdb",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type,\n  unit, is_required, is_filterable, position)\nSELECT ", ", c.id, d.key, d.label, d.value_type, d.unit, d.is_required,\n       d.is_filterable, d.position\nFROM (VALUES ", ")\n  AS d(category_slug, key, label, value_type, unit, is_required, is_filterable, position)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = d.category_slug\nON CONFLICT (tenant_id, key) DO UPDATE SET\n  label = EXCLUDED.label, unit = EXCLUDED.unit, is_required = EXCLUDED.is_required,\n  is_filterable = EXCLUDED.is_filterable, position = EXCLUDED.position"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", ", ", "::text,\n    ", "::boolean, ", "::boolean, ", "::integer"}, NumFields: 8}},
@@ -2678,10 +2681,11 @@ type paramsUpsertAttributeOptions struct {
 }
 
 var descUpsertAttributeOptions = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "UpsertAttributeOptions",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbInsert,
-	Segments: []string{"INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)\nSELECT ", ", d.id, o.value, o.label, o.position\nFROM (VALUES ", ")\n  AS o(attribute_key, value, label, position)\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = o.attribute_key\nON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label,\n  position = EXCLUDED.position"},
+	Name:      "UpsertAttributeOptions",
+	Package:   "catalogdb",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)\nSELECT ", ", d.id, o.value, o.label, o.position\nFROM (VALUES ", ")\n  AS o(attribute_key, value, label, position)\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = o.attribute_key\nON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label,\n  position = EXCLUDED.position"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n  ", "::integer"}, NumFields: 4}},
@@ -3031,7 +3035,8 @@ var descSetProductAttributes = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryD
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 255, WithMain: 256,
-	Segments: []string{"WITH incoming AS (\n  SELECT p.id AS product_id, d.id AS attribute_id, d.value_type, v.text_value, v.int_value,\n         v.dec_value, v.bool_value, o.id AS option_id\n  FROM (VALUES ", ")\n    AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  JOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\n  LEFT JOIN catalog.attribute_options o ON o.tenant_id = ", "\n    AND o.attribute_id = d.id AND o.value = v.option_value\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id,\n    value_type, text_value, int_value, dec_value, bool_value, option_id)\n  SELECT ", ", i.product_id, i.attribute_id, i.value_type, i.text_value, i.int_value,\n         i.dec_value, i.bool_value, i.option_id\n  FROM incoming i\n  ON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n    value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,\n    int_value = EXCLUDED.int_value,\n    dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,\n    option_id = EXCLUDED.option_id\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, attribute_values)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET attribute_values = catalog.product_sizes.attribute_values + EXCLUDED.attribute_values\n)\nSELECT w.product_id ", "FROM written w", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH incoming AS (\n  SELECT p.id AS product_id, d.id AS attribute_id, d.value_type, v.text_value, v.int_value,\n         v.dec_value, v.bool_value, o.id AS option_id\n  FROM (VALUES ", ")\n    AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  JOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\n  LEFT JOIN catalog.attribute_options o ON o.tenant_id = ", "\n    AND o.attribute_id = d.id AND o.value = v.option_value\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id,\n    value_type, text_value, int_value, dec_value, bool_value, option_id)\n  SELECT ", ", i.product_id, i.attribute_id, i.value_type, i.text_value, i.int_value,\n         i.dec_value, i.bool_value, i.option_id\n  FROM incoming i\n  ON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n    value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,\n    int_value = EXCLUDED.int_value,\n    dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,\n    option_id = EXCLUDED.option_id\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, attribute_values)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET attribute_values = catalog.product_sizes.attribute_values + EXCLUDED.attribute_values\n)\nSELECT w.product_id ", "FROM written w", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"\n      ", ", ", ", ", "::text, ", "::bigint,\n      ", "::numeric,\n      ", "::boolean, ", "::text"}, NumFields: 7}},
 		{Kind: genrt.SlotScalar},
@@ -3921,6 +3926,7 @@ var descImportProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	Package:      "catalogdb",
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
+	Ungatable:    genrt.UngatableInsertRows,
 	Segments:     []string{"INSERT INTO catalog.products (tenant_id, slug, title, description, brand_id, category_id)\nSELECT ", ", p.slug, p.title, p.description, b.id, c.id\nFROM (VALUES ", ")\n  AS p(slug, title, description, brand_slug, category_slug)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = p.category_slug\nLEFT JOIN catalog.brands b ON b.tenant_id = ", " AND b.slug = p.brand_slug\nWHERE p.brand_slug IS NULL OR b.id IS NOT NULL\nORDER BY p.slug\nON CONFLICT (tenant_id, slug) DO UPDATE SET\n  title = EXCLUDED.title, description = EXCLUDED.description, brand_id = EXCLUDED.brand_id,\n  category_id = EXCLUDED.category_id, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -4457,7 +4463,7 @@ var descActivateProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescr
 	Package:      "catalogdb",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"WITH held AS (\n  SELECT d.id FROM catalog.products d\n  WHERE d.tenant_id = ", " AND d.id IN (", ")\n    AND d.status = 'draft'\n  ORDER BY d.id\n  FOR NO KEY UPDATE\n)\nUPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()\nFROM held h\nWHERE ", "p.tenant_id = ", " AND p.id = h.id AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (\n        WITH RECURSIVE up AS (\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n          UNION\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n        SELECT id FROM up)\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))\n", "RETURNING p.id", ""},
+	Segments:     []string{"WITH held AS (\n  SELECT d.id FROM catalog.products d\n  WHERE d.tenant_id = ", " AND d.id IN (", ")\n    AND d.status = 'draft'\n  ORDER BY d.id\n  FOR NO KEY UPDATE\n)\nUPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()\nFROM held h\nWHERE ", "p.tenant_id = ", " AND p.id = h.id AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (\n        WITH RECURSIVE up AS (\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n          UNION\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n        SELECT id FROM up)\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))", "\nRETURNING p.id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSlice},
@@ -4900,7 +4906,8 @@ var descImportVariants = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 231, WithMain: 232,
-	Segments: []string{"WITH incoming AS (\n  SELECT p.id AS product_id, v.sku, v.color, v.size, v.gtin, v.weight_g\n  FROM (VALUES ", ")\n    AS v(product_slug, sku, color, size, gtin, weight_g)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)\n  SELECT ", ", i.product_id, i.sku, i.color, i.size, i.gtin, i.weight_g\n  FROM incoming i\n  ON CONFLICT (tenant_id, sku) DO UPDATE SET\n    color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,\n    weight_g = EXCLUDED.weight_g\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, variants)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET variants = catalog.product_sizes.variants + EXCLUDED.variants\n)\nSELECT w.product_id ", "FROM written w", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH incoming AS (\n  SELECT p.id AS product_id, v.sku, v.color, v.size, v.gtin, v.weight_g\n  FROM (VALUES ", ")\n    AS v(product_slug, sku, color, size, gtin, weight_g)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)\n  SELECT ", ", i.product_id, i.sku, i.color, i.size, i.gtin, i.weight_g\n  FROM incoming i\n  ON CONFLICT (tenant_id, sku) DO UPDATE SET\n    color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,\n    weight_g = EXCLUDED.weight_g\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, variants)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET variants = catalog.product_sizes.variants + EXCLUDED.variants\n)\nSELECT w.product_id ", "FROM written w", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"\n      ", ", ", ", ", "::text, ", "::text,\n      ", "::text, ", "::integer"}, NumFields: 6}},
 		{Kind: genrt.SlotScalar},
@@ -5356,7 +5363,8 @@ var descImportImages = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 225, WithMain: 226,
-	Segments: []string{"WITH incoming AS (\n  SELECT p.id AS product_id, i.url, i.alt, i.position, i.is_primary\n  FROM (VALUES ", ")\n    AS i(product_slug, url, alt, position, is_primary)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = i.product_slug\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)\n  SELECT ", ", i.product_id, i.url, i.alt, i.position, i.is_primary FROM incoming i\n  ON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,\n    alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, images)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET images = catalog.product_sizes.images + EXCLUDED.images\n)\nSELECT w.product_id ", "FROM written w", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH incoming AS (\n  SELECT p.id AS product_id, i.url, i.alt, i.position, i.is_primary\n  FROM (VALUES ", ")\n    AS i(product_slug, url, alt, position, is_primary)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = i.product_slug\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)\n  SELECT ", ", i.product_id, i.url, i.alt, i.position, i.is_primary FROM incoming i\n  ON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,\n    alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, images)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET images = catalog.product_sizes.images + EXCLUDED.images\n)\nSELECT w.product_id ", "FROM written w", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"\n      ", ", ", ", ", ", ", "::integer,\n      ", "::boolean"}, NumFields: 5}},
 		{Kind: genrt.SlotScalar},
@@ -5802,7 +5810,8 @@ var descImportRelations = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 255, WithMain: 256,
-	Segments: []string{"WITH incoming AS (\n  SELECT CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN LEAST(f.id, t.id) ELSE f.id END AS from_product_id,\n         CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN GREATEST(f.id, t.id) ELSE t.id END AS to_product_id,\n         r.relation, r.quantity\n  FROM (VALUES ", ")\n    AS r(from_slug, to_slug, relation, quantity)\n  JOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\n  JOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\n  WHERE r.relation <> 'part_of_bundle' OR f.id = ANY(CAST(", " AS bigint[]))\n), written AS (\n  INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,\n    relation, quantity)\n  SELECT ", ", i.from_product_id, i.to_product_id, i.relation, i.quantity\n  FROM incoming i\n  ON CONFLICT DO NOTHING\n  RETURNING from_product_id, relation\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, bundles)\n  SELECT ", ", w.from_product_id, count(*) FROM written w\n  WHERE w.relation = 'part_of_bundle'\n  GROUP BY w.from_product_id ORDER BY w.from_product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET bundles = catalog.product_sizes.bundles + EXCLUDED.bundles\n)\nSELECT w.from_product_id AS product_id ", "FROM written w", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH incoming AS (\n  SELECT CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN LEAST(f.id, t.id) ELSE f.id END AS from_product_id,\n         CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN GREATEST(f.id, t.id) ELSE t.id END AS to_product_id,\n         r.relation, r.quantity\n  FROM (VALUES ", ")\n    AS r(from_slug, to_slug, relation, quantity)\n  JOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\n  JOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\n  WHERE r.relation <> 'part_of_bundle' OR f.id = ANY(CAST(", " AS bigint[]))\n), written AS (\n  INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,\n    relation, quantity)\n  SELECT ", ", i.from_product_id, i.to_product_id, i.relation, i.quantity\n  FROM incoming i\n  ON CONFLICT DO NOTHING\n  RETURNING from_product_id, relation\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, bundles)\n  SELECT ", ", w.from_product_id, count(*) FROM written w\n  WHERE w.relation = 'part_of_bundle'\n  GROUP BY w.from_product_id ORDER BY w.from_product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET bundles = catalog.product_sizes.bundles + EXCLUDED.bundles\n)\nSELECT w.from_product_id AS product_id ", "FROM written w", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n    ", "::integer"}, NumFields: 4}},
 		{Kind: genrt.SlotScalar},

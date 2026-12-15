@@ -94,7 +94,7 @@ func startsClauseEnd(lx sqlLexer, blk *parsedBlock, k int, canEnd bool) bool {
 		return sl.Kind == genrt.SlotOptBlock && sl.Inner != nil && startsClauseEnd(lx, sl.Inner, 0, false)
 	}
 	toks, _, _ := lexSQLAt(lx, blk.Segments[k], 0)
-	return len(toks) > 0 && (sortClauseEnd[toks[0].low] || blk.Segments[k][toks[0].start] == ';')
+	return len(toks) > 0 && sortClauseEnd[toks[0].low]
 }
 
 // sortKeys derives the sort keys of an ordered SELECT (see genrt.QueryDescriptor.SortKeys): for a
@@ -140,7 +140,7 @@ func (p *stmtParser) sortKeys() (keys, mods []string) {
 			stop := len(seg)
 			terminated := false
 			for _, t := range toks[j+2:] {
-				if t.depth == 0 && (sortClauseEnd[t.low] || seg[t.start] == ';') {
+				if t.depth == 0 && sortClauseEnd[t.low] {
 					stop, terminated = t.start, true
 					break
 				}

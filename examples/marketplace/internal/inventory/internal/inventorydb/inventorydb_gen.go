@@ -246,10 +246,11 @@ type paramsEnsureItems struct {
 }
 
 var descEnsureItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "EnsureItems",
-	Package:  "inventorydb",
-	StmtVerb: genrt.VerbInsert,
-	Segments: []string{"INSERT INTO inventory.stock_items (tenant_id, variant_id, seller_id)\nSELECT ", ", l.variant_id, l.seller_id\nFROM (VALUES ", ")\n  AS l(variant_id, seller_id, quantity)\nORDER BY l.variant_id, l.seller_id\nON CONFLICT (tenant_id, variant_id, seller_id) DO NOTHING"},
+	Name:      "EnsureItems",
+	Package:   "inventorydb",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO inventory.stock_items (tenant_id, variant_id, seller_id)\nSELECT ", ", l.variant_id, l.seller_id\nFROM (VALUES ", ")\n  AS l(variant_id, seller_id, quantity)\nORDER BY l.variant_id, l.seller_id\nON CONFLICT (tenant_id, variant_id, seller_id) DO NOTHING"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint,\n    ", "::bigint"}, NumFields: 3}},
@@ -567,7 +568,8 @@ var descReceive = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 125, WithMain: 126,
-	Segments: []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, ", "\n  FROM (", ") AS l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, ", "\n  FROM (", ") AS l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -665,7 +667,8 @@ var descAdjust = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	DataModCTE:   true,
 	HoistWith:    true, WithSeg: 8, WithEnd: 18, WithMain: 19,
 	StaticSQL: "WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = $1 AND s.variant_id = $2\n    AND s.seller_id = $3 AND s.on_hand + $4 >= 0\n    AND s.reserved <= s.on_hand + $5 + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT $6, t.id, 'adjustment', $7, 0, $8\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + $9, updated_at = now()\nFROM target t\nWHERE s.tenant_id = $10 AND s.id = t.id\nRETURNING s.id",
-	Segments:  []string{"WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.variant_id = ", "\n    AND s.seller_id = ", " AND s.on_hand + ", " >= 0\n    AND s.reserved <= s.on_hand + ", " + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", t.id, 'adjustment', ", ", 0, ", "\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + ", ", updated_at = now()\nFROM target t\nWHERE ", "s.tenant_id = ", " AND s.id = t.id\n", "RETURNING s.id", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH target AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.variant_id = ", "\n    AND s.seller_id = ", " AND s.on_hand + ", " >= 0\n    AND s.reserved <= s.on_hand + ", " + s.backorder_limit\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", t.id, 'adjustment', ", ", 0, ", "\n  FROM target t\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + ", ", updated_at = now()\nFROM target t\nWHERE ", "s.tenant_id = ", " AND s.id = t.id", "\nRETURNING s.id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -798,7 +801,7 @@ var descSetBackorderLimit = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDesc
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
 	StaticSQL:    "UPDATE inventory.stock_items s SET backorder_limit = $1,\n  updated_at = now()\nWHERE s.tenant_id = $2 AND s.variant_id = $3\n  AND s.seller_id = $4\n  AND s.reserved <= s.on_hand + $5\nRETURNING s.id",
-	Segments:     []string{"UPDATE inventory.stock_items s SET backorder_limit = ", ",\n  updated_at = now()\nWHERE ", "s.tenant_id = ", " AND s.variant_id = ", "\n  AND s.seller_id = ", "\n  AND s.reserved <= s.on_hand + ", "\n", "RETURNING s.id", ""},
+	Segments:     []string{"UPDATE inventory.stock_items s SET backorder_limit = ", ",\n  updated_at = now()\nWHERE ", "s.tenant_id = ", " AND s.variant_id = ", "\n  AND s.seller_id = ", "\n  AND s.reserved <= s.on_hand + ", "", "\nRETURNING s.id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotBranchGuardOpen},
@@ -1141,7 +1144,8 @@ var descReserve = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 8, WithEnd: 29, WithMain: 30,
-	Segments: []string{"WITH lines AS MATERIALIZED (\n  SELECT l.variant_id, l.seller_id, l.quantity FROM (", ") AS l\n  LIMIT ", "\n), held AS (\n  INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder,\n    created_at, expires_at)\n  SELECT ", ", s.id, l.quantity, ", ", statement_timestamp(),\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM lines l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  WHERE s.reserved + l.quantity <= s.on_hand + s.backorder_limit\n  ORDER BY s.id\n  RETURNING id, stock_item_id, quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", h.stock_item_id, 'reserve', 0, h.quantity, h.id FROM held h\n  ORDER BY h.stock_item_id\n), balance AS (\n  UPDATE inventory.stock_items s SET reserved = s.reserved + h.quantity, updated_at = now()\n  FROM held h\n  WHERE s.tenant_id = ", " AND s.id = h.stock_item_id\n)\nSELECT count(*) AS reserved ", "FROM held HAVING ", "count(*) = (SELECT count(*) FROM lines)", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH lines AS MATERIALIZED (\n  SELECT l.variant_id, l.seller_id, l.quantity FROM (", ") AS l\n  LIMIT ", "\n), held AS (\n  INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder,\n    created_at, expires_at)\n  SELECT ", ", s.id, l.quantity, ", ", statement_timestamp(),\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM lines l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  WHERE s.reserved + l.quantity <= s.on_hand + s.backorder_limit\n  ORDER BY s.id\n  RETURNING id, stock_item_id, quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", h.stock_item_id, 'reserve', 0, h.quantity, h.id FROM held h\n  ORDER BY h.stock_item_id\n), balance AS (\n  UPDATE inventory.stock_items s SET reserved = s.reserved + h.quantity, updated_at = now()\n  FROM held h\n  WHERE s.tenant_id = ", " AND s.id = h.stock_item_id\n)\nSELECT count(*) AS reserved ", "FROM held HAVING ", "count(*) = (SELECT count(*) FROM lines)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
@@ -1826,6 +1830,7 @@ var descConfirm = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 30, WithMain: 31,
 	StaticSQL: "WITH confirmed AS (\n  UPDATE inventory.reservations r SET status = 'confirmed'\n  WHERE r.tenant_id = $1 AND r.status = 'active'\n    AND r.expires_at > statement_timestamp()\n    AND r.id = ANY(CAST($2 AS bigint[]))\n  RETURNING 1\n)\nSELECT count(*) AS confirmed FROM confirmed\nHAVING count(*) = $3 AND count(*) BETWEEN 1 AND $4",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH confirmed AS (\n  UPDATE inventory.reservations r SET status = 'confirmed'\n  WHERE r.tenant_id = ", " AND r.status = 'active'\n    AND r.expires_at > statement_timestamp()\n    AND r.id = ANY(CAST(", " AS bigint[]))\n  RETURNING 1\n)\nSELECT count(*) AS confirmed ", "FROM confirmed\nHAVING ", "count(*) = ", " AND count(*) BETWEEN 1 AND ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -1970,6 +1975,7 @@ var descSettle = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 10, WithEnd: 29, WithMain: 30,
 	StaticSQL: "WITH ended AS (\n  UPDATE inventory.reservations r SET status = $1,\n    settled_at = statement_timestamp()\n  WHERE r.tenant_id = $2 AND r.status IN ('active', 'confirmed')\n    AND r.id = ANY(CAST($3 AS bigint[]))\n    AND ($4 <> 'expired' OR r.status = 'active')\n    AND ($5 <> 'committed'\n      OR (r.status = 'confirmed' OR r.expires_at > statement_timestamp()) AND EXISTS (\n        SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id\n          AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))\n  RETURNING r.id, r.stock_item_id, r.quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT $6, e.stock_item_id,\n         CASE $7 WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'\n           ELSE 'expire' END,\n         CASE WHEN $8 = 'committed' THEN -e.quantity ELSE 0 END, -e.quantity, e.id\n  FROM ended e\n  ORDER BY e.stock_item_id, e.id\n), balance AS (\n  UPDATE inventory.stock_items s\n  SET on_hand = s.on_hand - CASE WHEN $9 = 'committed' THEN t.quantity ELSE 0 END,\n      reserved = s.reserved - t.quantity, updated_at = now()\n  FROM (SELECT e.stock_item_id, sum(e.quantity)::bigint AS quantity FROM ended e\n        GROUP BY e.stock_item_id) AS t\n  WHERE s.tenant_id = $10 AND s.id = t.stock_item_id\n)\nSELECT e.id FROM ended e",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH ended AS (\n  UPDATE inventory.reservations r SET status = ", ",\n    settled_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.status IN ('active', 'confirmed')\n    AND r.id = ANY(CAST(", " AS bigint[]))\n    AND (", " <> 'expired' OR r.status = 'active')\n    AND (", " <> 'committed'\n      OR (r.status = 'confirmed' OR r.expires_at > statement_timestamp()) AND EXISTS (\n        SELECT 1 FROM inventory.stock_items s WHERE s.tenant_id = r.tenant_id\n          AND s.id = r.stock_item_id AND s.on_hand >= r.quantity))\n  RETURNING r.id, r.stock_item_id, r.quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", e.stock_item_id,\n         CASE ", " WHEN 'committed' THEN 'ship' WHEN 'released' THEN 'release'\n           ELSE 'expire' END,\n         CASE WHEN ", " = 'committed' THEN -e.quantity ELSE 0 END, -e.quantity, e.id\n  FROM ended e\n  ORDER BY e.stock_item_id, e.id\n), balance AS (\n  UPDATE inventory.stock_items s\n  SET on_hand = s.on_hand - CASE WHEN ", " = 'committed' THEN t.quantity ELSE 0 END,\n      reserved = s.reserved - t.quantity, updated_at = now()\n  FROM (SELECT e.stock_item_id, sum(e.quantity)::bigint AS quantity FROM ended e\n        GROUP BY e.stock_item_id) AS t\n  WHERE s.tenant_id = ", " AND s.id = t.stock_item_id\n)\nSELECT e.id ", "FROM ended e", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},

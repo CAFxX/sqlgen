@@ -206,6 +206,7 @@ var descInsReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 18, WithMain: 19,
 	StaticSQL: "WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ($1, $2) RETURNING id, k)\nSELECT id, k FROM ins",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES (", ", ", ") RETURNING id, k)\nSELECT ", " ", "FROM ins", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -376,6 +377,7 @@ var descInsThenLog = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	DataModCTE:   true,
 	HoistWith:    true, WithSeg: 2, WithEnd: 15, WithMain: 16,
 	StaticSQL: "WITH a AS (INSERT INTO sg_cte_a (id, k) VALUES ($1, $2) RETURNING id)\nINSERT INTO sg_cte_b (id, note) SELECT id, $3 FROM a RETURNING id",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH a AS (INSERT INTO sg_cte_a (id, k) VALUES (", ", ", ") RETURNING id)\nINSERT INTO sg_cte_b (id, note) SELECT id, ", " FROM a RETURNING id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -487,6 +489,7 @@ var descMoveRows = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 1, WithEnd: 17, WithMain: 18,
 	StaticSQL: "WITH d AS (DELETE FROM sg_cte_a WHERE id < $1 RETURNING id, k)\nINSERT INTO sg_cte_b (id, note) SELECT id + 1000, k FROM d",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH d AS (DELETE FROM sg_cte_a WHERE id < ", " RETURNING id, k)\nINSERT INTO sg_cte_b (id, note) SELECT id + 1000, k FROM d"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -561,6 +564,7 @@ var descRecursiveIns = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	DataModCTE:  true,
 	HoistWith:   true, WithSeg: 2, WithEnd: 81, WithMain: 82,
 	StaticSQL: "WITH RECURSIVE r(n) AS (SELECT CAST($1 AS bigint) UNION ALL SELECT n + 1 FROM r WHERE n < $2),\n  ins AS (INSERT INTO sg_cte_a (id, k) SELECT n, 'r' || n FROM r RETURNING id)\nSELECT id FROM ins ORDER BY id",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH RECURSIVE r(n) AS (SELECT CAST(", " AS bigint) UNION ALL SELECT n + 1 FROM r WHERE n < ", "),\n  ins AS (INSERT INTO sg_cte_a (id, k) SELECT n, 'r' || n FROM r RETURNING id)\nSELECT id ", "FROM ins ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -714,6 +718,7 @@ var descMatIns = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 18, WithMain: 19,
 	StaticSQL: "WITH ins(new_id, new_k) AS MATERIALIZED (INSERT INTO sg_cte_a (id, k) VALUES ($1, $2) RETURNING id, k)\nSELECT new_id, new_k FROM ins",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH ins(new_id, new_k) AS MATERIALIZED (INSERT INTO sg_cte_a (id, k) VALUES (", ", ", ") RETURNING id, k)\nSELECT ", " ", "FROM ins", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -880,7 +885,8 @@ var descDeleteIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 1, WithEnd: 15, WithMain: 16,
-	Segments: []string{"WITH d AS (DELETE FROM sg_cte_a WHERE id IN (", ") RETURNING id)\nUPDATE sg_cte_b SET note = 'gone' WHERE ", "id IN (SELECT id FROM d)", ""},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH d AS (DELETE FROM sg_cte_a WHERE id IN (", ") RETURNING id)\nUPDATE sg_cte_b SET note = 'gone' WHERE ", "id IN (SELECT id FROM d)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSlice},
 		{Kind: genrt.SlotBranchGuardOpen},
@@ -1016,7 +1022,8 @@ var descInsRows = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
 	HoistWith:   true, WithSeg: 1, WithEnd: 14, WithMain: 15,
-	Segments: []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id)\nSELECT id ", "FROM ins ", "ORDER BY id"},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id)\nSELECT id ", "FROM ins ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: genrt.SlotColPreds},
@@ -1243,6 +1250,7 @@ var descLexing = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 15, WithMain: 34,
 	StaticSQL: "/* WITH x AS (DELETE FROM sg_cte_a) */ WITH -- ) , nope\n  ins AS (INSERT INTO sg_cte_a (id, k) VALUES ($1, ') SELECT (' || $2) RETURNING id) /* ; */ -- tail )\nSELECT id FROM ins",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"/* WITH x AS (DELETE FROM sg_cte_a) */ WITH -- ) , nope\n  ins AS (INSERT INTO sg_cte_a (id, k) VALUES (", ", ') SELECT (' || ", ") RETURNING id) /* ; */ -- tail )\nSELECT id ", "FROM ins", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -1397,7 +1405,8 @@ var descInsOrdered = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	SortKeyMods: []string{"DESC", ""},
 	DataModCTE:  true,
 	HoistWith:   true, WithSeg: 1, WithEnd: 17, WithMain: 18,
-	Segments: []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id, k)\nSELECT ", " ", "FROM ins ", "ORDER BY k DESC, id"},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id, k)\nSELECT ", " ", "FROM ins ", "ORDER BY k DESC, id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: genrt.SlotSelectCols},
@@ -1683,7 +1692,8 @@ var descInsFiltered = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
 	HoistWith:   true, WithSeg: 1, WithEnd: 14, WithMain: 15,
-	Segments: []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id)\nSELECT id ", "FROM ins WHERE true ", " ", "ORDER BY id"},
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id)\nSELECT id ", "FROM ins WHERE true ", " ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: genrt.SlotColPreds},
@@ -2234,6 +2244,7 @@ var descInsOne = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 15, WithMain: 16,
 	StaticSQL: "WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ($1, $2) RETURNING id)\nSELECT id FROM ins",
+	Ungatable: genrt.UngatableDataModCTE,
 	Segments:  []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES (", ", ", ") RETURNING id)\nSELECT id ", "FROM ins", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},

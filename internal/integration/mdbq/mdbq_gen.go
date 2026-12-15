@@ -4680,7 +4680,7 @@ var descDeleteReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	Package:      "mdbq",
 	StmtVerb:     genrt.VerbDelete,
 	HasReturning: true,
-	Segments:     []string{"DELETE FROM sg_items WHERE ", "id IN (", ")\n", "RETURNING ", "", ""},
+	Segments:     []string{"DELETE FROM sg_items WHERE ", "id IN (", ")", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotSlice},
@@ -5049,7 +5049,7 @@ var descDeleteOneReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDes
 	StmtVerb:     genrt.VerbDelete,
 	HasReturning: true,
 	StaticSQL:    "DELETE FROM sg_items WHERE id = ?\nRETURNING id, score",
-	Segments:     []string{"DELETE FROM sg_items WHERE ", "id = ", "\n", "RETURNING ", "", ""},
+	Segments:     []string{"DELETE FROM sg_items WHERE ", "id = ", "", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
@@ -7773,6 +7773,7 @@ var descFwdAutoInsertTwo = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescr
 	Package:   "mdbq",
 	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_fwd_auto (v) VALUES (?), (?)",
+	Ungatable: genrt.UngatableInsertRows,
 	Segments:  []string{"INSERT INTO sg_fwd_auto (v) VALUES (", "), (", ")"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -7920,6 +7921,7 @@ var descFwdAutoReplace = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	Name:      "FwdAutoReplace",
 	Package:   "mdbq",
 	StaticSQL: "REPLACE INTO sg_fwd_auto (id, v) VALUES (?, ?)",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"REPLACE INTO sg_fwd_auto (id, v) VALUES (", ", ", ")"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},

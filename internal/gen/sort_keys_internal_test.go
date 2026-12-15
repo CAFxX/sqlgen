@@ -38,7 +38,6 @@ func TestSortKeys(t *testing.T) {
 		// parentheses around a slot, a subquery, a WITHIN GROUP's ORDER BY: depth is tracked
 		{"SELECT id:int64 FROM t WHERE id IN (:IDs:[]int64) AND x = (SELECT max(y) FROM u ORDER BY 1 LIMIT 1) ORDER BY id", l("id"), l("")},
 		{"SELECT id:int64 FROM t ORDER BY id {?Lim: LIMIT :N:int64}", l("id"), l("")},
-		{"SELECT id:int64 FROM t ORDER BY id;", l("id"), l("")},
 		{"SELECT id:int64 FROM t ORDER BY `id` DESC", l("id"), l("DESC")},
 		{"SELECT id:int64, score:int64 FROM t ORDER BY :Sort:sqlgen.Order(score, id) {?Lim: LIMIT :N:int64}", l("score", "id"), none},
 		{"SELECT id:int64, score:int64 FROM t ORDER BY :Sort:sqlgen.Order(score, id) LIMIT :N:int64", l("score", "id"), none},

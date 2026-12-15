@@ -1426,10 +1426,11 @@ type paramsGrantPermissions struct {
 }
 
 var descGrantPermissions = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "GrantPermissions",
-	Package:  "tenantsdb",
-	StmtVerb: genrt.VerbInsert,
-	Segments: []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key,\n  permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
+	Name:      "GrantPermissions",
+	Package:   "tenantsdb",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key,\n  permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
@@ -1561,6 +1562,7 @@ var descAddMember = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:   "tenantsdb",
 	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT $1, $2, $3, r.id\nFROM tenants.roles r\nWHERE r.tenant_id = $4 AND r.key = $5\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id",
+	Ungatable: genrt.UngatableInsertRows,
 	Segments:  []string{"INSERT INTO tenants.memberships (tenant_id, organization_id, user_id, role_id)\nSELECT ", ", ", ", ", ", r.id\nFROM tenants.roles r\nWHERE r.tenant_id = ", " AND r.key = ", "\nON CONFLICT (tenant_id, organization_id, user_id) DO UPDATE SET role_id = EXCLUDED.role_id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},

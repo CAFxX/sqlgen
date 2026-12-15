@@ -777,6 +777,8 @@ type compiledStmt struct {
 	Dollar bool
 	// With: the top-level WITH clause of a statement generated for PostgreSQL or CockroachDB (see analyzeWith).
 	With withSplit
+	// ungatable: why the parser found no sound place for the statement's gates (see gateShape).
+	ungatable genrt.Ungatable
 
 	Root           parsedBlock
 	SelectColExprs []string
@@ -930,7 +932,7 @@ func isEndOfProjectionItem(lx sqlLexer, span string, pos int) bool {
 		}
 		break
 	}
-	if i >= len(span) || span[i] == ',' || span[i] == ';' {
+	if i >= len(span) || span[i] == ',' {
 		return true
 	}
 	if isIdentStartByte(span[i]) {
@@ -1085,6 +1087,11 @@ func parseTupleBody(lx sqlLexer, structName, body string) (*tupleStructDef, erro
 		if end, kind, err := lx.token(body, i); err != nil {
 			return nil, fmt.Errorf("tuple body: %w", err)
 		} else if kind != tokNone {
+			if kind == tokComment && lx.fam == lexMySQL && body[i] == '/' {
+				if _, runs := mysqlExecutableBody(body[i+2 : end-2]); runs && body[i+2] != '+' {
+					return nil, fmt.Errorf("tuple %s: an executable comment (/*! ... */) is not allowed in a tuple template: it is SQL the rows' placement does not read", structName)
+				}
+			}
 			seg = append(seg, body[i:end]...)
 			if kind == tokComment && body[i] != '/' && end == len(body) {
 				// A line comment is copied verbatim (SPEC 4.1) and always terminated, so a comment at the very
@@ -1093,6 +1100,9 @@ func parseTupleBody(lx sqlLexer, structName, body string) (*tupleStructDef, erro
 			}
 			i = end
 			continue
+		}
+		if ch == ';' {
+			return nil, fmt.Errorf("tuple %s: ';' is not allowed in a tuple template: a statement is one SQL statement", structName)
 		}
 		if ch == ':' && i+1 < len(body) && (body[i+1] == ':' || body[i+1] == '=') {
 			seg = append(seg, body[i:i+2]...)
@@ -1191,8 +1201,16 @@ type stmtParser struct {
 	seenMainSel  bool
 	inProjection bool
 
+	// The gates of a write (genrt.Ungatable): verbKnown once the statement's verb is decided, inWithList while
+	// the leading WITH list (the only words before the verb) is read; hasTopWhere / needBranchGuardClose place an
+	// UPDATE's or DELETE's gates in its WHERE; pastRowList once an INSERT is past the place of its VALUES row list
+	// (the list was read, or the rows come from SELECT, SET, TABLE or DEFAULT VALUES: a later VALUES is not the
+	// row list), inSingleInsertValues inside a one-row list.
+	verbKnown            bool
+	inWithList           bool
 	hasTopWhere          bool
 	needBranchGuardClose bool
+	pastRowList          bool
 	inSingleInsertValues bool
 
 	// projTop: the output column list being parsed (inProjection) is the statement's own, at the top level
@@ -1232,6 +1250,60 @@ type stmtParser struct {
 	cs *compiledStmt
 	sd stmtDialect
 	lx sqlLexer
+}
+
+// checkInsertTail records (compiledStmt.ungatable) that what follows an INSERT's VALUES list at pos cannot follow
+// it in the gated form, INSERT ... SELECT ... WHERE <gates>, as well: only nothing, ON (ON CONFLICT, ON DUPLICATE
+// KEY UPDATE) or RETURNING can; not a row alias (VALUES (...) AS new) nor an optional block.
+func (p *stmtParser) checkInsertTail(span string, pos int, seg []byte) []byte {
+	if pos < len(span) && !isSpaceByte(span[pos]) {
+		seg = append(seg, ' ') // the gated form ends in a value: "...=1ON DUPLICATE" would read as one word
+	}
+	if pos = p.lx.skipBlank(span, pos); pos == len(span) || followedBy(span, pos, "on") || followedBy(span, pos, "returning") {
+		return seg
+	}
+	if p.cs.ungatable == genrt.GateOK {
+		p.cs.ungatable = genrt.UngatableInsertTail
+	}
+	return seg
+}
+
+// insertRowSourceWords start, at an INSERT's top level, rows that are not one VALUES list (a query, MySQL's SET,
+// DEFAULT VALUES): a VALUES after one of them is not the row list.
+var insertRowSourceWords = map[string]bool{
+	"select": true, "with": true, "table": true, "union": true, "intersect": true, "except": true, "set": true,
+	"default": true,
+}
+
+// startsQuery reports whether the text at pos (inside a parenthesis), after white space, comments and further
+// opening parentheses, starts a query: SELECT, WITH, VALUES or TABLE.
+func startsQuery(lx sqlLexer, span string, pos int) bool {
+	for {
+		pos = lx.skipBlank(span, pos)
+		if pos >= len(span) || span[pos] != '(' {
+			break
+		}
+		pos++
+	}
+	for _, w := range [...]string{"select", "with", "values", "table"} {
+		if followedBy(span, pos, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// followedBy reports whether the text at pos, after white space, is word (a keyword, matched without case and
+// not as the prefix of a longer name) or, for "(", that parenthesis.
+func followedBy(span string, pos int, word string) bool {
+	for pos < len(span) && isSpaceByte(span[pos]) {
+		pos++
+	}
+	if word == "(" {
+		return pos < len(span) && span[pos] == '('
+	}
+	end := pos + len(word)
+	return end <= len(span) && strings.EqualFold(span[pos:end], word) && (end == len(span) || !isIdentContByte(span[end]))
 }
 
 // removeSlotKind removes every slot of kind from blk (top level), joining the segments around it. Only
@@ -1547,19 +1619,34 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		}
 	}
 
-	flushBranchGuardBeforeEnd := func() {
-		if !isTopLevel || p.inOptBlock {
+	// flushBranchGuardBeforeEnd ends an UPDATE's or DELETE's WHERE with its gates (or adds a WHERE of them) where
+	// the statement ends or, clause set, where a later clause starts (ORDER BY, LIMIT, RETURNING). The white space
+	// before the clause follows the gates, which may end in a digit (@sqlgen_c1=1), unless it ends a line comment.
+	flushBranchGuardBeforeEnd := func(clause bool) {
+		if !isTopLevel || p.inOptBlock || p.cs.StmtVerb != genrt.VerbUpdate && p.cs.StmtVerb != genrt.VerbDelete {
 			return
 		}
-		if p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete {
-			if p.needBranchGuardClose {
-				p.needBranchGuardClose = false
-				emitSlot(slotRef{Kind: genrt.SlotBranchGuardClose, ParamIdx: -1})
-			} else if !p.hasTopWhere {
-				p.hasTopWhere = true
-				emitSlot(slotRef{Kind: genrt.SlotBranchGuardWhere, ParamIdx: -1})
-			}
+		kind := genrt.SlotBranchGuardClose
+		switch {
+		case p.needBranchGuardClose:
+			p.needBranchGuardClose = false
+		case !p.hasTopWhere:
+			p.hasTopWhere = true
+			kind = genrt.SlotBranchGuardWhere
+		default:
+			return
 		}
+		body := bytes.TrimRight(seg, " \t\r\n")
+		if p.lx.endsInLineComment(string(body)) {
+			body = seg
+		}
+		space := string(seg[len(body):])
+		if clause && space == "" {
+			space = " "
+		}
+		seg = body
+		emitSlot(slotRef{Kind: kind, ParamIdx: -1})
+		seg = append(seg, space...)
 	}
 
 	for i < len(span) {
@@ -1572,6 +1659,18 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		} else if kind != tokNone {
 			if kind == tokQuotedIdent {
 				lastQuoted = [2]int{i, end}
+			}
+			if kind == tokComment && p.lx.fam == lexMySQL && span[i] == '/' {
+				// An executable comment is SQL to the server: one statement there too, and SQL the gates' placement
+				// does not read (/*!80000 LIMIT 1 */, /*! AS new */). An optimizer hint (/*+ ... */) is not.
+				if body, runs := mysqlExecutableBody(span[i+2 : end-2]); runs {
+					if strings.IndexByte(body, ';') >= 0 {
+						return fmt.Errorf("statement %s: ';' is not allowed, in an executable comment either: a statement is one SQL statement", p.spec.Name)
+					}
+					if span[i+2] != '+' && p.cs.ungatable == genrt.GateOK {
+						p.cs.ungatable = genrt.UngatableExecutableComment
+					}
+				}
 			}
 			seg = append(seg, span[i:end]...)
 			if kind == tokComment && end == len(span) && span[i] != '/' {
@@ -1629,6 +1728,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 
 		// Parenthesis depth tracking
 		if ch == '(' {
+			if p.parenDepth == 0 && p.bracketDepth == 0 && p.cs.StmtVerb == genrt.VerbInsert && !p.pastRowList &&
+				startsQuery(p.lx, span, i+1) {
+				// INSERT INTO t (cols) (SELECT ...) ...: rows from a query, not a VALUES list
+				p.pastRowList = true
+			}
 			p.parenDepth++
 			seg = append(seg, ch)
 			i++
@@ -1643,6 +1747,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				p.inSingleInsertValues = false
 				emitSlot(slotRef{Kind: genrt.SlotInsertValuesClose, ParamIdx: -1})
 				i++
+				seg = p.checkInsertTail(span, i, seg)
 				continue
 			}
 			seg = append(seg, ch)
@@ -1650,14 +1755,10 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			continue
 		}
 
-		// Top-level semicolon
-		if ch == ';' && isTopLevel && p.parenDepth == 0 && p.bracketDepth == 0 {
-			endProjection()
-			flushSelectGuard()
-			flushBranchGuardBeforeEnd()
-			seg = append(seg, ch)
-			i++
-			continue
+		// One statement per text: a prepared statement holds one on every engine, so several cannot run with
+		// parameters, and the single-round-trip path writes its gates and wrappers around the one statement.
+		if ch == ';' {
+			return fmt.Errorf("statement %s: ';' is not allowed: a statement is one SQL statement, without a terminating ';' (queue several statements on one pipeline instead)", p.spec.Name)
 		}
 
 		// Track top-level comma separating unconditional projection items
@@ -1842,7 +1943,14 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				// Plain SQL word (identifier or keyword)
 				if p.parenDepth == 0 && p.bracketDepth == 0 {
 					low := strings.ToLower(ident)
-					if p.cs.StmtVerb == genrt.VerbOther {
+					// t.limit, @limit, a$limit: a name, not a keyword
+					qualified := tokenStart > 0 && strings.IndexByte(".@$", span[tokenStart-1]) >= 0
+					if !p.verbKnown {
+						// The verb is the statement's first top-level word, after a leading WITH list (its CTE
+						// names, AS, RECURSIVE, [NOT] MATERIALIZED; the bodies are in parentheses). Any other
+						// first word (CREATE TABLE ... AS SELECT, GRANT UPDATE, EXPLAIN, ...) is VerbOther.
+						p.inWithList = p.inWithList || low == "with"
+						p.verbKnown = true
 						switch low {
 						case "select":
 							p.cs.StmtVerb = genrt.VerbSelect
@@ -1852,7 +1960,23 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							p.cs.StmtVerb = genrt.VerbUpdate
 						case "delete":
 							p.cs.StmtVerb = genrt.VerbDelete
+						case "replace", "merge", "upsert":
+							// VerbOther (no place for gates), unless the word names a function or a CTE: replace(...),
+							// WITH merge AS (...).
+							p.verbKnown = !p.inWithList || !followedBy(span, identEnd, "(") && !followedBy(span, identEnd, "as")
+						default:
+							p.verbKnown = !p.inWithList
 						}
+					}
+					if p.inOptBlock && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) && !qualified &&
+						(low == "where" || low == "order" || low == "limit" || low == "returning") && p.cs.ungatable == genrt.GateOK {
+						p.cs.ungatable = genrt.UngatableClauseInBlock
+					}
+					if p.cs.StmtVerb == genrt.VerbInsert && !qualified && insertRowSourceWords[low] {
+						p.pastRowList = true
+					}
+					if p.cs.StmtVerb == genrt.VerbSelect && low == "into" && !qualified && p.cs.ungatable == genrt.GateOK {
+						p.cs.ungatable = genrt.UngatableSelectInto
 					}
 
 					if low == "union" || low == "intersect" || low == "except" {
@@ -1940,7 +2064,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							return fmt.Errorf("statement %s: MySQL has no RETURNING clause (MariaDB 10.5+, PostgreSQL, CockroachDB and SQLite do); use dialect: mariadb for MariaDB, or read the rows back with a SELECT", p.spec.Name)
 						}
 						if isTopLevel && !p.inOptBlock {
-							flushBranchGuardBeforeEnd()
+							flushBranchGuardBeforeEnd(true)
 						}
 						p.inProjection = true
 						p.projTop = isTopLevel && !p.inOptBlock
@@ -1959,7 +2083,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 							p.projItemStartByte = p.projStartByteIdx
 						}
 						continue
-					} else if isTopLevel && !p.inOptBlock && low == "where" && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) && !p.hasTopWhere {
+					} else if isTopLevel && !p.inOptBlock && (low == "order" || low == "limit") && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) &&
+						!qualified {
+						// MySQL's UPDATE / DELETE ... [WHERE ...] ORDER BY ... LIMIT ...: the gates go before them.
+						flushBranchGuardBeforeEnd(true)
+					} else if isTopLevel && !p.inOptBlock && low == "where" && (p.cs.StmtVerb == genrt.VerbUpdate || p.cs.StmtVerb == genrt.VerbDelete) && !p.hasTopWhere && !qualified {
 						p.inProjection = false
 						p.hasTopWhere = true
 						p.needBranchGuardClose = true
@@ -1971,7 +2099,12 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 						emitSlot(slotRef{Kind: genrt.SlotBranchGuardOpen, ParamIdx: -1})
 						continue
-					} else if isTopLevel && !p.inOptBlock && low == "values" && p.cs.StmtVerb == genrt.VerbInsert {
+					} else if isTopLevel && !p.inOptBlock && (low == "values" || low == "value" && followedBy(span, identEnd, "(")) &&
+						p.cs.StmtVerb == genrt.VerbInsert && !p.pastRowList && !qualified {
+						// The INSERT's row list (MySQL also spells it VALUE); a later VALUES is the function of ON
+						// DUPLICATE KEY UPDATE (VALUES(n)). Any other form (VALUES ROW(...), several rows) is not one
+						// list the runtime can gate.
+						p.pastRowList = true
 						p.inProjection = false
 						j := identEnd
 						for j < len(span) && isSpaceByte(span[j]) {
@@ -2022,6 +2155,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 										emitSlot(slotRef{Kind: genrt.SlotTupleSlice, ParamIdx: pIdx, Tuple: td})
 										emitSlot(slotRef{Kind: genrt.SlotInsertTupleValuesClose, ParamIdx: -1})
 										i = closeParen + 1
+										seg = p.checkInsertTail(span, i, seg)
 										continue
 									}
 								}
@@ -2029,7 +2163,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 					} else if p.inProjection && projectionTerminators[low] &&
 						!(low == "from" && p.prevWordLow == "distinct") && // IS [NOT] DISTINCT FROM
-						!(tokenStart > 0 && strings.IndexByte(".@$", span[tokenStart-1]) >= 0) { // t.limit, @from, $where
+						!qualified {
 						endProjection()
 					}
 				}
@@ -2244,7 +2378,7 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		}
 		endProjection()
 		flushSelectGuard()
-		flushBranchGuardBeforeEnd()
+		flushBranchGuardBeforeEnd(false)
 	}
 
 	blk.Segments = append(blk.Segments, string(seg))
@@ -2742,45 +2876,103 @@ func resolveImports(cfg *Config, stmts []*compiledStmt, rootPkg, genrtPkg string
 }
 
 // valuesNeedPlainInsert reports whether the values of an INSERT ... VALUES list (segs: the text around its
-// placeholders, one value list) contain one that the gated form of the INSERT cannot carry with the plain
-// statement's meaning on the PostgreSQL flavor: DEFAULT (an INSERT ... SELECT has no DEFAULT), and, for the
-// rows of a multi-row INSERT (rows), a string literal or NULL, which the plain statement types by the
-// target column and the gated rows (a CTE's VALUES) type as text. Such an INSERT, when gated, runs on the
-// sequential path (genrt.QueryDescriptor.UngatableValues).
+// placeholders, one value list) contain one that the gated form of the INSERT (INSERT ... SELECT) cannot carry
+// with the plain statement's meaning. Such an INSERT, when gated, runs on the sequential path
+// (genrt.UngatableInsertValue). The values that cannot be carried:
+//   - DEFAULT, or DEFAULT(col): an INSERT ... SELECT has none;
+//   - on the MySQL flavor, a column name (bare or quoted): VALUES may refer to a column set earlier in the
+//     row, a SELECT may not (a word the scan does not know as a keyword counts as one: a false positive only
+//     costs the batch); a subquery's own names are its tables' and are not read;
+//   - for the rows of a multi-row INSERT on the PostgreSQL flavor (rows), a value that is only a string
+//     literal or NULL, which the plain statement types by the target column and the gated rows (a CTE's
+//     VALUES) type as text.
 func valuesNeedPlainInsert(lx sqlLexer, segs []string, rows bool) bool {
 	const field = "\x00" // where a placeholder goes, between two segments
 	joined := strings.Join(segs, field)
-	var items []string
-	depth, start := 0, 0
-	for i := 0; i < len(joined); i++ {
-		if end := lx.skip(joined, i); end != i {
-			i = end - 1
+	depth := 0
+	var item []string // the significant tokens of the current value: "'" for a string, a word, or a byte
+	for i := 0; i <= len(joined); i++ {
+		if i == len(joined) || joined[i] == ',' && depth == 0 {
+			if rows && len(item) == 1 && (item[0] == "'" || item[0] == "null") {
+				return true
+			}
+			item = item[:0]
 			continue
 		}
-		switch joined[i] {
-		case '(', '[':
-			depth++
-		case ')', ']':
-			depth--
-		case ',':
-			if depth == 0 {
-				items = append(items, joined[start:i])
-				start = i + 1
+		end, kind, _ := lx.token(joined, i)
+		switch {
+		case kind == tokComment:
+		case kind == tokString:
+			if n := len(item); n > 0 && item[n-1] != "'" && isIdentStartByte(item[n-1][0]) &&
+				isIdentContByte(joined[i-1]) {
+				item = item[:n-1] // a literal's prefix (E'...', _utf8mb4'...', X'...'): one string
+			}
+			item = append(item, "'")
+		case kind == tokQuotedIdent:
+			if lx.fam == lexMySQL {
+				return true // `col`
+			}
+			item = append(item, "\"")
+		case joined[i] == '(' && startsQuery(lx, joined, i+1):
+			// a subquery: its names are its own tables' (and an INSERT ... SELECT gives it the same outer scope)
+			close, err := findMatchingParen(lx, joined, i)
+			if err != nil {
+				close = len(joined) - 1
+			}
+			item = append(item, "(")
+			end = close + 1
+		case isIdentStartByte(joined[i]) || joined[i] >= '0' && joined[i] <= '9':
+			end = i + 1
+			for end < len(joined) && isIdentContByte(joined[end]) {
+				end++
+			}
+			word := strings.ToLower(joined[i:end])
+			item = append(item, word)
+			qualified := i > 0 && strings.IndexByte(".@$", joined[i-1]) >= 0
+			if qualified || joined[i] <= '9' {
+				break // a name's part, a variable, a number
+			}
+			if word == "default" {
+				return true
+			}
+			call := followedBy(joined, lx.skipBlank(joined, end), "(")
+			if lx.fam == lexMySQL && !call && !mysqlValueWords[word] && !(end < len(joined) && (joined[end] == '\'' || joined[end] == '"')) {
+				return true // a column of the row (a word followed by a quote prefixes a literal)
+			}
+		default:
+			end = i + 1
+			switch joined[i] {
+			case '(', '[':
+				depth++
+			case ')', ']':
+				depth--
+			}
+			if !isSpaceByte(joined[i]) {
+				item = append(item, joined[i:end])
 			}
 		}
-	}
-	items = append(items, joined[start:])
-	for _, item := range items {
-		v := strings.TrimSpace(item)
-		if strings.EqualFold(v, "DEFAULT") {
-			return true
-		}
-		if rows && (strings.EqualFold(v, "NULL") || (len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'')) {
-			return true
+		if end > i {
+			i = end - 1
 		}
 	}
 	return false
 }
+
+// mysqlValueWords are the MySQL keywords a value of an INSERT's VALUES list may hold that are not columns:
+// any other word not followed by "(" is read as a column (valuesNeedPlainInsert).
+var mysqlValueWords = func() map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(`null true false unknown and or not xor is in between like regexp rlike escape
+		sounds member of case when then else end as interval binary collate div mod distinct using
+		current_timestamp current_date current_time current_user localtime localtimestamp utc_date utc_time
+		utc_timestamp microsecond second minute hour day week month quarter year second_microsecond
+		minute_microsecond minute_second hour_microsecond hour_second hour_minute day_microsecond day_second
+		day_minute day_hour year_month signed unsigned integer int char nchar date datetime time decimal
+		double float real json`) {
+		m[w] = true
+	}
+	return m
+}()
 
 func buildRuntimeDescriptor(cs *compiledStmt, blk *parsedBlock) *genrt.QueryDescriptor {
 	d := &genrt.QueryDescriptor{
@@ -3249,6 +3441,7 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *genrt.Que
 		d.SortKeyMods = cs.SortKeyMods
 		d.HasReturning = cs.HasReturning
 		d.DataModCTE = cs.With.dataMod
+		d.Ungatable = cs.gateShape()
 		if cs.With.dataMod && cs.With.hoistable {
 			d.HoistWith, d.WithSeg, d.WithEnd, d.WithMain = true, cs.With.seg, cs.With.end, cs.With.main
 		}
@@ -3276,22 +3469,11 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *genrt.Que
 			d.OrderSQL = cs.OrderSQL
 		}
 	}
-	for i, sl := range blk.Slots {
+	for _, sl := range blk.Slots {
 		rs := genrt.Slot{Kind: sl.Kind}
 		switch sl.Kind {
-		case genrt.SlotInsertValuesOpen:
-			// the one-row value list: the segments up to the matching close
-			for j := i + 1; j < len(blk.Slots); j++ {
-				if blk.Slots[j].Kind == genrt.SlotInsertValuesClose {
-					d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, blk.Segments[i+1:j+1], false)
-					break
-				}
-			}
 		case genrt.SlotTupleSlice:
 			rs.Tuple = &genrt.TupleDescriptor{Segments: sl.Tuple.Segments, NumFields: len(sl.Tuple.Fields)}
-			if i > 0 && blk.Slots[i-1].Kind == genrt.SlotInsertTupleValuesOpen {
-				d.UngatableValues = d.UngatableValues || valuesNeedPlainInsert(cs.lx, sl.Tuple.Segments, cs.Dollar)
-			}
 		case genrt.SlotOptBlock:
 			rs.FlagBit = sl.FlagBit
 			rs.Inner = blockDescriptor(cs, sl.Inner, false)
@@ -3299,6 +3481,59 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *genrt.Que
 		d.Slots = append(d.Slots, rs)
 	}
 	return d
+}
+
+// gateShape classifies the statement for its gated form (see genrt.Ungatable): the gates a gated operation
+// needs (an If arm; on the MySQL flavor also a Try block, or an earlier assertion) have a sound place in a
+// SELECT (around it, or in its HAVING), in an UPDATE's or DELETE's WHERE (before ORDER BY, LIMIT and RETURNING),
+// and in an INSERT whose rows are one VALUES list (INSERT ... SELECT <row> ... WHERE <gates>); every other
+// statement, gated, runs on the sequential path.
+func (cs *compiledStmt) gateShape() genrt.Ungatable {
+	switch {
+	case cs.With.dataMod:
+		return genrt.UngatableDataModCTE
+	case cs.StmtVerb == genrt.VerbOther:
+		return genrt.UngatableStatement
+	case cs.StmtVerb != genrt.VerbInsert:
+		return cs.ungatable
+	}
+	blk, rows := &cs.Root, false
+	for i, sl := range blk.Slots {
+		switch sl.Kind {
+		case genrt.SlotInsertValuesOpen:
+			// the one-row value list: the segments up to the matching close
+			rows = true
+			for j := i + 1; j < len(blk.Slots); j++ {
+				if blk.Slots[j].Kind == genrt.SlotInsertValuesClose {
+					if valuesNeedPlainInsert(cs.lx, blk.Segments[i+1:j+1], false) {
+						return genrt.UngatableInsertValue
+					}
+					break
+				}
+			}
+		case genrt.SlotInsertTupleValuesOpen:
+			rows = true
+			if valuesNeedPlainInsert(cs.lx, blk.Slots[i+1].Tuple.Segments, cs.Dollar) {
+				return genrt.UngatableInsertValue
+			}
+		}
+	}
+	if !rows {
+		return genrt.UngatableInsertRows
+	}
+	return cs.ungatable
+}
+
+// ungatableNames spells each statement shape as the generated code writes it (GateOK, the zero value, omitted).
+var ungatableNames = map[genrt.Ungatable]string{
+	genrt.UngatableStatement:         "genrt.UngatableStatement",
+	genrt.UngatableInsertRows:        "genrt.UngatableInsertRows",
+	genrt.UngatableInsertValue:       "genrt.UngatableInsertValue",
+	genrt.UngatableInsertTail:        "genrt.UngatableInsertTail",
+	genrt.UngatableClauseInBlock:     "genrt.UngatableClauseInBlock",
+	genrt.UngatableDataModCTE:        "genrt.UngatableDataModCTE",
+	genrt.UngatableExecutableComment: "genrt.UngatableExecutableComment",
+	genrt.UngatableSelectInto:        "genrt.UngatableSelectInto",
 }
 
 // slotKindNames spells each slot kind as the generated code writes it.
@@ -3360,8 +3595,13 @@ func emitBlockLiteral(b *bytes.Buffer, d *genrt.QueryDescriptor, isRoot bool) {
 		if d.StaticSQL != "" {
 			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(d.StaticSQL))
 		}
-		if d.UngatableValues {
-			b.WriteString("\tUngatableValues: true,\n")
+		if d.Ungatable != genrt.GateOK {
+			v, ok := ungatableNames[d.Ungatable]
+			if !ok {
+				// a shape left out would be written as GateOK, and gated without a place for its gates
+				panic(fmt.Sprintf("sqlgen: statement %s: no name for its gate shape %d", d.Name, d.Ungatable))
+			}
+			b.WriteString("\tUngatable: " + v + ",\n")
 		}
 	}
 	b.WriteString("\tSegments: []string{")
@@ -4604,7 +4844,7 @@ func refersByPosition(lx sqlLexer, s string) bool {
 						break
 					}
 				}
-				if k == len(s) || s[k] == ',' || s[k] == ')' || s[k] == ';' || isIdentStartByte(s[k]) {
+				if k == len(s) || s[k] == ',' || s[k] == ')' || isIdentStartByte(s[k]) {
 					return true
 				}
 			}
