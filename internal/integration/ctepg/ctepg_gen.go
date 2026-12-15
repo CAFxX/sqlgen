@@ -301,13 +301,13 @@ func (q *Queries) InsReturningSeq(ctx context.Context, id int64, kParam string, 
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeInsReturningKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandInsReturningParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -432,10 +432,10 @@ func (q *Queries) InsThenLog(ctx context.Context, id int64, kParam string, note 
 		Note: note,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsThenLogKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsThenLogParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -633,10 +633,10 @@ func (q *Queries) RecursiveInsSeq(ctx context.Context, first int64, last int64) 
 			Last:  last,
 		}
 		vk, colMask, flagMask, approxArgs := computeRecursiveInsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandRecursiveInsParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -809,13 +809,13 @@ func (q *Queries) MatInsSeq(ctx context.Context, id int64, kParam string, select
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeMatInsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandMatInsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -889,7 +889,7 @@ var descDeleteIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandDeleteIDsParams(dst *[]any, dialect genrt.Dialect, p paramsDeleteIDs) error {
+func expandDeleteIDsParams(dst *[]any, dialect genrt.Dialect, p paramsDeleteIDs, padLimit int) error {
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
@@ -898,10 +898,11 @@ func expandDeleteIDsParams(dst *[]any, dialect genrt.Dialect, p paramsDeleteIDs)
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	return nil
 }
 
-func computeDeleteIDsKey(p paramsDeleteIDs) (genrt.VariantKey, uint64, uint64, int) {
+func computeDeleteIDsKey(p paramsDeleteIDs, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -910,8 +911,8 @@ func computeDeleteIDsKey(p paramsDeleteIDs) (genrt.VariantKey, uint64, uint64, i
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descDeleteIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -927,9 +928,9 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 	p := paramsDeleteIDs{
 		IDs: ids,
 	}
-	_, colMask, flagMask, _ := computeDeleteIDsKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	_, colMask, flagMask, _ := computeDeleteIDsKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -945,11 +946,11 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeDeleteIDsKey(chunkP)
+		vk, _, _, approxArgs := computeDeleteIDsKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandDeleteIDsParams(argBuf, sqlDialect, chunkP)
+		_ = expandDeleteIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -967,14 +968,21 @@ func (pl *Pipeline) DeleteIDs(ids []int64) *sqlgen.ExecFuture {
 	p := paramsDeleteIDs{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeDeleteIDsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeDeleteIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDeleteIDsParams(argBuf, sqlDialect, p)
+	expandErr := expandDeleteIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeDeleteIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandDeleteIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteIDs", Package: "ctepg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -1075,8 +1083,8 @@ func (q *Queries) InsRows(ctx context.Context, rows []NewA) ([]IDRow, error) {
 	p := paramsInsRows{
 		Rows: rows,
 	}
-	_, colMask, flagMask, _ := computeInsRowsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	_, colMask, flagMask, _ := computeInsRowsKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descInsRows.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -1117,9 +1125,9 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 		p := paramsInsRows{
 			Rows: rows,
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		_, colMask, flagMask, _ := computeInsRowsKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		firstChunk := q.cache.PlanBatchChunk(descInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -1280,10 +1288,10 @@ func (q *Queries) LexingSeq(ctx context.Context, id int64, kParam string) iter.S
 			K:  kParam,
 		}
 		vk, colMask, flagMask, approxArgs := computeLexingKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandLexingParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1466,8 +1474,8 @@ func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...Ins
 	if err := genrt.CheckCols("ctepg.InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeInsOrderedKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	_, colMask, flagMask, _ := computeInsOrderedKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descInsOrdered.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -1513,9 +1521,9 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		_, colMask, flagMask, _ := computeInsOrderedKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		firstChunk := q.cache.PlanBatchChunk(descInsOrdered.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -1725,8 +1733,8 @@ func (q *Queries) InsFiltered(ctx context.Context, rows []NewA, opts ...InsFilte
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
 		return nil, &sqlgen.CollectionTooLargeError{Statement: "InsFiltered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)}
 	}
-	_, colMask, flagMask, _ := computeInsFilteredKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
+	_, colMask, flagMask, _ := computeInsFilteredKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descInsFiltered.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -1771,9 +1779,9 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, rows []NewA, opts ...InsFi
 			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "InsFiltered", Package: "ctepg", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)})
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
 		_, colMask, flagMask, _ := computeInsFilteredKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
 		firstChunk := q.cache.PlanBatchChunk(descInsFiltered.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -1968,13 +1976,13 @@ func (q *Queries) ReadOnlySeq(ctx context.Context, minParam int64, selectCols ..
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeReadOnlyKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandReadOnlyParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2101,10 +2109,10 @@ func (q *Queries) SubquerySeq(ctx context.Context) iter.Seq2[IDRow, error] {
 		var zero IDRow
 		p := paramsSubquery{}
 		vk, colMask, flagMask, approxArgs := computeSubqueryKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandSubqueryParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2235,10 +2243,10 @@ func (q *Queries) InsOne(ctx context.Context, id int64, kParam string) (int64, e
 		K:  kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsOneKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsOneParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2494,13 +2502,13 @@ func (q *Queries) ArrayIDsSeq(ctx context.Context, a int64, b int64, c int64, se
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeArrayIDsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandArrayIDsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2666,13 +2674,13 @@ func (q *Queries) ListASeq(ctx context.Context, selectCols ...ListACols) iter.Se
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListAKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListAParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2835,13 +2843,13 @@ func (q *Queries) ListBSeq(ctx context.Context, selectCols ...ListBCols) iter.Se
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListBKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListBParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,

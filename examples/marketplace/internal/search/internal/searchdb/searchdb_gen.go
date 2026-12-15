@@ -446,13 +446,13 @@ func (q *Queries) HitsSeq(ctx context.Context, p HitsParams) iter.Seq2[Hit, erro
 	return func(yield func(Hit, error) bool) {
 		var zero Hit
 		vk, colMask, flagMask, approxArgs := computeHitsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandHitsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [4]sqlgen.Query
 		subsBuf[0] = p.Products
 		subsBuf[1] = p.Variants
@@ -677,12 +677,12 @@ func (q *Queries) CountProducts(ctx context.Context, scope sqlgen.Query, capPara
 		Cap:   capParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeCountProductsKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandCountProductsParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Scope
 	in := genrt.RenderInput{

@@ -324,7 +324,7 @@ var descSearchMembers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	NumSlices:      1,
 })
 
-func expandSearchMembersParams(dst *[]any, dialect genrt.Dialect, p paramsSearchMembers) error {
+func expandSearchMembersParams(dst *[]any, dialect genrt.Dialect, p paramsSearchMembers, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("directory.SearchMembers", uint64(p.SelectCols), uint64(SearchMembersColsAll)); err != nil {
@@ -341,6 +341,7 @@ func expandSearchMembersParams(dst *[]any, dialect genrt.Dialect, p paramsSearch
 		for _, v := range p.Statuses {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.Statuses), padLimit)
 	}
 	if p.blocks&(1<<2) != 0 {
 		*dst = append(*dst, p.JoinedSince)
@@ -358,10 +359,10 @@ func expandSearchMembersParams(dst *[]any, dialect genrt.Dialect, p paramsSearch
 }
 
 func expandSearchMembersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandSearchMembersParams(dst, dialect, params.(paramsSearchMembers))
+	return expandSearchMembersParams(dst, dialect, params.(paramsSearchMembers), genrt.PadListLimit)
 }
 
-func computeSearchMembersKey(p paramsSearchMembers) (genrt.VariantKey, uint64, uint64, int) {
+func computeSearchMembersKey(p paramsSearchMembers, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & SearchMembersColsAll)
@@ -380,8 +381,8 @@ func computeSearchMembersKey(p paramsSearchMembers) (genrt.VariantKey, uint64, u
 	approxArgs := 11
 	var d0 uint64
 	if p.blocks&(1<<1) != 0 {
-		d0 = uint64(len(p.Statuses))
-		approxArgs += len(p.Statuses)
+		d0 = uint64(genrt.PadLen(len(p.Statuses), padLimit))
+		approxArgs += int(d0)
 	}
 	vk := genrt.MakeVariantKey(descSearchMembers.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
@@ -398,10 +399,10 @@ func SearchMembersQuery(orgID int64, after SearchMembersSeek, sort SearchMembers
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeSearchMembersKey(p)
+	_, colMask, flagMask, _ := computeSearchMembersKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = len(p.Statuses)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), genrt.PadListLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -471,17 +472,24 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, after Searc
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandSearchMembersParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandSearchMembersParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeSearchMembersKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandSearchMembersParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[0] = len(p.Statuses)
+			sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -524,15 +532,22 @@ func (pl *Pipeline) SearchMembers(orgID int64, after SearchMembersSeek, sort Sea
 		Sort:  sort,
 		Limit: limit,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeSearchMembersKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p)
+		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeSearchMembersKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = len(p.Statuses)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,

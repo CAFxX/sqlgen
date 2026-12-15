@@ -300,10 +300,10 @@ func (q *Queries) TouchCart(ctx context.Context, tenantID int64, buyer int64) (i
 		Buyer:    buyer,
 	}
 	vk, colMask, flagMask, approxArgs := computeTouchCartKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTouchCartParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -449,12 +449,12 @@ func (q *Queries) PutLine(ctx context.Context, tenantID int64, buyer int64, quan
 		ListingID: listingID,
 	}
 	vk, colMask, flagMask, approxArgs := computePutLineKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPutLineParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Offers
 	in := genrt.RenderInput{
@@ -703,12 +703,12 @@ func (q *Queries) CartOf(ctx context.Context, tenantID int64, buyer int64, selec
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeCartOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandCartOfParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -911,13 +911,13 @@ func (q *Queries) CartLinesSeq(ctx context.Context, cart sqlgen.Query, stock sql
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeCartLinesKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandCartLinesParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [2]sqlgen.Query
 		subsBuf[0] = p.Cart
 		subsBuf[1] = p.Stock
@@ -1222,12 +1222,12 @@ func (q *Queries) CartTotal(ctx context.Context, currency sqlgen.Query, priced s
 		Priced:   priced,
 	}
 	vk, colMask, flagMask, approxArgs := computeCartTotalKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandCartTotalParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Currency
 	subsBuf[1] = p.Priced
@@ -1357,10 +1357,10 @@ func (q *Queries) KeyUsedSeq(ctx context.Context, tenantID int64, buyer int64, k
 			Key:      key,
 		}
 		vk, colMask, flagMask, approxArgs := computeKeyUsedKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandKeyUsedParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1498,10 +1498,10 @@ func (q *Queries) LockCart(ctx context.Context, tenantID int64, buyer int64, rev
 		Revision: revision,
 	}
 	vk, colMask, flagMask, approxArgs := computeLockCartKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandLockCartParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1623,10 +1623,10 @@ func (q *Queries) CartEmptySeq(ctx context.Context, tenantID int64, buyer int64)
 			Buyer:    buyer,
 		}
 		vk, colMask, flagMask, approxArgs := computeCartEmptyKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandCartEmptyParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1834,12 +1834,12 @@ func (q *Queries) Place(ctx context.Context, priced sqlgen.Query, coupon sqlgen.
 		Fingerprint:  fingerprint,
 	}
 	vk, colMask, flagMask, approxArgs := computePlaceKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPlaceParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [4]sqlgen.Query
 	subsBuf[0] = p.Priced
 	subsBuf[1] = p.Coupon
@@ -2100,12 +2100,12 @@ func (q *Queries) PlacedUnder(ctx context.Context, tenantID int64, buyer int64, 
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computePlacedUnderKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPlacedUnderParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2305,12 +2305,12 @@ func (q *Queries) OrderOf(ctx context.Context, tenantID int64, buyer int64, orde
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeOrderOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandOrderOfParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2502,13 +2502,13 @@ func (q *Queries) SubordersOfSeq(ctx context.Context, tenantID int64, buyer int6
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeSubordersOfKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandSubordersOfParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2740,13 +2740,13 @@ func (q *Queries) LinesOfSeq(ctx context.Context, tenantID int64, buyer int64, o
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeLinesOfKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandLinesOfParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2943,13 +2943,13 @@ func (q *Queries) EventsOfSeq(ctx context.Context, tenantID int64, buyer int64, 
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeEventsOfKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandEventsOfParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -3358,12 +3358,12 @@ func (q *Queries) ItemCount(ctx context.Context, tenantID int64, order sqlgen.Qu
 		Order:    order,
 	}
 	vk, colMask, flagMask, approxArgs := computeItemCountKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandItemCountParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Order
 	in := genrt.RenderInput{

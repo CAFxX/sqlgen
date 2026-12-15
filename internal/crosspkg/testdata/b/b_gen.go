@@ -409,13 +409,13 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids sqlgen.Query, selectCols
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListItemsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListItemsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.IDs
 		in := genrt.RenderInput{
@@ -544,10 +544,10 @@ func (q *Queries) CountGrp(ctx context.Context, g int64) (int64, error) {
 		G: g,
 	}
 	vk, colMask, flagMask, approxArgs := computeCountGrpKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCountGrpParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -659,10 +659,10 @@ func (q *Queries) GrpOf(ctx context.Context, id int64) (int64, error) {
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeGrpOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandGrpOfParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

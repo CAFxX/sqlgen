@@ -357,12 +357,12 @@ func (q *Queries) PostCapture(ctx context.Context, capture sqlgen.Query, totals 
 		Totals:  totals,
 	}
 	vk, colMask, flagMask, approxArgs := computePostCaptureKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPostCaptureParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Capture
 	subsBuf[1] = p.Totals
@@ -488,12 +488,12 @@ func (q *Queries) PostRefund(ctx context.Context, refund sqlgen.Query) (int32, e
 		Refund: refund,
 	}
 	vk, colMask, flagMask, approxArgs := computePostRefundKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPostRefundParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Refund
 	in := genrt.RenderInput{
@@ -637,12 +637,12 @@ func (q *Queries) PostReleases(ctx context.Context, released string, suborders s
 		TenantID:  tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computePostReleasesKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPostReleasesParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborders
 	in := genrt.RenderInput{
@@ -810,10 +810,10 @@ func scanOpenPayoutsRow(scanner interface{ Scan(...any) error }, dst *Opened, co
 func (q *Queries) OpenPayouts(ctx context.Context, p OpenPayoutsParams) (Opened, error) {
 	var zero Opened
 	vk, colMask, flagMask, approxArgs := computeOpenPayoutsKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandOpenPayoutsParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -996,12 +996,12 @@ func (q *Queries) ReadPayout(ctx context.Context, currency sqlgen.Query, tenantI
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeReadPayoutKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandReadPayoutParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Currency
 	in := genrt.RenderInput{
@@ -1150,12 +1150,12 @@ func (q *Queries) ObservePayout(ctx context.Context, reported string, reportedMi
 		Payout:           payout,
 	}
 	vk, colMask, flagMask, approxArgs := computeObservePayoutKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandObservePayoutParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Currency
 	in := genrt.RenderInput{
@@ -1422,10 +1422,10 @@ func (q *Queries) PostPayout(ctx context.Context, tenantID int64, payout platfor
 		Payout:   payout,
 	}
 	vk, colMask, flagMask, approxArgs := computePostPayoutKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandPostPayoutParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1609,13 +1609,13 @@ func (q *Queries) UnfinishedPayoutsSeq(ctx context.Context, p UnfinishedPayoutsP
 	return func(yield func(UnfinishedPayout, error) bool) {
 		var zero UnfinishedPayout
 		vk, colMask, flagMask, approxArgs := computeUnfinishedPayoutsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUnfinishedPayoutsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1741,10 +1741,10 @@ func (q *Queries) Balance(ctx context.Context, tenantID int64, account string) (
 		Account:  account,
 	}
 	vk, colMask, flagMask, approxArgs := computeBalanceKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandBalanceParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1867,10 +1867,10 @@ func (q *Queries) SellerBalance(ctx context.Context, tenantID int64, account str
 		SellerID: sellerID,
 	}
 	vk, colMask, flagMask, approxArgs := computeSellerBalanceKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandSellerBalanceParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

@@ -225,10 +225,10 @@ func (q *Queries) ScopeToTenant(ctx context.Context, tenantID int64) (string, er
 		TenantID: tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computeScopeToTenantKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandScopeToTenantParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -333,10 +333,10 @@ func (q *Queries) CurrentTenant(ctx context.Context) (*int64, error) {
 	var zero *int64
 	p := paramsCurrentTenant{}
 	vk, colMask, flagMask, approxArgs := computeCurrentTenantKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCurrentTenantParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -442,10 +442,10 @@ func (q *Queries) NeedsReadCommittedSeq(ctx context.Context) iter.Seq2[int32, er
 		var zero int32
 		p := paramsNeedsReadCommitted{}
 		vk, colMask, flagMask, approxArgs := computeNeedsReadCommittedKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandNeedsReadCommittedParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -565,10 +565,10 @@ func (q *Queries) SeesEveryTenantSeq(ctx context.Context) iter.Seq2[int32, error
 		var zero int32
 		p := paramsSeesEveryTenant{}
 		vk, colMask, flagMask, approxArgs := computeSeesEveryTenantKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandSeesEveryTenantParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
