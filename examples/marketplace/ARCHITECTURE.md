@@ -1019,8 +1019,15 @@ another payment than the workflow's. A sealed item can still be replayed: what i
 payment's idempotency key, so the provider must keep its keys longer than an item can be replayed (the workflow's
 life, at most `Attempts` waits). There is one key at a time: rotating it strands the items of the old one (their
 workflows end in error) until reconciliation, which reads the payments, ends them; accepted, as a rotation is rare and
-costs only a delay. The application role can read and write every tenant's rows of `dbos`, as it can choose any
-tenant's scope: a compromised application is not contained by either.
+costs only a delay. The workflows of a refund and of a payout carry a work item in the same way, sealed with the same
+key (`payments.RefundItem`, `payments.PayoutItem`: which one, its money, and the payment or the seller it goes to;
+each kind's seal covers its kind, so that none verifies as another's): their first step reads it
+(`app.Payments.BeginRefund`, `BeginPayout`), every later one asks from it without a read, and a forged item, or one of
+another refund or payout than the workflow's, ends the workflow with nothing asked
+(`TestAForgedRefundOrPayoutItemAsksNothing`, `TestARefundOrPayoutWorkflowWithAForgedItemAsksNothing`). Their step is
+the call and one round trip, so a refund that ends at its first answer costs a read and a write, as before; each
+answer after a pending one costs one round trip. The application role can read and write every tenant's rows of
+`dbos`, as it can choose any tenant's scope: a compromised application is not contained by either.
 
 ### 7.10 Reconciliation: what no workflow finishes
 
@@ -1044,8 +1051,8 @@ became of a workflow: it reads the application's own tables, which say it whatev
 - **Declined refunds** are reported at Error on every pass until a person, having paid the buyer some other way or
   decided not to, says so (as the operator, `UPDATE payments.refunds SET resolution = '...'`). The money of its suborder
   is not released to the seller, resolved or not (7.13, 15).
-- **Unfinished refunds and payouts** (asked for `Grace` ago and still `requested`) are taken one step,
-  `AdvanceRefund` or `AdvancePayout`.
+- **Unfinished refunds and payouts** (asked for `Grace` ago and still `requested`) are taken one step: the work item
+  is read (`BeginRefund`, `BeginPayout`), then attempted (`AttemptRefund`, `AttemptPayout`).
 
 The same timer then sweeps the shipments and returns past their time (7.12, 7.13).
 
@@ -1104,14 +1111,22 @@ made, and the others are refused whole (`fulfillment.NotAllowed`).
   sweep comes, the seller may still ship late.
 
 A refund is `requested` until the provider's word ends it, once, as `refunded` or `declined`.
-`app.Payments.AdvanceRefund` asks (`Provider.Refund` under the key `refund:<id>`, outside any transaction) and records
-in one transaction: the refund's end, and for returned money the journal that reverses the refund's share of the
-capture's postings of the suborder (`ledger.Ops.PostRefund`: with commission C of a suborder of S, of which R was
-refunded before, a refund of a gives up `floor(C(R+a)/S) - floor(CR/S)`, so refunds of all of S give up exactly C)
-and the order's history. Its workflow
-(`payments.RefundWorkflowName`, the loop of 7.9 around that step) and reconciliation (7.10) repeat it until it ends.
+`app.Payments.AttemptRefund` asks from the refund's work item (`payments.RefundItem`: the refund, its payment and its
+money, read once by the workflow's first step, `BeginRefund`, and sealed as a payment's item is, 7.9), without reading
+the refund: `Provider.Refund` under the key `refund:<id>`, outside any transaction. One transaction and one round trip
+records the answer: `payments.Ops.ObserveRefund` locks the refund with the answer beside it, and its conditions decide
+what the answer means (returned, declined, not decided, or no news for a refund another attempt ended; none: the
+answer is not about this money, `app.ErrUnconfirmed`). Every end is queued and only the one whose condition holds
+stays: the refund's end, and for returned money the journal that reverses the refund's share of the capture's
+postings of the suborder (`ledger.Ops.PostRefund`: with commission C of a suborder of S, of which R was refunded
+before, a refund of a gives up `floor(C(R+a)/S) - floor(CR/S)`, so refunds of all of S give up exactly C) and the
+order's history (`orders.Ops.Record` of `payments.RefundedOf`). Its workflow (`payments.RefundWorkflowName`, the loop
+of 7.9 around that step, which carries the item) and reconciliation (7.10) repeat it until it ends.
 Money is returned once because the key is the refund's and a refund is one per cause; the adapter's part is to keep
-that key for as long as the refund is requested. A declined refund returns its reservation, posts nothing and waits
+that key, and answer a repeat under it as it answered first, for longer than the refund's item can be replayed (its
+workflow's life, at most `Attempts` waits: a workflow that wakes after something else ended the refund asks again).
+An answer about an ended refund that says otherwise than how it ended (money returned of one recorded declined) is
+`app.ErrUnconfirmed`, logged at Error, never no news. A declined refund returns its reservation, posts nothing and waits
 for a person (7.10): the example has no other way to pay the buyer.
 
 ### 7.13 Returns, release and payouts
@@ -1151,8 +1166,10 @@ requested -> received          (the seller says the units arrived: restock, refu
   sellers from the first again: those past its last page are never reached until the page is larger (the worker's is
   100, so a million sellers).
 - A payout is `requested` until the provider's word ends it as `paid` (journal `payout:<payout>`) or `failed`
-  (nothing is posted; a later run tries again, and it is logged at Error). `AdvancePayout` asks under the key
-  `payout:<id>`, so the money is sent once. A payout is at most `orders.MaxDueMinor`; the rest follows.
+  (nothing is posted; a later run tries again, and its workflow logs it at Error). `AttemptPayout` asks from the
+  payout's sealed work item (`payments.PayoutItem`) under the key `payout:<id>`, so the money is sent once (the
+  provider keeps payout keys as it keeps refunds', 7.12), and records the answer as `AttemptRefund` does
+  (`ledger.Ops.ObservePayout`). A payout is at most `orders.MaxDueMinor`; the rest follows.
 
 ## 8. The pipeline-first rule of thumb
 

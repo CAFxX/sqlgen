@@ -4,12 +4,12 @@
 // A checkout enqueues one workflow per order in its own transaction (payments.Ops.HandOver), a
 // cancellation or a return's receipt one per refund in its own (payments.Ops.OpenRefund), and a
 // payout run one per payout (ledger.Ops.OpenPayouts). A workflow calls app.Payments.Attempt,
-// AdvanceRefund or AdvancePayout until what it is about is final: in steps, each of which goes as
+// AttemptRefund or AttemptPayout until what it is about is final: in steps, each of which goes as
 // far as it can without waiting, and a wait after each, which a notification of the provider ends
 // for a payment (app.Payments.Notify sends the workflow a message on payments.Topic in the
 // transaction that records it). All it concludes is in the application's tables: DBOS records
-// which steps were made and what state each found (of a payment, the work item of the next step, so
-// that no attempt reads the payment before it calls the provider), so that a workflow interrupted
+// which steps were made and what state each found, with the work item of the next step (so that no
+// attempt reads what it is about before it calls the provider), so that a workflow interrupted
 // anywhere continues in the next worker of the same executor id. A step that was under way is made
 // again from its start: that its attempts are safe to repeat, with the provider's idempotency keys,
 // is what makes the workflow safe.
@@ -60,10 +60,12 @@ type Payments interface {
 	Begin(ctx context.Context, tenant platform.TenantID,
 		id platform.PublicID) (payments.WorkItem, error)
 	Attempt(ctx context.Context, item payments.WorkItem) (payments.WorkItem, error)
-	AdvanceRefund(ctx context.Context, tenant platform.TenantID,
-		id platform.PublicID) (payments.Refund, error)
-	AdvancePayout(ctx context.Context, tenant platform.TenantID,
-		id platform.PublicID) (ledger.Payout, error)
+	BeginRefund(ctx context.Context, tenant platform.TenantID,
+		id platform.PublicID) (payments.RefundItem, payments.RefundStatus, error)
+	AttemptRefund(ctx context.Context, item payments.RefundItem) (payments.RefundStatus, error)
+	BeginPayout(ctx context.Context, tenant platform.TenantID,
+		id platform.PublicID) (payments.PayoutItem, ledger.PayoutStatus, error)
+	AttemptPayout(ctx context.Context, item payments.PayoutItem) (ledger.PayoutStatus, error)
 	PayOutAll(ctx context.Context, control *platform.DB, page int, attempt time.Duration,
 		found func(app.Finding)) (app.Run, error)
 	Reconcile(ctx context.Context, control *platform.DB, r app.Reconciliation,
@@ -324,16 +326,19 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 }
 
 // found is what a step found, as DBOS records it: the state (none when it could not be read),
-// whether the step moved it, and, of a payment, the work item of the next step (payments.WorkItem
-// says what of the payment that puts in DBOS's tables, which have no row-level security).
+// whether the step moved it, and the work item of the next step: of a payment (Item), a refund
+// (Refund) or a payout (Payout). payments.WorkItem says what of them that puts in DBOS's tables,
+// which have no row-level security.
 type found struct {
 	Status string
 	Final  bool
 	Moved  bool
 	// Left is of the payment window, as of the step's last read of the payment: a wait cut short
 	// for it ends late by at most that step's duration.
-	Left time.Duration
-	Item *payments.WorkItem `json:",omitempty"`
+	Left   time.Duration
+	Item   *payments.WorkItem   `json:",omitempty"`
+	Refund *payments.RefundItem `json:",omitempty"`
+	Payout *payments.PayoutItem `json:",omitempty"`
 }
 
 // attempting is one step at what a workflow is about, after the one that found last (the zero
@@ -438,7 +443,8 @@ func (w *Worker) paying(in payments.WorkflowInput) attempting {
 			begun, err := w.payments.Begin(bounded, in.Tenant, in.Payment)
 			cancel()
 			if err != nil {
-				return found{}, w.unadvanced(ctx, in, err) // not read: the next step begins again
+				// not read: the next step begins again
+				return found{}, w.unadvanced(ctx, in.Tenant, "payment", in.Payment, err)
 			}
 			item = &begun
 		}
@@ -453,7 +459,7 @@ func (w *Worker) paying(in payments.WorkflowInput) attempting {
 			bounded, cancel := w.within(ctx)
 			next, err := w.payments.Attempt(bounded, *item)
 			cancel()
-			if err := w.unadvanced(ctx, in, err); err != nil {
+			if err := w.unadvanced(ctx, in.Tenant, "payment", in.Payment, err); err != nil {
 				return found{}, err
 			}
 			moved := next.Seq > item.Seq
@@ -470,67 +476,101 @@ func (w *Worker) paying(in payments.WorkflowInput) attempting {
 	}
 }
 
-// unadvanced is the error that ends the workflow of a payment an attempt failed with (there is no
-// such payment, or its item is forged), nil for any other, which it logs: the next attempt makes
-// that one again.
-func (w *Worker) unadvanced(ctx context.Context, in payments.WorkflowInput, err error) error {
+// unadvanced is the error that ends the workflow of the tenant's payment, refund or payout (kind)
+// an attempt failed with (there is no such thing, or its item is forged), nil for any other, which
+// it logs: the next attempt makes that one again. One that says money is held or moved and the
+// record does not settle it (app.ErrUnconfirmed, app.ErrUnrecorded) is logged at Error, as a
+// person has to look (app.Finding.NeedsPerson); any other at Warn.
+func (w *Worker) unadvanced(ctx context.Context, tenant platform.TenantID, kind string,
+	id platform.PublicID, err error) error {
 	switch {
 	case err == nil:
 	case errors.Is(err, app.ErrNotFound):
-		return fmt.Errorf("payflow: tenant %d has no payment %v: %w", in.Tenant, in.Payment, err)
+		return fmt.Errorf("payflow: tenant %d has no %s %v: %w", tenant, kind, id, err)
 	case errors.Is(err, payments.ErrForged):
 		return fmt.Errorf("payflow: %w", err)
 	default:
-		w.cfg.Logger.WarnContext(ctx, "payflow: the payment was not advanced",
-			"tenant", in.Tenant, "payment", in.Payment, "error", err)
+		level := slog.LevelWarn
+		if errors.Is(err, app.ErrUnconfirmed) || errors.Is(err, app.ErrUnrecorded) {
+			level = slog.LevelError
+		}
+		w.cfg.Logger.Log(ctx, level, "payflow: the "+kind+" was not advanced", "tenant", tenant,
+			kind, id, "error", err)
 	}
 	return nil
 }
 
-// refunding is an attempt at a refund: app.Payments.AdvanceRefund.
+// refunding is a step of a refund: app.Payments.AttemptRefund, from the work item of the step
+// before (or BeginRefund's until there is one, which asks nothing of a refund that ended). A step
+// interrupted anywhere is made again from its start: its call is asked again under the refund's
+// key, and the database finds no news in an answer about a refund that has ended. An item the
+// application did not seal, or that is of another refund than the workflow's, ends the workflow
+// (payments.ErrForged): nothing it says is asked.
 func (w *Worker) refunding(in payments.RefundWorkflowInput) attempting {
-	return func(ctx context.Context, _ found) (found, error) {
-		bounded, cancel := w.within(ctx)
-		defer cancel()
-		r, err := w.payments.AdvanceRefund(bounded, in.Tenant, in.Refund)
-		if errors.Is(err, app.ErrNotFound) {
-			return found{}, fmt.Errorf("payflow: tenant %d has no refund %v: %w", in.Tenant,
-				in.Refund, err)
+	return func(ctx context.Context, last found) (found, error) {
+		item, status := last.Refund, payments.RefundRequested
+		if item == nil {
+			bounded, cancel := w.within(ctx)
+			begun, at, err := w.payments.BeginRefund(bounded, in.Tenant, in.Refund)
+			cancel()
+			if err != nil { // not read: the next step begins again
+				return found{}, w.unadvanced(ctx, in.Tenant, "refund", in.Refund, err)
+			}
+			item, status = &begun, at
 		}
-		if err != nil {
-			w.cfg.Logger.WarnContext(ctx, "payflow: the refund was not advanced",
-				"tenant", in.Tenant, "refund", in.Refund, "error", err)
+		if !status.Final() {
+			if item.Tenant != in.Tenant || item.Refund != in.Refund {
+				return found{}, fmt.Errorf("payflow: %w: the workflow of refund %v of tenant %d "+
+					"has the item of %v of %d", payments.ErrForged, in.Refund, in.Tenant,
+					item.Refund, item.Tenant)
+			}
+			bounded, cancel := w.within(ctx)
+			after, err := w.payments.AttemptRefund(bounded, *item)
+			cancel()
+			if err := w.unadvanced(ctx, in.Tenant, "refund", in.Refund, err); err != nil {
+				return found{}, err
+			}
+			status = after
 		}
-		if r.Status == "" {
-			return found{}, nil
-		}
-		return found{Status: string(r.Status), Final: r.Status.Final()}, nil
+		return found{Status: string(status), Final: status.Final(), Refund: item}, nil
 	}
 }
 
-// payingOut is an attempt at a payout: app.Payments.AdvancePayout. A payout the provider refused is
-// logged at Error: the seller is still owed and a later run tries again, but one whose payouts keep
-// failing needs a person.
+// payingOut is a step of a payout, as refunding is of a refund: app.Payments.AttemptPayout. A
+// payout found refused is logged at Error, however it came to be (this step's answer, or one
+// recorded before it began): the seller is still owed and a later run tries again, but one whose
+// payouts keep failing needs a person.
 func (w *Worker) payingOut(in ledger.PayoutWorkflowInput) attempting {
-	return func(ctx context.Context, _ found) (found, error) {
-		bounded, cancel := w.within(ctx)
-		defer cancel()
-		out, err := w.payments.AdvancePayout(bounded, in.Tenant, in.Payout)
-		if errors.Is(err, app.ErrNotFound) {
-			return found{}, fmt.Errorf("payflow: tenant %d has no payout %v: %w", in.Tenant,
-				in.Payout, err)
+	return func(ctx context.Context, last found) (found, error) {
+		item, status := last.Payout, ledger.PayoutRequested
+		if item == nil {
+			bounded, cancel := w.within(ctx)
+			begun, at, err := w.payments.BeginPayout(bounded, in.Tenant, in.Payout)
+			cancel()
+			if err != nil {
+				return found{}, w.unadvanced(ctx, in.Tenant, "payout", in.Payout, err)
+			}
+			item, status = &begun, at
 		}
-		if err != nil {
-			w.cfg.Logger.WarnContext(ctx, "payflow: the payout was not advanced",
-				"tenant", in.Tenant, "payout", in.Payout, "error", err)
+		if !status.Final() {
+			if item.Tenant != in.Tenant || item.Payout != in.Payout {
+				return found{}, fmt.Errorf("payflow: %w: the workflow of payout %v of tenant %d "+
+					"has the item of %v of %d", payments.ErrForged, in.Payout, in.Tenant,
+					item.Payout, item.Tenant)
+			}
+			bounded, cancel := w.within(ctx)
+			after, err := w.payments.AttemptPayout(bounded, *item)
+			cancel()
+			if err := w.unadvanced(ctx, in.Tenant, "payout", in.Payout, err); err != nil {
+				return found{}, err
+			}
+			status = after
 		}
-		if out.Status == ledger.PayoutFailed {
+		if status == ledger.PayoutFailed {
 			w.cfg.Logger.ErrorContext(ctx, "payflow: a payout failed", "tenant", in.Tenant,
-				"payout", in.Payout, "seller", out.Seller, "amount", out.Amount)
+				"payout", in.Payout, "seller", item.Seller, "amount", item.AmountMinor,
+				"currency", item.Currency)
 		}
-		if out.Status == "" {
-			return found{}, nil
-		}
-		return found{Status: string(out.Status), Final: out.Status.Final()}, nil
+		return found{Status: string(status), Final: status.Final(), Payout: item}, nil
 	}
 }

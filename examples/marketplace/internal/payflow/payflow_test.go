@@ -264,6 +264,107 @@ func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 	}
 }
 
+// So are a refund's and a payout's: a changed item, or the item of another refund or payout, ends
+// the workflow before anything is asked.
+func TestARefundOrPayoutWorkflowWithAForgedItemAsksNothing(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	var pend atomic.Bool // refunds and payouts are pending, and then nothing is asked at all
+	pend.Store(true)
+	var asked atomic.Int64
+	m.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
+		switch {
+		case op != fakepay.Refund && op != fakepay.Payout:
+			return fakepay.OK
+		case pend.Load():
+			return fakepay.Pend
+		}
+		asked.Add(1)
+		return fakepay.OK
+	})
+	refunds := m.canceled(t, 3)
+	sellers := m.owed(t, 2, 700)
+	get(m.pay.PayOut(ctx, m.Tenant, 10, time.Minute))(t)
+	refund := payments.RefundWorkflowID(m.Tenant, refunds[0].refund)
+	swapped := payments.RefundWorkflowID(m.Tenant, refunds[1].refund)
+	otherRefund := payments.RefundWorkflowID(m.Tenant, refunds[2].refund)
+	theirs := ledger.PayoutWorkflowID(m.Tenant, m.payoutOf(t, sellers[0]))
+	another := ledger.PayoutWorkflowID(m.Tenant, m.payoutOf(t, sellers[1]))
+	hour := func(c *Config) { c.RetryFirst, c.RetryMax = time.Hour, time.Hour }
+	w := m.start(t, nil, hour)
+	for _, workflow := range []string{refund, swapped, otherRefund, theirs, another} {
+		m.waits(t, workflow)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// As a writer of DBOS's tables would: the amount of a refund's item; the item of another
+	// refund or payout, validly sealed, in place of one's own, whose workflow is then gone.
+	m.exec(t, `UPDATE dbos.operation_outputs SET output = jsonb_set(output::jsonb,
+			'{Refund,amount_minor}', to_jsonb((output::jsonb #>> '{Refund,amount_minor}')::bigint
+			+ 1)) WHERE workflow_uuid = $1 AND function_name = 'advance'`, refund)
+	for kind, swap := range map[string][2]string{"Refund": {swapped, otherRefund},
+		"Payout": {theirs, another}} {
+		m.exec(t, `UPDATE dbos.operation_outputs o SET output = jsonb_set(o.output::jsonb,
+				ARRAY[$3], a.output::jsonb -> $3)
+			FROM dbos.operation_outputs a WHERE o.workflow_uuid = $1 AND a.workflow_uuid = $2
+				AND o.function_name = 'advance' AND a.function_name = 'advance'`,
+			swap[0], swap[1], kind)
+		m.exec(t, `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`, swap[1])
+	}
+	pend.Store(false)
+	w = m.start(t, nil, hour)
+	for _, workflow := range []string{refund, swapped, theirs} {
+		if err := dbos.Send(w.dbos, workflow, "wake", payments.Topic); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ended(w, workflow)
+		if err == nil || !strings.Contains(err.Error(), payments.ErrForged.Error()) {
+			t.Errorf("%s: ended with %v", workflow, err)
+		}
+	}
+	if n := asked.Load(); n != 0 {
+		t.Fatalf("%d calls", n)
+	}
+	for _, r := range refunds {
+		if got := m.refundStatus(t, r.refund); got != "requested" {
+			t.Errorf("the refund %v is %s", r.refund, got)
+		}
+	}
+}
+
+// A refund's workflow that wakes after something else ended its refund (reconciliation, or another
+// worker) asks again under the refund's key: the provider returns nothing more, and the database
+// finds the answer no news, so the workflow ends as the refund did.
+func TestARefundEndedMeanwhileEndsItsWorkflowWithNothingMore(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	m.calls(fakepay.Refund, fakepay.Pend)
+	r := m.canceled(t, 1)[0]
+	workflow := payments.RefundWorkflowID(m.Tenant, r.refund)
+	w := m.start(t, nil, func(c *Config) { c.RetryFirst, c.RetryMax = time.Hour, time.Hour })
+	m.waits(t, workflow)
+	m.fake.Script(nil)
+	m.fake.ResolveRefunds(r.payment, true)
+	item, _, err := m.pay.BeginRefund(ctx, m.Tenant, r.refund)
+	if got := get(m.pay.AttemptRefund(ctx, get(item, err)(t)))(t); got != payments.RefundDone {
+		t.Fatalf("the refund is %s", got)
+	}
+	if err := dbos.Send(w.dbos, workflow, "wake", payments.Topic); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := endedAs[payments.RefundStatus](w, workflow); err != nil ||
+		got != payments.RefundDone {
+		t.Fatalf("the workflow ended %s, %v", got, err)
+	}
+	if got := m.fake.Refunds(r.payment); len(got) != 1 {
+		t.Fatalf("returned %v", got)
+	}
+	if got := m.logs.matching("ERROR"); len(got) != 0 { // the answer agrees: no news
+		t.Errorf("logged %q", got)
+	}
+}
+
 func TestStartRefusesWhatItCannotRunOn(t *testing.T) {
 	t.Parallel()
 	d := testpg.Fresh(t)

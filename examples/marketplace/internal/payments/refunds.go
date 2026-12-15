@@ -26,11 +26,10 @@ func (s RefundStatus) Final() bool { return s == RefundDone || s == RefundDeclin
 
 // Refund is money of a captured payment given back, as it stands.
 type Refund struct {
-	ID       platform.PublicID
-	Status   RefundStatus
-	Amount   orders.Money
-	Payment  platform.PublicID // whose money it is
-	Suborder platform.PublicID // what is not being sold after all
+	ID      platform.PublicID
+	Status  RefundStatus
+	Amount  orders.Money
+	Payment platform.PublicID // whose money it is
 }
 
 // RefundReading is the future of a Refund.
@@ -49,12 +48,12 @@ func (r RefundReading) Get() (Refund, error) {
 		return Refund{}, fmt.Errorf("payments: refund %v: %w", row.PublicID, err)
 	}
 	return Refund{ID: row.PublicID, Status: RefundStatus(row.Status), Amount: amount,
-		Payment: row.Payment, Suborder: row.Suborder}, nil
+		Payment: row.Payment}, nil
 }
 
 // Refund reads a refund.
 func (o Ops) Refund(id platform.PublicID) RefundReading {
-	return RefundReading{o.pl.ReadRefund(orders.Suborders(), o.tenant, id)}
+	return RefundReading{o.pl.ReadRefund(o.tenant, id)}
 }
 
 // OpenRefund queues the refund of money of a suborder, which what names (a query with the columns
@@ -69,12 +68,38 @@ func (o Ops) OpenRefund(what sqlgen.Query, reference string) {
 		WorkflowInputVersion).AssertFound().Label(labelRefundable)
 }
 
+// RefundSeen are the conditions on what the provider's answer about a refund means, which
+// ObserveRefund locked: see ObserveRefund in sqlgen.yaml for each. No two of them hold.
+type RefundSeen = paymentsdb.ObserveRefundConds
+
+// RefundObservation is an answer locked beside the refund it is about (ObserveRefund): the
+// conditions that decide what it means, and the refund's state under the lock.
+type RefundObservation struct {
+	RefundSeen
+	row *sqlgen.RowFuture[string]
+}
+
+// Status is the refund's state before what the answer made of it: sql.ErrNoRows when there is no
+// such refund.
+func (o RefundObservation) Status() (RefundStatus, error) {
+	s, err := o.row.Get()
+	return RefundStatus(s), err
+}
+
+// ObserveRefund queues the lock of the refund with the provider's answer to the call that returns
+// its money set beside it, for the conditions that decide what the answer means (RefundSeen).
+func (o Ops) ObserveRefund(id platform.PublicID, answer Report) RefundObservation {
+	row := o.pl.ObserveRefund(string(answer.State), answer.Amount.Minor(),
+		answer.Amount.Currency(), o.tenant, id)
+	return RefundObservation{paymentsdb.ObserveRefundWhere(row), row}
+}
+
 // EndRefund queues the end of a requested refund, as to says (RefundDone or RefundDeclined), with
-// its event, or fails the pipeline (Stale) when it is not requested. It panics for another state
-// (a programming error).
+// its event, where ObserveRefund found it requested under the lock: the pipeline fails when it is
+// not. It panics for another state (a programming error).
 func (o Ops) EndRefund(id platform.PublicID, to RefundStatus) {
 	if !to.Final() {
 		panic(fmt.Sprintf("payments: a refund does not end %q", to))
 	}
-	o.pl.EndRefund(string(to), o.tenant, id).AssertRows(1).Label(labelStale)
+	o.pl.EndRefund(string(to), o.tenant, id).AssertRows(1)
 }

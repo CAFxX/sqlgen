@@ -489,10 +489,12 @@ const (
 	Refunded Happening = "refunded"
 )
 
-// Record appends what happened to the suborder to its order's history. The writers of one order's
-// history take turns on the order's row until their transactions end, and number their events after
-// each other's (READ COMMITTED; at a stricter isolation two writers collide and one fails).
-func (o Ops) Record(suborder platform.PublicID, h Happening) {
+// Record appends what happened to the suborder that suborder names (a query with the columns
+// tenant_id and suborder_id, of one row: SuborderNamed, or what another module knows of it) to its
+// order's history, or fails the pipeline when it names none. The writers of one order's history
+// take turns on the order's row until their transactions end, and number their events after each
+// other's (READ COMMITTED; at a stricter isolation two writers collide and one fails).
+func (o Ops) Record(suborder sqlgen.Query, h Happening) {
 	o.pl.LockOrderOf(int64(o.tenant), suborder)
 	o.pl.Record(string(h), int64(o.tenant), suborder).AssertRows(1)
 }

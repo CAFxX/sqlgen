@@ -402,13 +402,17 @@ statements:
 
   # What happens to a seller's part of an order takes two statements: the first holds the order's
   # row, so that the writers of its history take turns, and the second, which sees what a writer it
-  # waited for committed (READ COMMITTED), numbers the event after the last.
+  # waited for committed (READ COMMITTED), numbers the event after the last. The suborder is the one
+  # :suborder names (a query with the columns tenant_id and suborder_id: SuborderNamed, or another
+  # module's fact about it, such as payments.RefundedOf).
   - name: LockOrderOf
     kind: exec
     sql: |
       SELECT 1 FROM orders.suborders s
       JOIN orders.orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id
-      WHERE s.tenant_id = :tenant_id:int64 AND s.public_id = :suborder:platform.PublicID
+      WHERE s.tenant_id = :tenant_id:int64
+        AND s.id IN (SELECT x.suborder_id FROM (:suborder:sqlgen.Query) AS x
+                     WHERE x.tenant_id = :tenant_id)
       FOR NO KEY UPDATE OF o
 
   - name: Record
@@ -421,7 +425,9 @@ statements:
               WHERE e.tenant_id = s.tenant_id AND e.order_id = s.order_id),
              :kind:string, statement_timestamp()
       FROM orders.suborders s
-      WHERE s.tenant_id = :tenant_id:int64 AND s.public_id = :suborder:platform.PublicID
+      WHERE s.tenant_id = :tenant_id:int64
+        AND s.id IN (SELECT x.suborder_id FROM (:suborder:sqlgen.Query) AS x
+                     WHERE x.tenant_id = :tenant_id)
 
   # How many things the order (:order, a query with a column order_id) bought, as stock counts them:
   # the listings of a seller that offer one variant are one. As many reservations were made for it.

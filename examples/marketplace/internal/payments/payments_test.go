@@ -1,6 +1,9 @@
 package payments_test
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -281,4 +284,57 @@ func TestARefundEndsRefundedOrDeclined(t *testing.T) {
 		}
 	}()
 	payments.Ops{}.EndRefund(platform.PublicID{}, payments.RefundRequested)
+}
+
+// A refund's and a payout's seals are the HMAC-SHA256 of a JSON array that begins with the kind
+// of item. Today the two kinds' fields would differ anyway (a payment's id is a string, a seller's
+// a number), so no swap of items can show the kind at work: its seal is pinned here instead, so
+// that it stays the protection when the fields change, and a seal under the other kind's name
+// verifies as neither.
+func TestARefundsOrPayoutsSealNamesItsKind(t *testing.T) {
+	t.Parallel()
+	secret := []byte("a secret of the test, of 32 bytes or more")
+	key, err := payments.NewItemKey(3, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := func(fields ...any) []byte {
+		text, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := hmac.New(sha256.New, secret)
+		h.Write(text)
+		return h.Sum(nil)
+	}
+	refund, err := key.SealRefund(payments.RefundItem{Version: payments.WorkItemVersion,
+		Tenant: 7, Refund: platform.PublicID{1}, Payment: platform.PublicID{2},
+		AmountMinor: 500, Currency: "EUR"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payout, err := key.SealPayout(payments.PayoutItem{Version: payments.WorkItemVersion,
+		Tenant: 7, Payout: platform.PublicID{1}, Seller: 2, AmountMinor: 500, Currency: "EUR"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, p := refund, payout
+	refundFields := []any{r.Version, r.Key, r.Tenant, r.Refund, r.Payment, r.AmountMinor,
+		r.Currency}
+	payoutFields := []any{p.Version, p.Key, p.Tenant, p.Payout, p.Seller, p.AmountMinor,
+		p.Currency}
+	if want := mac(append([]any{"refund"}, refundFields...)...); !hmac.Equal(r.Seal, want) {
+		t.Errorf("a refund's seal is not of its kind and fields")
+	}
+	if want := mac(append([]any{"payout"}, payoutFields...)...); !hmac.Equal(p.Seal, want) {
+		t.Errorf("a payout's seal is not of its kind and fields")
+	}
+	r.Seal = mac(append([]any{"payout"}, refundFields...)...)
+	p.Seal = mac(append([]any{"refund"}, payoutFields...)...)
+	if err := key.VerifyRefund(r); !errors.Is(err, payments.ErrForged) {
+		t.Errorf("a refund sealed as a payout: %v", err)
+	}
+	if err := key.VerifyPayout(p); !errors.Is(err, payments.ErrForged) {
+		t.Errorf("a payout sealed as a refund: %v", err)
+	}
 }

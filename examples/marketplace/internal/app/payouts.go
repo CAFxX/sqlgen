@@ -122,74 +122,66 @@ func (s *Payments) PayOutAll(ctx context.Context, control *platform.DB, page int
 	return total, err
 }
 
-// AdvancePayout takes a requested payout one step further, as AdvanceRefund does a refund: it asks
-// the provider, which sends the money once under the payout's key however often it is asked, and
-// records what it says. It returns the payout as it then is, which is still requested when the
-// provider has not decided or the call went unanswered (an error). A payout that ended is returned
-// as it is, and any number of workers may repeat it at once. ErrNotFound when there is no such
-// payout, ErrUnconfirmed when the provider's answer is not about this money, ErrUnrecorded when the
-// provider sent it and recording that failed.
-func (s *Payments) AdvancePayout(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (ledger.Payout, error) {
+// BeginPayout is the first work item of a payout's workflow, as BeginRefund is of a refund's.
+func (s *Payments) BeginPayout(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.PayoutItem, ledger.PayoutStatus, error) {
 	var reading ledger.PayoutReading
 	if err := s.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		reading = ledger.In(p, tenant).Payout(id)
 		return nil
 	}); err != nil {
-		return ledger.Payout{}, err
+		return payments.PayoutItem{}, "", err
 	}
 	out, err := reading.Get()
 	if errors.Is(err, sql.ErrNoRows) {
-		return ledger.Payout{}, ErrNotFound
+		return payments.PayoutItem{}, "", ErrNotFound
+	} else if err != nil {
+		return payments.PayoutItem{}, "", err
 	}
-	if err != nil || out.Status != ledger.PayoutRequested {
-		return out, err
-	}
-	report, err := s.provider.Payout(ctx, fmt.Sprintf("payout:%v", out.ID),
-		payments.Payee{Tenant: tenant, Seller: out.Seller}, out.Amount)
-	if err != nil {
-		return out, err
-	}
-	if report.Amount == out.Amount {
-		switch report.State {
-		case payments.StatePaid:
-			after, err := s.endPayout(ctx, tenant, out, ledger.PayoutPaid)
-			if err != nil {
-				err = fmt.Errorf("%w: payout %v: %w", ErrUnrecorded, out.ID, err)
-			}
-			return after, err
-		case payments.StateDeclined:
-			return s.endPayout(ctx, tenant, out, ledger.PayoutFailed)
-		case payments.StatePending:
-			return out, nil
-		}
-	}
-	return out, fmt.Errorf("%w: payout %v of %v is requested and %s says %q of %v",
-		ErrUnconfirmed, out.ID, out.Amount, s.provider.Name(), report.State, report.Amount)
+	item, err := s.items.SealPayout(payments.PayoutItemOf(tenant, out.ID, out.Seller, out.Amount))
+	return item, out.Status, err
 }
 
-// endPayout records the provider's word on the payout, with its journal when the money was sent, in
-// one transaction and one round trip. A payout that another worker ended first is returned as it
-// is.
-func (s *Payments) endPayout(ctx context.Context, tenant platform.TenantID, out ledger.Payout,
-	to ledger.PayoutStatus) (ledger.Payout, error) {
-	var (
-		ended *sqlgen.Try[*sqlgen.Pipeline]
-		after ledger.PayoutReading
-	)
-	if err := s.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
-		ended = p.Try(func(p *sqlgen.Pipeline) { ledger.In(p, tenant).EndPayout(out.ID, to) })
-		after = ledger.In(p, tenant).Payout(out.ID)
-		return nil
-	}); err != nil {
-		return out, err
+// AttemptPayout takes the payout a work item is about one step further, as AttemptRefund does a
+// refund: it asks the provider to send the money (once under the payout's key, however often it
+// is asked) and records the answer in one round trip, in which the database decides what it means
+// (ledger.PayoutSeen): sent, which posts its journal; refused, which posts nothing (the seller is
+// still owed, and a later run pays); not decided yet; or no news. It returns the payout's state
+// after it, with the errors of AttemptRefund.
+func (s *Payments) AttemptPayout(ctx context.Context,
+	item payments.PayoutItem) (ledger.PayoutStatus, error) {
+	if err := s.items.VerifyPayout(item); err != nil {
+		return "", err
 	}
-	now, err := after.Get()
+	amount, err := item.Amount()
 	if err != nil {
-		return out, err
+		return "", err
 	}
-	if err := ended.Err(); err != nil && !ledger.IsStale(err) {
-		return now, err
+	report, err := s.provider.Payout(ctx, fmt.Sprintf("payout:%v", item.Payout), item.Payee(),
+		amount)
+	if err != nil {
+		return ledger.PayoutRequested, err
 	}
-	return now, nil
+	tenant, id := item.Tenant, item.Payout
+	var (
+		seen ledger.PayoutObservation
+		e    ending
+	)
+	err = s.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		seen = ledger.In(p, tenant).ObservePayout(id, report)
+		e = end(p, seen.Ended(), seen.Sends(), seen.Refuses(), seen.Waits(),
+			func(p *sqlgen.Pipeline) { ledger.In(p, tenant).EndPayout(id, ledger.PayoutPaid) },
+			func(p *sqlgen.Pipeline) { ledger.In(p, tenant).EndPayout(id, ledger.PayoutFailed) })
+		return nil
+	})
+	sent := report.State == payments.StatePaid && report.Amount == amount
+	status, err := payoutEnds.after(e, err, sent, seen.Status)
+	switch {
+	case errors.Is(err, ErrUnconfirmed):
+		err = fmt.Errorf("%w: payout %v of %v is %s and %s says %q of %v", err, id, amount,
+			status, s.provider.Name(), report.State, report.Amount)
+	case err != nil:
+		err = fmt.Errorf("app: payout %v: %w", id, err)
+	}
+	return status, err
 }
