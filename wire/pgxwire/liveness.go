@@ -116,6 +116,10 @@ func socketOf(nc net.Conn) syscall.RawConn {
 // the server closed, pings one as decideReuse says, and then lets pgx's stdlib driver reset it (one left in a
 // transaction is discarded). The connector turned stdlib's own ping off (Connector).
 func (c *conn) ResetSession(ctx context.Context) error {
+	if c.tx.open { // database/sql ends a transaction before it hands the connection out again: never seen
+		c.tx = txState{}
+		return driver.ErrBadConn
+	}
 	now := time.Now()
 	idle := now.Sub(c.handedOut)
 	if err := c.checkReuse(ctx, idle); err != nil {

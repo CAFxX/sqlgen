@@ -89,7 +89,8 @@ func seqRows(ctx context.Context, db *sql.DB, tc *genrt.TxStmtCache, cache *genr
 
 // The sequences of the round-trip audit (F3): a statement's first call, its promotion, the steady state, a call
 // inside a transaction, two statements taking turns under a bound of one, and closing the cache cost one turn per
-// call (BEGIN and COMMIT are pgx's simple queries, not counted) and nothing to close.
+// call (a transaction's BEGIN rides with its call; its COMMIT, pgx's simple query, is not counted) and nothing to
+// close.
 func TestSequentialCallsAreOneTurn(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, plain *sql.DB) {

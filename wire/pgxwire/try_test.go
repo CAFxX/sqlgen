@@ -371,26 +371,11 @@ func TestBatchRecycle(t *testing.T) {
 	}
 }
 
-// What a batch puts in front of its first operation when the settings check goes there: begin and the check, or the
-// check between a SAVEPOINT and its RELEASE.
-func TestBatchFront(t *testing.T) {
+// What a batch puts in front of its first operation is pinned by the goldens of TestBatchMessages.
+func TestRunsTryBlocks(t *testing.T) {
 	t.Parallel()
 	c := &conn{}
 	if !c.RunsTryBlocks() {
 		t.Fatal("pgxwire runs Try blocks in its batch")
-	}
-	for begin, want := range map[string][]string{
-		"BEGIN": {"BEGIN", checkSettings},
-		"":      {"SAVEPOINT " + settingsSavepoint, checkSettings, "RELEASE SAVEPOINT " + settingsSavepoint},
-	} {
-		var b batchBuilder
-		b.front(begin)
-		var got []string
-		for _, s := range b.stmts {
-			got = append(got, s.sql)
-		}
-		if !slices.Equal(got, want) {
-			t.Errorf("begin %q: %q", begin, got)
-		}
 	}
 }

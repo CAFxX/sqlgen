@@ -5,15 +5,18 @@ package pgxwire_test
 // invalidated a prepared statement costs at most one resend of a batch that provably did not commit.
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -25,8 +28,14 @@ import (
 )
 
 // wireCounter counts what a pool's connections write: the batches, and their bytes. A simple Query (the ping of
-// database/sql's session reset) does not count.
-type wireCounter struct{ writes, bytes atomic.Int64 }
+// database/sql's session reset) does not count, but in all, which counts every write. While recording, it also keeps
+// the messages written (sentMessages).
+type wireCounter struct {
+	writes, bytes, all atomic.Int64
+	recording          atomic.Bool
+	mu                 sync.Mutex
+	sent               []string
+}
 
 type countedConn struct {
 	net.Conn
@@ -34,11 +43,59 @@ type countedConn struct {
 }
 
 func (c countedConn) Write(p []byte) (int, error) {
+	c.n.all.Add(1)
+	if c.n.recording.Load() {
+		c.n.mu.Lock()
+		c.n.sent = append(c.n.sent, sentMessages(p)...)
+		c.n.mu.Unlock()
+	}
 	if len(p) > 0 && p[0] != 'Q' {
 		c.n.writes.Add(1)
 		c.n.bytes.Add(int64(len(p)))
 	}
 	return c.Conn.Write(p)
+}
+
+// record runs call and returns the messages written meanwhile (sentMessages).
+func (n *wireCounter) record(call func()) []string {
+	n.mu.Lock()
+	n.sent = nil
+	n.mu.Unlock()
+	n.recording.Store(true)
+	call()
+	n.recording.Store(false)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.sent
+}
+
+// sentMessages names the frontend messages of a write: their type, and for a Query or a Parse the first word of the
+// statement, upper-cased ("Q BEGIN", "P SELECT", "B", "E", "S").
+func sentMessages(p []byte) (names []string) {
+	for len(p) >= 5 {
+		size := int(binary.BigEndian.Uint32(p[1:5]))
+		if size < 4 || 1+size > len(p) {
+			return append(names, "partial "+string(p[0]))
+		}
+		kind, body := p[0], p[5:1+size]
+		p = p[1+size:]
+		var text []byte
+		switch kind {
+		case 'Q':
+			text = body
+		case 'P':
+			if _, after, ok := bytes.Cut(body, []byte{0}); ok { // past the statement's name
+				text = after
+			}
+		}
+		name := string(kind)
+		statement, _, _ := bytes.Cut(text, []byte{0})
+		if words := strings.Fields(string(statement)); len(words) > 0 {
+			name += " " + strings.ToUpper(words[0])
+		}
+		names = append(names, name)
+	}
+	return names
 }
 
 // measure runs call and returns how many writes (turns) and bytes it took.
