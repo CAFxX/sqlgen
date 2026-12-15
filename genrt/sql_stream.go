@@ -54,6 +54,8 @@ type streamCursor struct {
 	// QueryDescriptor.HoistWith).
 	hoist hoistPass
 	err   error
+	// gated: writeBranchGates wrote the gates of the statement being streamed (streamCoreStatement).
+	gated bool
 }
 
 // hoistPass says which part of a statement streamDescriptorSQL writes.
@@ -297,6 +299,7 @@ func (cur *streamCursor) hasGates(in *RenderInput) bool {
 }
 
 func (cur *streamCursor) writeBranchGates(b *strings.Builder, gates []BranchGate) {
+	cur.gated = true
 	if cur.my != nil {
 		cur.my.writeGates(b, gates, cur.numBuf[:0])
 		return
@@ -1102,6 +1105,7 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 		return
 	}
 	hasGates := cur.hasGates(in)
+	cur.gated = false
 	if desc.StmtVerb == VerbSelect && hasGates && cur.my == nil && desc.TopOrderBy {
 		// The derived table below does not keep the statement's ORDER BY (SQL leaves the order of its rows
 		// unspecified, and CockroachDB drops it): the rows carry their sort keys out of it.
@@ -1130,6 +1134,23 @@ func streamCoreStatement(b *strings.Builder, cur *streamCursor, desc *QueryDescr
 		}
 	}
 	cur.checkSortKeys()
+	if hasGates && !cur.gated {
+		// The generator classifies every statement it renders (QueryDescriptor.Ungatable), so only a
+		// descriptor it did not build lacks the place of its gates: sent ungated, it would run whatever they say.
+		cur.fail(NotApplicable(FallbackStatement, "the statement has no place for its gates"))
+	}
+}
+
+// fail records the first reason (wrapping ErrWireNotApplicable) why the operation cannot be rendered for the
+// flavor.
+func (cur *streamCursor) fail(err error) {
+	if cur.my != nil {
+		if cur.my.st.err == nil {
+			cur.my.st.err = err
+		}
+	} else if cur.err == nil {
+		cur.err = err
+	}
 }
 
 // checkSortKeys records in cur.err that the ordered SELECT being wrapped could not write its sort keys (see
@@ -1174,12 +1195,6 @@ func streamOpSQL(b *strings.Builder, dialect Dialect, desc *QueryDescriptor, in 
 		return
 	}
 
-	if hasGates && desc != nil && desc.DataModCTE {
-		// The data-modifying CTEs of a statement run whether or not anything reads them, so no gate could
-		// keep them from running in an If arm that is not taken.
-		cur.err = NotApplicable(FallbackStatement, "a statement with a data-modifying WITH inside an If arm (its CTEs run whether or not the arm's conditions hold)")
-		return
-	}
 	hasAssert := dec != nil && dec.AssertRows >= 0
 	hasCond := dec != nil && dec.ProduceCond != nil
 	var leafRecs []ProducedCond

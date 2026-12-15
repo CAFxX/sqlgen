@@ -4439,7 +4439,7 @@ var descBumpScoresReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDe
 	Package:      "pgq",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE sg_items SET score = score + ", "\nWHERE ", "id IN (", ")\n", "RETURNING ", "", ""},
+	Segments:     []string{"UPDATE sg_items SET score = score + ", "\nWHERE ", "id IN (", ")", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotBranchGuardOpen},
@@ -4802,7 +4802,7 @@ var descDeleteReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	Package:      "pgq",
 	StmtVerb:     genrt.VerbDelete,
 	HasReturning: true,
-	Segments:     []string{"DELETE FROM sg_items WHERE ", "id IN (", ")\n", "RETURNING ", "", ""},
+	Segments:     []string{"DELETE FROM sg_items WHERE ", "id IN (", ")", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotSlice},

@@ -33,7 +33,7 @@ func TestChunkingFromClauseEdges(t *testing.T) {
 }
 
 // A VALUES source is joined by an equality that is a whole conjunct: what follows it ends the conjunct (AND,
-// a clause, ";" or the end of the statement). Anything else makes it part of a larger expression. When
+// a clause or the end of the statement). Anything else makes it part of a larger expression. When
 // unsure, including on text no server accepts, the statement is not chunked.
 func TestValuesJoinConjunctEnds(t *testing.T) {
 	t.Parallel()
@@ -51,7 +51,7 @@ func TestValuesJoinConjunctEnds(t *testing.T) {
 		{"DELETE FROM t WHERE IN (:ids:[]int64)", false},
 	}
 	for _, eq := range []string{"t.id = v.id", "v.id = t.id", "v.id = id"} {
-		for _, end := range []string{"", " AND t.x = 1", " RETURNING t.id", ";"} {
+		for _, end := range []string{"", " AND t.x = 1", " RETURNING t.id", " -- c"} {
 			cases = append(cases, struct {
 				sql  string
 				want bool

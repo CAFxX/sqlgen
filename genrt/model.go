@@ -72,6 +72,50 @@ const (
 	VerbDelete
 )
 
+// Ungatable classifies the shape of a statement by whether the runtime can gate it: send it in a single-round-trip
+// batch so that it does nothing when its gates are false (an If arm that is not taken; on the MySQL flavor also a
+// Try block's state, or an earlier failed assertion), with the plain statement's meaning when they are true. The
+// generator places the gates (the Slot kinds of the branch guards) and says here why a statement has no sound
+// place for them; such a statement, gated, sends its pipeline down the sequential path (FallbackStatement).
+type Ungatable uint8
+
+const (
+	GateOK                     Ungatable = iota // the gates have a sound place: a SELECT, an INSERT ... VALUES, an UPDATE, a DELETE
+	UngatableStatement                          // not a SELECT, INSERT, UPDATE or DELETE: REPLACE, MERGE, UPSERT, CALL, ...
+	UngatableInsertRows                         // an INSERT whose rows are not exactly one VALUES list: a query (SELECT, (SELECT ...), UNION, WITH, TABLE), SET, DEFAULT VALUES, several literal rows
+	UngatableInsertValue                        // DEFAULT, (MySQL) a column of the row, or (DialectDollar) an untyped literal among the rows of a multi-row INSERT
+	UngatableInsertTail                         // the VALUES list is followed by what INSERT ... SELECT cannot carry: a row alias (AS new)
+	UngatableClauseInBlock                      // an UPDATE / DELETE whose WHERE, ORDER BY, LIMIT or RETURNING is in an optional block
+	UngatableDataModCTE                         // a data-modifying WITH (DialectDollar), whose CTEs run whatever the statement's gates say
+	UngatableExecutableComment                  // a MySQL executable comment (/*! ... */): SQL the generator does not read
+	UngatableSelectInto                         // SELECT ... INTO: its gated form (wrapped, or a HAVING after INTO) is not valid
+)
+
+// String says why a statement of shape u cannot be gated ("" for GateOK).
+func (u Ungatable) String() string {
+	switch u {
+	case GateOK:
+		return ""
+	case UngatableStatement:
+		return "a statement that is not a SELECT, INSERT, UPDATE or DELETE (REPLACE, MERGE, UPSERT, CALL, CREATE, EXPLAIN, ...) has no place for gates"
+	case UngatableInsertRows:
+		return "an INSERT whose rows are not exactly one VALUES list the runtime can gate (a query: INSERT ... SELECT, (SELECT ...), UNION, WITH, TABLE; INSERT ... SET, DEFAULT VALUES, several literal rows)"
+	case UngatableInsertValue:
+		return "an INSERT with a DEFAULT value, a value naming a column of the row (MySQL) or an untyped literal among its rows, which its gated form (INSERT ... SELECT) cannot carry"
+	case UngatableInsertTail:
+		return "an INSERT whose VALUES list is followed by text its gated form (INSERT ... SELECT) cannot carry (a row alias VALUES (...) AS new, another row, an optional block)"
+	case UngatableClauseInBlock:
+		return "an UPDATE or DELETE with its WHERE, ORDER BY, LIMIT or RETURNING in an optional block, which the gates cannot precede"
+	case UngatableDataModCTE:
+		return "a statement with a data-modifying WITH, whose CTEs run whether or not the gates hold"
+	case UngatableExecutableComment:
+		return "a statement with a MySQL executable comment (/*! ... */), SQL the generator does not read and the gates could not be placed around"
+	case UngatableSelectInto:
+		return "a SELECT ... INTO, which has no gated form (a derived table cannot hold it, and nothing may follow its INTO)"
+	}
+	return "ungatable(" + strconv.Itoa(int(u)) + ")"
+}
+
 // SlotKind identifies a dynamic placeholder or structural directive in a QueryDescriptor.
 type SlotKind uint8
 
@@ -134,16 +178,12 @@ type QueryDescriptor struct {
 	engine    Engine // set by RegisterDescriptor; zero only for descriptors built by hand in tests
 	StmtVerb  StmtVerb
 	StaticSQL string
-	// UngatableValues: the INSERT has a value that its gated form (INSERT ... SELECT ... WHERE <gates>, or
-	// the rows in a CTE) cannot carry with the plain statement's meaning: DEFAULT, or (DialectDollar) a
-	// string literal or NULL among the rows of a multi-row INSERT, which the plain statement types by the
-	// target column. Queued inside an If arm, such an operation sends its pipeline down the sequential
-	// path. Set by the generator.
-	UngatableValues bool
-	Segments        []string // len(Segments) == len(Slots) + 1
-	Slots           []Slot
-	SelectColExprs  []string
-	OrderCols       []string
+	// Ungatable says why the statement has no sound gated form (GateOK: it has one). Set by the generator.
+	Ungatable      Ungatable
+	Segments       []string // len(Segments) == len(Slots) + 1
+	Slots          []Slot
+	SelectColExprs []string
+	OrderCols      []string
 	// OrderSQL: what ORDER BY writes for each OrderCols entry when that is not the name itself: the qualified
 	// name of an unaliased column ("a.grp" for the output column grp), which SQLite cannot tell from the
 	// "grp" of another joined table. Empty when OrderCols already is that.
@@ -161,8 +201,7 @@ type QueryDescriptor struct {
 	// PostgreSQL, CockroachDB and YugabyteDB accept such a WITH only at the top level of a statement, and run
 	// it whether or not the statement reads it: the wrapper of the PostgreSQL flavor (an assertion, a recorded
 	// condition or value) hoists the CTE list into its own WITH (HoistWith), and the statement cannot be gated
-	// at all (an If arm that is not taken must not run the CTE): it runs sequentially. Set by the generator
-	// for the $N dialect.
+	// at all (UngatableDataModCTE). Set by the generator for the $N dialect.
 	DataModCTE bool
 	// HoistWith: the CTE list of the top-level WITH can be cut out of the statement. It ends in segment
 	// WithSeg right after offset WithEnd (just past the closing parenthesis of the last CTE), and the

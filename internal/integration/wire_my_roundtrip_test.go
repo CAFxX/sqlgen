@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -213,10 +214,26 @@ func myErrNum(err error) uint16 {
 
 // --- hand-written statement descriptors -------------------------------------------------------------
 
+// myStaticDesc describes sql, a statement without parameters; an UPDATE carries its gates where the generator
+// puts them (a statement after an assertion is gated on the batch's failure flag).
 func myStaticDesc(id uint32, name string, verb genrt.StmtVerb, sql string) *genrt.QueryDescriptor {
-	return &genrt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: sql, Segments: []string{sql}}
+	d := &genrt.QueryDescriptor{Name: name, StmtID: id, StmtVerb: verb, StaticSQL: sql, Segments: []string{sql}}
+	if verb != genrt.VerbUpdate {
+		return d
+	}
+	if before, cond, ok := strings.Cut(sql, " WHERE "); ok {
+		d.Segments = []string{before + " WHERE ", cond, ""}
+		d.Slots = []genrt.Slot{{Kind: genrt.SlotBranchGuardOpen}, {Kind: genrt.SlotBranchGuardClose}}
+	} else {
+		d.Segments = []string{sql, ""}
+		d.Slots = []genrt.Slot{{Kind: genrt.SlotBranchGuardWhere}}
+	}
+	return d
 }
 
+// The DO statements have no place for gates: queued after an assertion (whose failure flag gates every later
+// statement on the MySQL flavor) they send the pipeline down the sequential path, so the tests that need them on
+// the single-round-trip path queue no assertion before them.
 var (
 	// DO SLEEP(?): a long-running operation (an exec: it has no result set, which keeps the batch simple).
 	mySleepDesc = &genrt.QueryDescriptor{

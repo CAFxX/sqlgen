@@ -968,6 +968,7 @@ var descImportListings = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	Package:      "sellersdb",
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
+	Ungatable:    genrt.UngatableInsertRows,
 	Segments:     []string{"INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,\n  price_minor)\nSELECT ", ", ", ", sv.variant_id, l.seller_sku, l.condition,\n       l.price_minor\nFROM (VALUES ", ")\n  AS l(variant_sku, seller_sku, condition, price_minor)\nCROSS JOIN LATERAL (\n  SELECT v.variant_id FROM (", ") AS v WHERE v.sku = l.variant_sku\n  OFFSET 0) AS sv\nON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE\n  SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -1563,7 +1564,7 @@ var descPublishListings = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	Package:      "sellersdb",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
-	Segments:     []string{"UPDATE sellers.listings l\n  SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ")\n  AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id\n    AND s.id = l.seller_id AND s.status = 'active' FOR SHARE OF s)\n  AND EXISTS (SELECT 1 FROM (", ") AS sv WHERE sv.variant_id = l.variant_id\n    OFFSET 0)\n", "RETURNING ", "", ""},
+	Segments:     []string{"UPDATE sellers.listings l\n  SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ")\n  AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id\n    AND s.id = l.seller_id AND s.status = 'active' FOR SHARE OF s)\n  AND EXISTS (SELECT 1 FROM (", ") AS sv WHERE sv.variant_id = l.variant_id\n    OFFSET 0)", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
