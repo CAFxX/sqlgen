@@ -71,6 +71,11 @@ func (d *DB) PipelineTx(ctx context.Context, fn func(p *Pipeline) error, opts ..
 // statement aborted it, or a Run in it failed) is never committed, whatever fn returns. An error matching
 // ErrCommitOutcomeUnknown says that the transaction may have been committed; it is never retried.
 //
+// On pgxwire the BEGIN rides with the first statement or Run of fn, in its round trip, and an fn that sends
+// nothing costs nothing: a failure of the BEGIN, or a connection lost before that first statement, is then that
+// statement's error rather than InTx's own before fn runs (DOCS 3.4, "Transactions on pgxwire"). Only the
+// COMMIT costs a round trip of its own; PipelineTx is the transaction of one round trip.
+//
 // The Tx expires the moment fn returns or panics: anything started on it afterwards fails (sql.ErrTxDone).
 // Statements and Runs already in progress (of a goroutine fn did not wait for) are waited for, until ctx ends,
 // before InTx decides whether to commit. A nested InTx still running, a chunked statement or Stream still under

@@ -30,17 +30,26 @@ func openChunkPool(t testing.TB, e engine, wire bool) (*sql.DB, *atomic.Int64) {
 	return myOpenCounted(t, e.dsn, wire, nil)
 }
 
-// chunkTurns is the turns of a chunked exec on a wire pool: chunks within one batch, or BEGIN, one turn per
-// group of genrt.MaxChunksPerRoundTrip chunks, COMMIT. A call of one chunk is one statement, which is no
+// chunkTurns is the turns of a chunked exec on e's wire pool: chunks within one batch, or a transaction of one turn
+// per group of genrt.MaxChunksPerRoundTrip chunks (txTurns). A call of one chunk is one statement, which is no
 // business of the batch: it costs what it costs on a sequential pool, or less (sameAsSequential).
-func chunkTurns(chunks int) int64 {
+func chunkTurns(e engine, chunks int) int64 {
 	if chunks == 1 {
 		return sameAsSequential
 	}
 	if chunks <= genrt.MaxChunksPerRoundTrip {
 		return 1
 	}
-	return 2 + int64((chunks+genrt.MaxChunksPerRoundTrip-1)/genrt.MaxChunksPerRoundTrip)
+	return txTurns(e, (chunks+genrt.MaxChunksPerRoundTrip-1)/genrt.MaxChunksPerRoundTrip)
+}
+
+// txTurns is the turns of a transaction of groups batches on e's wire pool, its COMMIT included: on pgxwire its BEGIN
+// rides with the first batch, on mysqlwire its START TRANSACTION is a turn of its own.
+func txTurns(e engine, groups int) int64 {
+	if e.isPG() {
+		return 1 + int64(groups)
+	}
+	return 2 + int64(groups)
 }
 
 const sameAsSequential = -1
@@ -78,9 +87,9 @@ const (
 )
 
 // streamTurns is the turns of a Stream of rows rows: one batch per genrt.StreamBatchRows rows.
-func streamTurns(rows, perChunk int) (turns int64) {
+func streamTurns(e engine, rows, perChunk int) (turns int64) {
 	for ; rows > 0; rows -= genrt.StreamBatchRows {
-		turns += chunkTurns(chunksOf(min(rows, genrt.StreamBatchRows), perChunk))
+		turns += chunkTurns(e, chunksOf(min(rows, genrt.StreamBatchRows), perChunk))
 	}
 	return turns
 }
@@ -142,9 +151,9 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 		for _, c := range calls {
 			w, s := newAPI(e, wdb, chunkLimit(c.perChunk)...), newAPI(e, sdb, chunkLimit(c.perChunk)...)
 			rows := itemRows(1, c.rows)
-			want := chunkTurns(chunksOf(c.rows, c.perChunk))
+			want := chunkTurns(e, chunksOf(c.rows, c.perChunk))
 			if c.streamed {
-				want = streamTurns(c.rows, c.perChunk)
+				want = streamTurns(e, c.rows, c.perChunk)
 			}
 			var got, seqTurns [2]int64
 			for i := range got { // first-seen, then warmed
@@ -196,7 +205,7 @@ func TestRealEngineChunksAreOneRoundTrip(t *testing.T) {
 			})
 		}
 		t.Logf("%-12s delete of %d ids: wire turns first=%d warm=%d", e.name, ids, turns[0], turns[1])
-		if want := chunkTurns(chunksOf(ids, idChunk)); turns[0] != want || turns[1] != want {
+		if want := chunkTurns(e, chunksOf(ids, idChunk)); turns[0] != want || turns[1] != want {
 			t.Errorf("Delete of %d ids: %d / %d turns, want %d", ids, turns[0], turns[1], want)
 		}
 		if st := wl.CacheStats(); st.SequentialPipelines != 0 {
@@ -381,7 +390,7 @@ func TestRealEngineChunkedExecProperty(t *testing.T) {
 				if errs[0] != nil || snaps[0] != itemsSnapshotOf(rows) {
 					t.Fatalf("%s: %v, %s", name, errs[0], snaps[0])
 				}
-				if want := chunkTurns(chunksOf(n, rowsPerChunk)); want != sameAsSequential && turns != want {
+				if want := chunkTurns(e, chunksOf(n, rowsPerChunk)); want != sameAsSequential && turns != want {
 					t.Fatalf("%s: %d turns, want %d", name, turns, want)
 				}
 			} else if !duplicateKey(errs[0]) || snaps[0] != fmt.Sprintf("n=1 ids=%d scores=0", rows[failAt].ID) {
@@ -447,7 +456,7 @@ func TestRealEngineChunkedSelectIsOneRoundTrip(t *testing.T) {
 				t.Fatalf("%d ids: %d rows from the wire pool, %d from the sequential one, or other rows",
 					n, len(got), len(want))
 			}
-			if wantTurns := chunkTurns(chunksOf(n, perChunk)); wantTurns != sameAsSequential && turns != wantTurns {
+			if wantTurns := chunkTurns(e, chunksOf(n, perChunk)); wantTurns != sameAsSequential && turns != wantTurns {
 				t.Errorf("%s: %d ids: %d turns, want %d", e.name, n, turns, wantTurns)
 			}
 		}
@@ -516,7 +525,7 @@ func TestRealEngineHugeValuesAreSentInBoundedGroups(t *testing.T) {
 			mustExec(t, db, "DELETE FROM sg_items")
 			run := func() {
 				if err := a.Insert(ctx, rows); err != nil {
-					t.Fatal(err)
+					t.Fatalf("%s pool: %v", [...]string{"wire", "sequential"}[i], err)
 				}
 			}
 			if i == 0 {
@@ -533,7 +542,7 @@ func TestRealEngineHugeValuesAreSentInBoundedGroups(t *testing.T) {
 		if want := fmt.Sprintf("n=%d bytes=%d named=%d", n, bytes, n); snaps[0] != want || snaps[1] != want {
 			t.Fatalf("wire left %s, sequential %s, want %s", snaps[0], snaps[1], want)
 		}
-		if want := int64(2 + groups); turns != want { // BEGIN, a turn per group, COMMIT
+		if want := txTurns(e, groups); turns != want {
 			t.Errorf("%s: %d turns for %d chunks of %d kB, want %d (groups of %d chunks)",
 				e.name, turns, chunks, rowsPerChunk*size/1000, want, perGroup)
 		}
@@ -630,7 +639,7 @@ func TestRealEngineNullableTextIsBoundedLikeText(t *testing.T) {
 		if count != n || bytes != want {
 			t.Errorf("%d rows, %d note bytes, want %d and %d", count, bytes, n, want)
 		}
-		if want := int64(2 + groups); turns != want { // BEGIN, a turn per group, COMMIT
+		if want := txTurns(e, groups); turns != want {
 			t.Errorf("%s: %d turns for %d chunks of %d kB of nullable text, want %d", e.name, turns, chunks,
 				rowsPerChunk*size/1000, want)
 		}
