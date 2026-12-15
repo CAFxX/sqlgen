@@ -1344,14 +1344,14 @@ func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...ItemsByIDsCols) *sqlge
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeItemsByIDsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	vk, colMask, flagMask, approxArgs := computeItemsByIDsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandItemsByIDsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	expandErr := expandItemsByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ItemsByIDs", Package: "mdbq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -2758,14 +2758,14 @@ func (pl *Pipeline) AddScore(delta int64, ids []int64, orgID int64) *sqlgen.Exec
 		IDs:   ids,
 		OrgID: orgID,
 	}
-	vk, colMask, flagMask, approxArgs := computeAddScoreKey(p, genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	vk, colMask, flagMask, approxArgs := computeAddScoreKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandAddScoreParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	expandErr := expandAddScoreParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "AddScore", Package: "mdbq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3172,14 +3172,14 @@ func (pl *Pipeline) DeleteItems(ids []int64) *sqlgen.ExecFuture {
 	p := paramsDeleteItems{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeDeleteItemsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	vk, colMask, flagMask, approxArgs := computeDeleteItemsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDeleteItemsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	expandErr := expandDeleteItemsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteItems", Package: "mdbq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4808,14 +4808,14 @@ func (pl *Pipeline) DeleteReturning(ids []int64, selectCols ...DeleteReturningCo
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeDeleteReturningKey(p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	vk, colMask, flagMask, approxArgs := computeDeleteReturningKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDeleteReturningParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	expandErr := expandDeleteReturningParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteReturning", Package: "mdbq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -5458,14 +5458,14 @@ func (pl *Pipeline) NamesByIDs(ids []int64) *sqlgen.SliceFuture[string] {
 	p := paramsNamesByIDs{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeNamesByIDsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	vk, colMask, flagMask, approxArgs := computeNamesByIDsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandNamesByIDsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	expandErr := expandNamesByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "NamesByIDs", Package: "mdbq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

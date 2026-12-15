@@ -1831,14 +1831,14 @@ func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []
 		OrderIDs:   orderIDs,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeCancelOrdersByIDsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	vk, colMask, flagMask, approxArgs := computeCancelOrdersByIDsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandCancelOrdersByIDsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	expandErr := expandCancelOrdersByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.OrderIDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "CancelOrdersByIDs", Package: "clearing", Items: len(p.OrderIDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.OrderIDs), genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.OrderIDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3905,17 +3905,17 @@ func (pl *Pipeline) PositionsByIDs(ids []int64, opts ...PositionsByIDsOption) *s
 	p, optErr := newParamsPositionsByIDs(paramsPositionsByIDs{
 		IDs: ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computePositionsByIDsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	vk, colMask, flagMask, approxArgs := computePositionsByIDsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandPositionsByIDsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+		expandErr = expandPositionsByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "PositionsByIDs", Package: "clearing", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

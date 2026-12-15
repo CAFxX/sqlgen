@@ -968,14 +968,14 @@ func (pl *Pipeline) DeleteIDs(ids []int64) *sqlgen.ExecFuture {
 	p := paramsDeleteIDs{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeDeleteIDsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	vk, colMask, flagMask, approxArgs := computeDeleteIDsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDeleteIDsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	expandErr := expandDeleteIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteIDs", Package: "ctepg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

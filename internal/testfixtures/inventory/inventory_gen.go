@@ -1212,14 +1212,14 @@ func (pl *Pipeline) DeleteFulfilledOrdersByIDs(ids []int64) *sqlgen.ExecFuture {
 	p := paramsDeleteFulfilledOrdersByIDs{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeDeleteFulfilledOrdersByIDsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	vk, colMask, flagMask, approxArgs := computeDeleteFulfilledOrdersByIDsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDeleteFulfilledOrdersByIDsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	expandErr := expandDeleteFulfilledOrdersByIDsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteFulfilledOrdersByIDs", Package: "inventory", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 0, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

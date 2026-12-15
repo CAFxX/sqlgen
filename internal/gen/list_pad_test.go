@@ -19,11 +19,13 @@ import (
 	"github.com/CAFxX/sqlgen"
 )
 
-// sentStatements records, per statement, the SQL texts the observed cache sent and the most arguments any had.
+// sentStatements records, per statement, the SQL texts the observed cache sent, the most arguments any had, and
+// whether any was sent with int64 arguments out of ascending order.
 type sentStatements struct {
-	mu      sync.Mutex
-	texts   map[string]map[string]bool
-	maxArgs map[string]int
+	mu       sync.Mutex
+	texts    map[string]map[string]bool
+	maxArgs  map[string]int
+	unsorted map[string]bool
 }
 
 func (s *sentStatements) observe(tr *sqlgen.Trace) {
@@ -37,6 +39,11 @@ func (s *sentStatements) observe(tr *sqlgen.Trace) {
 			}
 			s.texts[st.Name][st.SQL] = true
 			s.maxArgs[st.Name] = max(s.maxArgs[st.Name], len(st.Args))
+			for i := 1; i < len(st.Args); i++ {
+				prev, ok1 := st.Args[i-1].(int64)
+				next, ok2 := st.Args[i].(int64)
+				s.unsorted[st.Name] = s.unsorted[st.Name] || ok1 && ok2 && prev > next
+			}
 		}
 		for _, u := range tr.Units {
 			add(u)
@@ -46,7 +53,7 @@ func (s *sentStatements) observe(tr *sqlgen.Trace) {
 }
 
 func newSentStatements() *sentStatements {
-	return &sentStatements{texts: map[string]map[string]bool{}, maxArgs: map[string]int{}}
+	return &sentStatements{texts: map[string]map[string]bool{}, maxArgs: map[string]int{}, unsorted: map[string]bool{}}
 }
 
 // exactIDs runs query with the arguments before and the list, whose %s is the exact list (a placeholder per
@@ -155,6 +162,18 @@ func TestPaddedListsMatchExactLists(t *testing.T) {
 					got = append(got, u.ID)
 				}
 				check("ListUsersByIDs", got, err, "SELECT id FROM users WHERE id IN (%s) ORDER BY id", nil, args)
+				pl := q.Pipeline(ctx) // a pipeline method pads to its own limit
+				queued := pl.ListUsersByIDs(ids)
+				err = pl.Flush()
+				if err == nil {
+					users, err = queued.Get()
+				}
+				got = got[:0]
+				for _, u := range users {
+					got = append(got, u.ID)
+				}
+				check("Pipeline.ListUsersByIDs", got, err,
+					"SELECT id FROM users WHERE id IN (%s) ORDER BY id", nil, args)
 				got, err = q.TopUsersIn(ctx, ids)
 				check("TopUsersIn", got, err,
 					"SELECT id FROM users WHERE id IN (%s) ORDER BY id DESC LIMIT 3", nil, args)
@@ -177,6 +196,9 @@ func TestPaddedListsMatchExactLists(t *testing.T) {
 				if want := bits.Len(maxLen-1) + 1; len(texts) > want && name != "gen_test.UsersIfIDsSpell" {
 					t.Errorf("%s: lengths 1..%d sent %d statements, want at most %d", name, maxLen, len(texts), want)
 				}
+			}
+			if sent.unsorted["gen_test.ListUsersByIDs"] {
+				t.Error("ListUsersByIDs (ids ASC): a list was sent out of order")
 			}
 			if budget > 0 {
 				for _, name := range []string{"gen_test.BumpUsersByIDs", "gen_test.UserIDsNearScore"} {

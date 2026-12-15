@@ -42,17 +42,18 @@ func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int {
 	return max(1, (wireParamLimit(dialect)-scalarCount)/max(1, tupleFields))
 }
 
-// PadListLimit is the longest an IN list is padded to (PadLen) in a statement whose parameter count the generated
-// code does not bound: one with several lists, a list in an optional block, a composed query or keyset pagination.
-// Such a list gains fewer than PadListLimit/2 parameters. The list of a statement with one collection (a batch
-// statement) is padded up to the statement's row limit instead, which bounds it exactly.
+// PadListLimit is the longest an IN list is padded to (PadLen) wherever the generated code does not bound the
+// statement's parameter count: every statement but a batch one (one collection at the top level of a kind: exec or
+// kind: many statement without Order, Seek or composed queries), every Pipeline method (a pipeline condition adds
+// parameters) and every composed query. Such a list gains fewer than PadListLimit/2 parameters. The method of a
+// batch statement pads up to its chunk's row limit instead, which bounds it exactly.
 const PadListLimit = 1024
 
 // PadLen is the number of elements an IN list of n elements is sent as when the statement takes at most limit: n
-// rounded up to a power of two, at most limit. Every length up to limit is then one of log2(limit)+2 statement
-// shapes instead of a shape of its own, at the cost of fewer than n extra parameters. PadArgs appends the extra
-// elements, copies of the list's last one: x IN (a, b, b) is x IN (a, b) for every x, NULL included, and so is
-// NOT IN. A list of fewer than two elements, or of limit or more, is sent as it is.
+// rounded up to a power of two, at most limit. Every length up to limit is then one of at most floor(log2(limit))+2
+// statement shapes instead of a shape of its own, at the cost of fewer than n extra parameters. PadArgs appends
+// the extra elements, copies of the list's last one: x IN (a, b, b) is x IN (a, b) for every x, NULL included, and
+// so is NOT IN. A list of fewer than two elements, or of limit or more, is sent as it is.
 func PadLen(n, limit int) int {
 	if n < 2 || n >= limit {
 		return n

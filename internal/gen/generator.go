@@ -3973,9 +3973,9 @@ func emitStatementCode(
 	pipeExpand := func() {
 		var call string
 		if !cs.HasArgs {
-			call = fmt.Sprintf("expand%sParams(argBuf, sqlDialect, p%s)", cs.Name, cs.padArg(cs.pipelineListLimit()))
+			call = fmt.Sprintf("expand%sParams(argBuf, sqlDialect, p%s)", cs.Name, cs.padArg("genrt.PadListLimit"))
 		} else {
-			call = fmt.Sprintf("expand%sPipelineParams(argBuf, sqlDialect, p%s, pl.p", cs.Name, cs.padArg(cs.pipelineListLimit()))
+			call = fmt.Sprintf("expand%sPipelineParams(argBuf, sqlDialect, p%s, pl.p", cs.Name, cs.padArg("genrt.PadListLimit"))
 			for _, prm := range cs.Params {
 				if prm.IsArg {
 					call += ", " + cs.argSource(prm)
@@ -4034,11 +4034,11 @@ func emitStatementCode(
 		emitOptionsInit(b, cs, "\t", true, "")
 		emitPipelineNoop(b, cs, "(*sqlgen.ExecFuture)(pl.p.QueueExecNoop())")
 		pipeLocalInit()
-		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p%s)\n", cs.Name, cs.padArg(cs.pipelineListLimit()))
+		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p%s)\n", cs.Name, cs.padArg("genrt.PadListLimit"))
 		b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 		pipeExpand()
 		emitPipelineTooLargeGuard(b, cs)
-		emitStackRenderInput("\t", "p", cs.pipelineListLimit())
+		emitStackRenderInput("\t", "p", "genrt.PadListLimit")
 		emitPipeSlot()
 		fmt.Fprintf(b, "%spl.p.QueueExec(desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr)\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
 		pipeReturn("sqlgen.ExecFuture")
@@ -4140,10 +4140,10 @@ func emitStatementCode(
 		fmt.Fprintf(b, "func (pl *Pipeline) %s(%s) *sqlgen.RowFuture[%s] {\n", cs.Name, pipeSigStr, cs.RowTypeName)
 		emitOptionsInit(b, cs, "\t", true, "")
 		pipeLocalInit()
-		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p%s)\n", cs.Name, cs.padArg(cs.pipelineListLimit()))
+		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p%s)\n", cs.Name, cs.padArg("genrt.PadListLimit"))
 		b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 		pipeExpand()
-		emitStackRenderInput("\t", "p", cs.pipelineListLimit())
+		emitStackRenderInput("\t", "p", "genrt.PadListLimit")
 		emitPipeSlot()
 		fmt.Fprintf(b, "%sgenrt.QueueRow(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
 		emitScanFunc(b, cs, blocksArg)
@@ -4234,11 +4234,11 @@ func emitStatementCode(
 	emitOptionsInit(b, cs, "\t", true, "")
 	emitPipelineNoop(b, cs, fmt.Sprintf("(*sqlgen.SliceFuture[%s])(genrt.QueueSliceNoop[%s](pl.p, desc%s))", cs.RowTypeName, cs.RowTypeName, cs.Name))
 	pipeLocalInit()
-	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p%s)\n", cs.Name, cs.padArg(cs.pipelineListLimit()))
+	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p%s)\n", cs.Name, cs.padArg("genrt.PadListLimit"))
 	b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 	pipeExpand()
 	emitPipelineTooLargeGuard(b, cs)
-	emitStackRenderInput("\t", "p", cs.pipelineListLimit())
+	emitStackRenderInput("\t", "p", "genrt.PadListLimit")
 	emitPipeSlot()
 	fmt.Fprintf(b, "%sgenrt.QueueSlice(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
 	emitScanFunc(b, cs, blocksArg)
@@ -4661,15 +4661,6 @@ func (cs *compiledStmt) padArg(limit string) string {
 	return ", " + limit
 }
 
-// pipelineListLimit is the padLimit of a Pipeline method, which never chunks: the statement's row limit for a
-// batch statement, which checks the list against it (emitPipelineTooLargeGuard), and genrt.PadListLimit for others.
-func (cs *compiledStmt) pipelineListLimit() string {
-	if cs.CanBatch {
-		return fmt.Sprintf("genrt.MaxRowsPerStatement(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
-	}
-	return "genrt.PadListLimit"
-}
-
 // batchIsValues reports whether the chunked collection is the INSERT VALUES list, whose emptiness is a
 // no-op (every other collection is an IN list or similar, where emptiness is an error).
 func (cs *compiledStmt) batchIsValues() bool {
@@ -4695,7 +4686,7 @@ func emitPipelineTooLargeGuard(b *bytes.Buffer, cs *compiledStmt) {
 	}
 	// No new locals: they could shadow a parameter of the same name.
 	coll := "len(p." + cs.Params[cs.BatchParamIdx].FieldName + ")"
-	limit := cs.pipelineListLimit()
+	limit := fmt.Sprintf("genrt.MaxRowsPerStatement(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\tif %s > %s && expandErr == nil {\n", coll, limit)
 	fmt.Fprintf(b, "\t\texpandErr = &sqlgen.CollectionTooLargeError{Statement: %q, Package: %q, Items: %s, Limit: %s, Pipeline: true}\n\t}\n", cs.Name, cs.Pkg, coll, limit)
 }

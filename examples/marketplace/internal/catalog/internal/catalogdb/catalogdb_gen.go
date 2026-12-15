@@ -4538,14 +4538,14 @@ func (pl *Pipeline) ActivateProducts(tenantID int64, ids []int64) *sqlgen.SliceF
 		TenantID: tenantID,
 		IDs:      ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeActivateProductsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	vk, colMask, flagMask, approxArgs := computeActivateProductsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandActivateProductsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	expandErr := expandActivateProductsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 2, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6189,14 +6189,14 @@ func (pl *Pipeline) BundleContainers(tenantID int64, slugs []string, maxContaine
 		Slugs:         slugs,
 		MaxContainers: maxContainers,
 	}
-	vk, colMask, flagMask, approxArgs := computeBundleContainersKey(p, genrt.MaxRowsPerStatement(sqlDialect, 4, 1))
+	vk, colMask, flagMask, approxArgs := computeBundleContainersKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandBundleContainersParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 4, 1))
+	expandErr := expandBundleContainersParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.Slugs) > genrt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BundleContainers", Package: "catalogdb", Items: len(p.Slugs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 4, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.MaxRowsPerStatement(sqlDialect, 4, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6432,14 +6432,14 @@ func (pl *Pipeline) BundleCycle(tenantID int64, slugs []string, maxPairs int64) 
 		Slugs:    slugs,
 		MaxPairs: maxPairs,
 	}
-	vk, colMask, flagMask, approxArgs := computeBundleCycleKey(p, genrt.MaxRowsPerStatement(sqlDialect, 4, 1))
+	vk, colMask, flagMask, approxArgs := computeBundleCycleKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandBundleCycleParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 4, 1))
+	expandErr := expandBundleCycleParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.Slugs) > genrt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BundleCycle", Package: "catalogdb", Items: len(p.Slugs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 4, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.MaxRowsPerStatement(sqlDialect, 4, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -7076,17 +7076,17 @@ func (pl *Pipeline) RelatedProducts(productID sqlgen.Arg[int64], tenantID int64,
 		Relations: relations,
 		Limit:     limit,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeRelatedProductsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 6, 1))
+	vk, colMask, flagMask, approxArgs := computeRelatedProductsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandRelatedProductsPipelineParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 6, 1), pl.p, productID)
+		expandErr = expandRelatedProductsPipelineParams(argBuf, sqlDialect, p, genrt.PadListLimit, pl.p, productID)
 	}
 	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 6, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: len(p.Relations), Limit: genrt.MaxRowsPerStatement(sqlDialect, 6, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), genrt.MaxRowsPerStatement(sqlDialect, 6, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -7391,14 +7391,14 @@ func (pl *Pipeline) ProductNeighbourhood(rootID int64, tenantID int64, relations
 		MaxDepth:   maxDepth,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeProductNeighbourhoodKey(p, genrt.MaxRowsPerStatement(sqlDialect, 5, 1))
+	vk, colMask, flagMask, approxArgs := computeProductNeighbourhoodKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandProductNeighbourhoodParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 5, 1))
+	expandErr := expandProductNeighbourhoodParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 5, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ProductNeighbourhood", Package: "catalogdb", Items: len(p.Relations), Limit: genrt.MaxRowsPerStatement(sqlDialect, 5, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), genrt.MaxRowsPerStatement(sqlDialect, 5, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

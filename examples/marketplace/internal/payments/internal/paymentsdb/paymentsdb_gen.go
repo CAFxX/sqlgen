@@ -778,14 +778,14 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 }
 
 func (pl *Pipeline) Move(p MoveParams) *sqlgen.ExecFuture {
-	vk, colMask, flagMask, approxArgs := computeMoveKey(p, genrt.MaxRowsPerStatement(sqlDialect, 8, 1))
+	vk, colMask, flagMask, approxArgs := computeMoveKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandMoveParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 8, 1))
+	expandErr := expandMoveParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.From) > genrt.MaxRowsPerStatement(sqlDialect, 8, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: len(p.From), Limit: genrt.MaxRowsPerStatement(sqlDialect, 8, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.From), genrt.MaxRowsPerStatement(sqlDialect, 8, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.From), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

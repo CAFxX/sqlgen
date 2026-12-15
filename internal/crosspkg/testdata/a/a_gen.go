@@ -1172,14 +1172,14 @@ func (q *Queries) DropItems(ctx context.Context, p DropItemsParams) (sql.Result,
 }
 
 func (pl *Pipeline) DropItems(p DropItemsParams) *sqlgen.ExecFuture {
-	vk, colMask, flagMask, approxArgs := computeDropItemsKey(p, genrt.MaxRowsPerStatement(sqlDialect, 1, 1))
+	vk, colMask, flagMask, approxArgs := computeDropItemsKey(p, genrt.PadListLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDropItemsParams(argBuf, sqlDialect, p, genrt.MaxRowsPerStatement(sqlDialect, 1, 1))
+	expandErr := expandDropItemsParams(argBuf, sqlDialect, p, genrt.PadListLimit)
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DropItems", Package: "a", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.MaxRowsPerStatement(sqlDialect, 1, 1))
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
