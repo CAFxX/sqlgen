@@ -302,22 +302,57 @@ statements:
       )
       SELECT 1 AS paid:int32 FROM paid
 
-  # The payouts not ended that were opened :grace_us ago, oldest first, in every marketplace, paged
-  # as payments' unfinished refunds are.
-  - name: UnfinishedPayouts
+  # Says that an attempt recorded an answer about the payout, as payments' Attempted of a payment.
+  - name: PayoutAttempted
+    kind: exec
+    sql: |
+      UPDATE ledger.payouts SET attempted_at = statement_timestamp()
+      WHERE tenant_id = :tenant_id:int64 AND public_id = :payout:platform.PublicID
+
+  # Hands the payouts still requested that no attempt has recorded an answer about since :quiet
+  # (StalledPayouts' cutoff) back to a new workflow each, at most :limit, the longest idle first,
+  # as payments' HandBack does payments; the input is OpenPayouts'.
+  - name: HandBackPayouts
     kind: many
     args: struct
-    result_type: UnfinishedPayout
+    result_type: HandedBackPayout
     sql: |
-      SELECT p.tenant_id:int64, p.id:int64, p.public_id:platform.PublicID, p.seller_id:int64,
-             p.created_at:time.Time, w.before:time.Time
-      FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz), statement_timestamp()
-              - CAST(:grace_us:int64 AS bigint) * interval '1 microsecond') AS before) AS w
-      JOIN ledger.payouts p ON p.created_at <= w.before
-      WHERE p.status = 'requested'
-        AND (p.created_at, p.tenant_id, p.id)
-              > (:after_created:time.Time, :after_tenant:int64, :after_id:int64)
-      ORDER BY p.created_at, p.tenant_id, p.id
+      WITH due AS (
+        SELECT p.id, p.attempted_at FROM ledger.payouts p
+        WHERE p.tenant_id = :tenant_id:int64 AND p.status = 'requested'
+          AND p.attempted_at <= :quiet:time.Time
+        ORDER BY p.attempted_at, p.id
+        LIMIT :limit:int64
+        FOR NO KEY UPDATE OF p SKIP LOCKED
+      ), handed AS (
+        UPDATE ledger.payouts p SET attempted_at = statement_timestamp()
+        FROM due d
+        WHERE p.tenant_id = :tenant_id AND p.id = d.id
+        RETURNING p.tenant_id, p.id, p.public_id,
+                  (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since
+      )
+      SELECT h.public_id:platform.PublicID,
+             dbos.enqueue_workflow(
+               workflow_name => :workflow:string,
+               queue_name => :queue:string,
+               positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
+                 'tenant', h.tenant_id, 'payout', h.public_id)],
+               workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)
+               AS workflow_id:string
+      FROM handed h
+      ORDER BY h.id
+
+  # payments' StalledRefunds of the payouts still requested (HandBackPayouts).
+  - name: StalledPayouts
+    kind: many
+    result_type: PayoutStall
+    sql: |
+      SELECT DISTINCT p.tenant_id:int64, w.quiet:time.Time
+      FROM (SELECT statement_timestamp()
+                     - CAST(:idle_us:int64 AS bigint) * interval '1 microsecond' AS quiet) AS w
+      JOIN ledger.payouts p ON p.attempted_at <= w.quiet
+      WHERE p.status = 'requested' AND p.tenant_id > :after_tenant:int64
+      ORDER BY p.tenant_id
       LIMIT :limit:int64
 
   # The balance of one of the marketplace's own accounts: what was debited less what was credited

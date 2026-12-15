@@ -1425,43 +1425,41 @@ func TestAPayoutIsAtMostTheLargestPayment(t *testing.T) {
 
 // ---- What is left over ----
 
-// A payout whose workflow did not end it is ended by reconciliation once it is Grace old, and one
-// the provider refuses is told to a person, as its workflow would have.
-func TestReconciliationEndsPayoutsLeftBehind(t *testing.T) {
+// A payout no attempt has answered about for Idle is handed back to a new workflow, as a payment
+// is, however many pages there are of them, and the worker pays it.
+func TestReconciliationHandsBackPayoutsLeftBehind(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
-	var sellers []int64
 	for i := range 3 {
-		sellers = append(sellers, a.seller(t, fmt.Sprint("left-", i)))
-		a.owes(t, sellers[i], 100)
+		a.owes(t, a.seller(t, fmt.Sprint("left-", i)), 100)
 	}
 	a.payOut(t, 10)
 	rows := a.payoutRows(t)
-	if tally, found := a.pass(t, a.pay, time.Hour); tally != (app.Tally{}) || found != nil {
-		t.Fatalf("before their grace is over: %+v %+v", tally, found)
+	if tally, found := a.pass(t, 0); tally != (app.Tally{}) || found != nil {
+		t.Fatalf("attempted lately: %+v %+v", tally, found)
 	}
-	// the provider has not decided on the first, refuses the second and sends the third
-	calls := 0
-	a.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
-		calls++
-		return []fakepay.Fault{fakepay.Pend, fakepay.Decline, fakepay.OK}[min(calls-1, 2)]
-	})
-	tally, found := a.pass(t, a.pay, 0)
-	if tally != (app.Tally{Ended: 2, Open: 1}) || len(found) != 2 {
+	a.stall(t)
+	tally, found := a.pass(t, 0)
+	if tally != (app.Tally{HandedBack: 3}) || len(found) != 3 {
 		t.Fatalf("a pass: %+v %+v", tally, found)
 	}
-	for i, want := range []struct {
-		status ledger.PayoutStatus
-		person bool
-	}{{ledger.PayoutRequested, false}, {ledger.PayoutFailed, true}} {
-		f := found[i]
-		if f.Tenant != a.Tenant || f.Payout != rows[i].id || f.PayoutStatus != want.status ||
-			f.NeedsPerson() != want.person {
-			t.Errorf("found %+v, want %s", f, want.status)
+	for i, f := range found {
+		if f.Tenant != a.Tenant || f.Payout != rows[i].id || f.NeedsPerson() ||
+			f.PayoutStatus != ledger.PayoutRequested || !strings.HasPrefix(handedBackTo(t, f),
+			ledger.PayoutWorkflowID(a.Tenant, f.Payout)+":r") {
+			t.Errorf("found %+v", f)
 		}
 	}
-	a.fake.ResolvePayouts(payments.Payee{Tenant: a.Tenant, Seller: sellers[0]}, true)
-	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{Ended: 1}) || found != nil {
-		t.Errorf("once decided: %+v %+v", tally, found)
+	if n := a.work(t); n != 3 {
+		t.Fatalf("%d workflows ran", n)
+	}
+	for _, r := range a.payoutRows(t) {
+		if r.status != ledger.PayoutPaid {
+			t.Errorf("payout %+v", r)
+		}
+	}
+	a.stall(t)
+	if tally, found := a.pass(t, 0); tally != (app.Tally{}) || found != nil {
+		t.Errorf("once paid: %+v %+v", tally, found)
 	}
 }

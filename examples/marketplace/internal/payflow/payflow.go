@@ -16,9 +16,11 @@
 //
 // A workflow may never finish: it gives up, DBOS marks it failed, or its executor id is retired. So
 // a worker given the control plane's database also reconciles (Config.Control), on a timer of its
-// own and not as a DBOS workflow, which would share the fate of what it backs up; on the same timer
-// it cancels what sellers did not ship in time and expires what buyers did not send back in time
-// (Config.Fulfillment), and on another it makes the payout runs.
+// own: it hands what no attempt has answered about for long back to a new workflow, on the queue,
+// whatever became of the one before (app.Payments.Reconcile), so it relies on DBOS's queue running
+// but on no workflow in particular. On the same timer it cancels what sellers did not ship in time
+// and expires what buyers did not send back in time (Config.Fulfillment), and on another it makes
+// the payout runs.
 package payflow
 
 import (
@@ -102,9 +104,11 @@ type Config struct {
 	// memory.
 	Concurrency int
 	// Control is the control plane's database (platform.RoleOperator). With one the worker
-	// reconciles (app.Payments.Reconcile): as it starts and every ReconcileEvery (5m) it takes on
-	// the payments of every marketplace that are not final Grace (15m) after their window, one at a
-	// time beside Concurrency, and logs what remains, at Error what needs a person. After each pass
+	// reconciles (app.Payments.Reconcile): as it starts and every ReconcileEvery (5m) it hands the
+	// payments of every marketplace that are not final Grace (15m) after their window, and the
+	// refunds and payouts not ended, back to a new workflow when no attempt has recorded an answer
+	// about them for longer than a workflow waits (RetryMax + AttemptTimeout + Grace), and logs
+	// each, at Error what needs a person. After each pass
 	// it cancels the shipments and expires the returns past their time (Fulfillment, which Control
 	// requires); and as it starts and every PayoutEvery (24h) it makes the payout run of every
 	// marketplace. Any number of workers may and at least one must, or what a workflow does not
@@ -273,8 +277,9 @@ func (w *Worker) payOut(ctx context.Context) {
 }
 
 func (w *Worker) pass(ctx context.Context) {
-	how := app.Reconciliation{Grace: w.cfg.Grace, Attempt: w.cfg.AttemptTimeout,
-		Page: reconcilePage}
+	// A live workflow records an answer at least once a wait and an attempt; Grace is the margin.
+	how := app.Reconciliation{Grace: w.cfg.Grace,
+		Idle: w.cfg.RetryMax + w.cfg.AttemptTimeout + w.cfg.Grace, Page: reconcilePage}
 	tally, err := w.payments.Reconcile(ctx, w.cfg.Control, how, w.report(ctx))
 	switch {
 	case ctx.Err() != nil:
@@ -282,8 +287,8 @@ func (w *Worker) pass(ctx context.Context) {
 	case err != nil:
 		w.cfg.Logger.ErrorContext(ctx, "payflow: reconciliation failed", "error", err)
 	case tally != app.Tally{}:
-		w.cfg.Logger.InfoContext(ctx, "payflow: reconciled", "ended", tally.Ended,
-			"open", tally.Open, "disputed", tally.Disputed, "declined", tally.Declined)
+		w.cfg.Logger.InfoContext(ctx, "payflow: reconciled", "handed_back", tally.HandedBack,
+			"disputed", tally.Disputed, "declined", tally.Declined)
 	}
 	swept, err := w.cfg.Fulfillment.Sweep(ctx, w.cfg.Control, reconcilePage,
 		w.cfg.AttemptTimeout, w.report(ctx))
@@ -297,7 +302,7 @@ func (w *Worker) pass(ctx context.Context) {
 	}
 }
 
-// report logs what a pass could not settle, at Error what needs a person.
+// report logs what a pass or a workflow could not settle, at Error what needs a person.
 func (w *Worker) report(ctx context.Context) func(app.Finding) {
 	return func(f app.Finding) {
 		what := "a payment"
@@ -478,9 +483,9 @@ func (w *Worker) paying(in payments.WorkflowInput) attempting {
 
 // unadvanced is the error that ends the workflow of the tenant's payment, refund or payout (kind)
 // an attempt failed with (there is no such thing, or its item is forged), nil for any other, which
-// it logs: the next attempt makes that one again. One that says money is held or moved and the
-// record does not settle it (app.ErrUnconfirmed, app.ErrUnrecorded) is logged at Error, as a
-// person has to look (app.Finding.NeedsPerson); any other at Warn.
+// it reports as a finding: the next attempt makes that one again. One that says money is held or
+// moved and the record does not settle it (app.ErrUnconfirmed, app.ErrUnrecorded) is logged at
+// Error, as a person has to look (app.Finding.NeedsPerson); any other at Warn.
 func (w *Worker) unadvanced(ctx context.Context, tenant platform.TenantID, kind string,
 	id platform.PublicID, err error) error {
 	switch {
@@ -490,12 +495,16 @@ func (w *Worker) unadvanced(ctx context.Context, tenant platform.TenantID, kind 
 	case errors.Is(err, payments.ErrForged):
 		return fmt.Errorf("payflow: %w", err)
 	default:
-		level := slog.LevelWarn
-		if errors.Is(err, app.ErrUnconfirmed) || errors.Is(err, app.ErrUnrecorded) {
-			level = slog.LevelError
+		f := app.Finding{Tenant: tenant, Err: err}
+		switch kind {
+		case "payment":
+			f.Payment = id
+		case "refund":
+			f.Refund = id
+		default:
+			f.Payout = id
 		}
-		w.cfg.Logger.Log(ctx, level, "payflow: the "+kind+" was not advanced", "tenant", tenant,
-			kind, id, "error", err)
+		w.report(ctx)(f)
 	}
 	return nil
 }
@@ -537,9 +546,9 @@ func (w *Worker) refunding(in payments.RefundWorkflowInput) attempting {
 }
 
 // payingOut is a step of a payout, as refunding is of a refund: app.Payments.AttemptPayout. A
-// payout found refused is logged at Error, however it came to be (this step's answer, or one
-// recorded before it began): the seller is still owed and a later run tries again, but one whose
-// payouts keep failing needs a person.
+// payout found refused is reported as needing a person, however it came to be (this step's
+// answer, or one recorded before it began): the seller is still owed and a later run tries again,
+// but one whose payouts keep failing needs a person.
 func (w *Worker) payingOut(in ledger.PayoutWorkflowInput) attempting {
 	return func(ctx context.Context, last found) (found, error) {
 		item, status := last.Payout, ledger.PayoutRequested
@@ -567,9 +576,9 @@ func (w *Worker) payingOut(in ledger.PayoutWorkflowInput) attempting {
 			status = after
 		}
 		if status == ledger.PayoutFailed {
-			w.cfg.Logger.ErrorContext(ctx, "payflow: a payout failed", "tenant", in.Tenant,
-				"payout", in.Payout, "seller", item.Seller, "amount", item.AmountMinor,
-				"currency", item.Currency)
+			w.report(ctx)(app.Finding{Tenant: in.Tenant, Payout: in.Payout,
+				PayoutStatus: status, Err: fmt.Errorf("payflow: the provider refused %d %s "+
+					"to seller %d", item.AmountMinor, item.Currency, item.Seller)})
 		}
 		return found{Status: string(status), Final: status.Final(), Payout: item}, nil
 	}

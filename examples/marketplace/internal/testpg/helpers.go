@@ -1,6 +1,7 @@
 package testpg
 
 import (
+	"database/sql"
 	"fmt"
 	"sync"
 	"testing"
@@ -48,4 +49,21 @@ func (d *DB) AsOwner(tb testing.TB, tenant platform.TenantID, query string, args
 	}
 	_, err = tx.Exec(query, args...)
 	return err
+}
+
+// Stall ages every attempt at the tenant's payments, refunds and payouts by a day, through super (a
+// superuser's database): as reconciliation sees them, the work on what is not final stopped then.
+func Stall(tb testing.TB, super *sql.DB, tenant platform.TenantID) {
+	tb.Helper()
+	if _, err := super.Exec(`WITH payments AS (
+			UPDATE payments.intents SET attempted_at = attempted_at - interval '1 day'
+			WHERE tenant_id = $1
+		), refunds AS (
+			UPDATE payments.refunds SET attempted_at = attempted_at - interval '1 day'
+			WHERE tenant_id = $1
+		)
+		UPDATE ledger.payouts SET attempted_at = attempted_at - interval '1 day'
+		WHERE tenant_id = $1`, int64(tenant)); err != nil {
+		tb.Fatal(err)
+	}
 }

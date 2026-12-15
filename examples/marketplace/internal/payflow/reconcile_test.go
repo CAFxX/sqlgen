@@ -32,9 +32,10 @@ func (m *market) becomes(t *testing.T, id platform.PublicID, want string) {
 	eventually(t, "the payment is "+want, func() bool { return m.state(t, id).payment == want })
 }
 
-// What no workflow will finish is ended by the reconciliation of any worker: the payment of a
-// workflow that DBOS marked failed, of one that gave up, and of one left to an executor that never
-// came back. If that executor does come back, its workflow finds the payment ended and ends.
+// What no workflow will finish any worker's reconciliation hands back to a new workflow, which
+// ends it: the payment of a workflow that DBOS marked failed, of one that gave up, and of one left
+// to an executor that never came back. If that executor does come back, its workflow finds the
+// payment ended and ends.
 func TestReconciliationEndsThePaymentsOfStrandedWorkflows(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
@@ -67,6 +68,7 @@ func TestReconciliationEndsThePaymentsOfStrandedWorkflows(t *testing.T) {
 	for _, id := range []platform.PublicID{failed, left, gaveUp} {
 		m.overdue(t, id)
 	}
+	m.stall(t)
 	m.start(t, nil, m.reconciling(t))
 	m.becomes(t, failed, "expired")
 	m.becomes(t, left, "captured")
@@ -123,8 +125,8 @@ func (s *stuck) Void(ctx context.Context, key string,
 	return s.Provider.Void(ctx, key, id)
 }
 
-// A pass logs what it cannot end, loudly where only a person can, and Close ends the pass under
-// way, a call to the provider that does not return included.
+// What a pass hands back its worker runs: it logs what it cannot end, loudly where only a person
+// can, and Close ends a call to the provider under way that does not return.
 func TestReconciliationReportsAndStopsWithItsWorker(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
@@ -132,6 +134,7 @@ func TestReconciliationReportsAndStopsWithItsWorker(t *testing.T) {
 	m.exec(t, `DELETE FROM dbos.workflow_status`) // nothing but reconciliation looks at them
 	m.overdue(t, taken)
 	m.overdue(t, silent)
+	m.stall(t)
 	provider := &stuck{Provider: m.fake, taken: taken, silent: silent, asked: make(chan struct{}),
 		gaveUp: make(chan struct{}, 1)}
 	w := m.start(t, m.through(provider), m.reconciling(t), func(c *Config) {
@@ -142,9 +145,9 @@ func TestReconciliationReportsAndStopsWithItsWorker(t *testing.T) {
 	case <-time.After(patience):
 		t.Fatal("no pass")
 	}
-	if got := m.logs.matching("ERROR payflow: a payment needs a person"); len(got) != 1 {
-		t.Fatalf("logged %q", m.logs.matching(""))
-	}
+	eventually(t, "the payment whose money was taken is logged", func() bool {
+		return len(m.logs.matching("ERROR payflow: a payment needs a person")) == 1
+	})
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +170,7 @@ func TestAWorkerReconcilesAsItStarts(t *testing.T) {
 	id := m.order(t)
 	m.exec(t, `DELETE FROM dbos.workflow_status`)
 	m.overdue(t, id)
+	m.stall(t)
 	m.exec(t, `INSERT INTO payments.inbox (tenant_id, provider, provider_event_id, payment, kind,
 		amount_minor, currency, provider_payment_id, payload, outcome)
 		VALUES ($1, 'acme', 'odd', $2, 'captured', 1, 'EUR', 'p1', '', 'rejected')`, m.Tenant, id)
@@ -181,18 +185,22 @@ func TestAWorkerReconcilesAsItStarts(t *testing.T) {
 	}
 }
 
-// A payment left open and a pass that fails are logged, and the next pass is made.
+// A payment handed back is logged, once, and its new workflow keeps at it until the provider
+// answers; a pass that fails is logged, and the next pass is made.
 func TestAFailedPassIsLoggedAndMadeAgain(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
 	id := m.order(t)
 	m.exec(t, `DELETE FROM dbos.workflow_status`)
 	m.overdue(t, id)
-	m.calls(fakepay.Retrieve, fakepay.Unreachable)
+	m.stall(t)
+	asked := m.calls(fakepay.Retrieve, fakepay.Unreachable)
 	m.start(t, nil, m.reconciling(t))
-	eventually(t, "two passes log the payment left open", func() bool {
-		return len(m.logs.matching("WARN payflow: a payment is not ended")) >= 2
-	})
+	eventually(t, "the new workflow asks again", func() bool { return asked() >= 2 })
+	if got := m.logs.matching("handed back"); len(got) != 1 ||
+		!strings.HasPrefix(got[0], "WARN payflow: a payment is not ended") {
+		t.Fatalf("logged %q", got)
+	}
 	m.fake.Script(nil)
 	m.becomes(t, id, "expired")
 
@@ -224,7 +232,7 @@ func TestAWorkerPaysSellers(t *testing.T) {
 	m.start(t, nil, m.reconciling(t), func(c *Config) { c.PayoutEvery = 5 * time.Millisecond })
 	to := payments.Payee{Tenant: m.Tenant, Seller: seller}
 	eventually(t, "the refused payout is logged", func() bool {
-		return len(m.logs.matching("ERROR payflow: a payout failed")) > 0
+		return len(m.logs.matching("ERROR payflow: a payout needs a person")) > 0
 	})
 	eventually(t, "a later run pays", func() bool { return len(m.fake.Payouts(to)) == 1 })
 	eventually(t, "it is recorded", func() bool {
@@ -260,7 +268,7 @@ func TestAPayoutRefusedBeforeItsWorkflowIsLogged(t *testing.T) {
 		id)); err != nil || got != ledger.PayoutFailed {
 		t.Fatalf("the workflow ended %s, %v", got, err)
 	}
-	if got := m.logs.matching("ERROR payflow: a payout failed"); len(got) != 1 {
+	if got := m.logs.matching("ERROR payflow: a payout needs a person"); len(got) != 1 {
 		t.Errorf("logged %q", got)
 	}
 }
@@ -283,6 +291,7 @@ func TestAWorkerSweepsAndRefunds(t *testing.T) {
 	m.fake.Script(nil)
 
 	late := m.order(t)
+	m.stall(t)
 	m.start(t, nil, m.reconciling(t))
 	m.becomes(t, late, "captured")
 	m.exec(t, `UPDATE fulfillment.shipments h SET ship_by = statement_timestamp()
@@ -311,6 +320,7 @@ func TestAWorkflowOfAnEarlierNameIsLeftToReconciliation(t *testing.T) {
 	m.exec(t, `UPDATE dbos.workflow_status SET name = $1 WHERE workflow_uuid = $2`,
 		earlierPaymentWorkflow, workflow)
 	m.overdue(t, id)
+	m.stall(t)
 	asked := m.calls(fakepay.Authorize, fakepay.OK)
 	w := m.start(t, nil, m.reconciling(t))
 	var names []string

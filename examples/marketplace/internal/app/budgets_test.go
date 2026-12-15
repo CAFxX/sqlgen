@@ -161,14 +161,14 @@ var budgets = map[string]trips{
 	"Notify: rejected":                 {app: 1},
 	"Notify: unknown payment":          {app: 1},
 
-	// passes over every marketplace
-	"Reconcile: nothing to do":                {control: 5},
-	"Reconcile: 10 payments never authorized": {app: 20, control: 5},
-	"Reconcile: 10 authorized payments":       {app: 20, control: 5},
-	"Reconcile: 10 refunds":                   {app: 20, control: 5},
-	"Reconcile: 10 payouts":                   {app: 20, control: 5},
-	"Reconcile: 10 declined refunds":          {control: 5},
-	"Reconcile: 10 payments, no answer":       {control: 5},
+	// passes over every marketplace: a page of every list in one round trip of the control plane,
+	// and a pass hands back what of a kind stopped in a marketplace in one of the marketplace's
+	"Reconcile: nothing to do":                {control: 1},
+	"Reconcile: 10 payments never authorized": {app: 1, control: 1},
+	"Reconcile: 10 authorized payments":       {app: 1, control: 1},
+	"Reconcile: 10 refunds":                   {app: 1, control: 1},
+	"Reconcile: 10 payouts":                   {app: 1, control: 1},
+	"Reconcile: 10 declined refunds":          {control: 1},
 	"Sweep: nothing to do":                    {control: 2},
 	"Sweep: 10 shipments and 10 returns":      {app: 20, control: 2},
 	"PayOutAll: 5 marketplaces":               {app: 5, control: 1},
@@ -903,16 +903,21 @@ func TestBudgetsOfPasses(t *testing.T) {
 	t.Parallel()
 	m := newMeter(t, testpg.Fresh(t))
 	ignore := func(app.Finding) {}
+	// what each row stalls is handed back, and a worker then ends it
 	reconcile := func(row string, want app.Tally) {
 		t.Helper()
+		m.stall(t)
 		m.succeeds(t, row, func() error {
 			got, err := m.pay.Reconcile(ctx, m.control,
-				app.Reconciliation{Attempt: time.Minute, Page: 100}, ignore)
+				app.Reconciliation{Idle: time.Hour, Page: 100}, ignore)
 			if got != want {
 				t.Errorf("%s: %+v, want %+v", row, got, want)
 			}
 			return err
 		})
+		if n := m.work(t); n != want.HandedBack {
+			t.Errorf("%s: %d workflows ran", row, n)
+		}
 	}
 	sweep := func(row string, want app.Swept) {
 		t.Helper()
@@ -934,12 +939,12 @@ func TestBudgetsOfPasses(t *testing.T) {
 		}
 	}
 	ten(func(s sale) { m.overdue(t, s) })
-	reconcile("Reconcile: 10 payments never authorized", app.Tally{Ended: 10})
+	reconcile("Reconcile: 10 payments never authorized", app.Tally{HandedBack: 10})
 	ten(func(s sale) {
 		m.advance(t, s)
 		m.overdue(t, s)
 	})
-	reconcile("Reconcile: 10 authorized payments", app.Tally{Ended: 10})
+	reconcile("Reconcile: 10 authorized payments", app.Tally{HandedBack: 10})
 
 	for range 10 { // each of two sellers: a shipment to leave overdue, and one to return
 		s, parts := m.both(t)
@@ -950,13 +955,13 @@ func TestBudgetsOfPasses(t *testing.T) {
 		m.late(t, get(m.sendBack(t, s, parts[0], units{0: 1}))(t).ID)
 	}
 	sweep("Sweep: 10 shipments and 10 returns", app.Swept{Canceled: 10, Expired: 10})
-	reconcile("Reconcile: 10 refunds", app.Tally{Ended: 10})
+	reconcile("Reconcile: 10 refunds", app.Tally{HandedBack: 10})
 
 	for i := range 10 {
 		m.owes(t, m.seller(t, fmt.Sprint("owed-", i)), 100)
 	}
 	m.payOut(t, 100)
-	reconcile("Reconcile: 10 payouts", app.Tally{Ended: 10})
+	reconcile("Reconcile: 10 payouts", app.Tally{HandedBack: 10})
 
 	m.refusing(fakepay.Refund)
 	for range 5 {
@@ -965,10 +970,6 @@ func TestBudgetsOfPasses(t *testing.T) {
 		m.refund(t, m.canceled(t, parts[1]))
 	}
 	reconcile("Reconcile: 10 declined refunds", app.Tally{Declined: 10})
-
-	ten(func(s sale) { m.overdue(t, s) })
-	m.met(fakepay.Retrieve, fakepay.Unreachable)
-	reconcile("Reconcile: 10 payments, no answer", app.Tally{Open: 10, Declined: 10})
 
 	for range 4 {
 		m.d.NewTenant(t)

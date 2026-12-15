@@ -256,6 +256,7 @@ func TestAWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 	for _, id := range []platform.PublicID{changed, theirs} {
 		m.overdue(t, id)
 	}
+	m.stall(t)
 	m.start(t, nil, m.reconciling(t))
 	m.becomes(t, changed, "expired")
 	m.becomes(t, theirs, "expired")

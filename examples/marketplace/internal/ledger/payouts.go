@@ -46,7 +46,8 @@ type PayoutWorkflowInput struct {
 	Payout  platform.PublicID `json:"payout"`
 }
 
-// PayoutWorkflowID is the id of the workflow of a payout: one per payout.
+// PayoutWorkflowID is the id of the workflow OpenPayouts enqueues of a payout: one per payout.
+// Reconciliation hands a payout whose work stopped back to another (Ops.HandBackPayouts).
 func PayoutWorkflowID(tenant platform.TenantID, payout platform.PublicID) string {
 	return fmt.Sprintf("payout:%d:%v", tenant, payout)
 }
@@ -120,10 +121,12 @@ func (o PayoutObservation) Status() (PayoutStatus, error) {
 }
 
 // ObservePayout queues the lock of the payout with the provider's answer to the call that sends its
-// money set beside it, for the conditions that decide what the answer means (PayoutSeen).
+// money set beside it, for the conditions that decide what the answer means (PayoutSeen), and marks
+// the payout attempted, as payments' Observe does a payment.
 func (o Ops) ObservePayout(id platform.PublicID, answer payments.Report) PayoutObservation {
 	row := o.pl.ObservePayout(string(answer.State), answer.Amount.Minor(),
 		answer.Amount.Currency(), tenants.Currency(o.tenant), int64(o.tenant), id)
+	o.pl.PayoutAttempted(int64(o.tenant), id)
 	return PayoutObservation{ledgerdb.ObservePayoutWhere(row), row}
 }
 
@@ -148,17 +151,27 @@ func Across(p *sqlgen.Pipeline) Control {
 	return Control{ledgerdb.WrapPipeline(p)}
 }
 
-// UnfinishedPayout is a payout still requested: whose and which.
-type UnfinishedPayout = ledgerdb.UnfinishedPayout
+// PayoutStall is payments.Stall of the payouts, which have no window.
+type PayoutStall = ledgerdb.PayoutStall
 
-// UnfinishedPayouts reads at most limit payouts requested since grace ago or longer, the oldest
-// first, after the one given (nil: the first page, which fixes the instant the walk is of).
-func (c Control) UnfinishedPayouts(grace time.Duration, after *UnfinishedPayout,
-	limit int) *sqlgen.SliceFuture[UnfinishedPayout] {
-	p := ledgerdb.UnfinishedPayoutsParams{GraceUs: grace.Microseconds(), Limit: int64(limit)}
+// StalledPayouts is payments.Control.StalledRefunds of the payouts still requested
+// (Ops.HandBackPayouts).
+func (c Control) StalledPayouts(idle time.Duration, after *PayoutStall,
+	limit int) *sqlgen.SliceFuture[PayoutStall] {
+	var last int64 // tenant ids start at 1
 	if after != nil {
-		p.Before, p.AfterCreated = &after.Before, after.CreatedAt
-		p.AfterTenant, p.AfterID = after.TenantID, after.ID
+		last = after.TenantID
 	}
-	return c.pl.UnfinishedPayouts(p)
+	return c.pl.StalledPayouts(idle.Microseconds(), last, int64(limit))
+}
+
+// HandedBackPayout is a payout Ops.HandBackPayouts handed back.
+type HandedBackPayout = ledgerdb.HandedBackPayout
+
+// HandBackPayouts is payments.Ops.HandBackRefunds of the tenant's payouts still requested
+// (StalledPayouts), which it hands back to a new workflow each that begins as OpenPayouts' do.
+func (o Ops) HandBackPayouts(s PayoutStall, limit int) *sqlgen.SliceFuture[HandedBackPayout] {
+	return o.pl.HandBackPayouts(ledgerdb.HandBackPayoutsParams{TenantID: int64(o.tenant),
+		Quiet: s.Quiet, Limit: int64(limit), Workflow: PayoutWorkflowName,
+		Queue: payments.QueueName, Version: payments.WorkflowInputVersion})
 }

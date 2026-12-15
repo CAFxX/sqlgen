@@ -235,23 +235,23 @@ func (f *Fulfillment) Sweep(ctx context.Context, control *platform.DB, page int,
 		after *fulfillment.Overdue) *sqlgen.SliceFuture[fulfillment.Overdue] {
 		return fulfillment.Across(p).Overdue(after, page)
 	}
-	if err := walk(ctx, control, page, overdue, func(o fulfillment.Overdue) error {
+	if err := walk(ctx, control, page, pages(overdue, func(o fulfillment.Overdue) error {
 		tenant := platform.TenantID(o.TenantID)
 		return one(Finding{Tenant: tenant, Suborder: o.PublicID}, &swept.Canceled,
 			func(ctx context.Context) error {
 				return f.cancelOverdue(ctx, tenant, o.SellerID, o.PublicID)
 			})
-	}); err != nil {
+	})); err != nil {
 		return swept, err
 	}
 	returns := func(p *sqlgen.Pipeline,
 		after *fulfillment.OverdueReturn) *sqlgen.SliceFuture[fulfillment.OverdueReturn] {
 		return fulfillment.Across(p).OverdueReturns(after, page)
 	}
-	err = walk(ctx, control, page, returns, func(o fulfillment.OverdueReturn) error {
+	err = walk(ctx, control, page, pages(returns, func(o fulfillment.OverdueReturn) error {
 		tenant := platform.TenantID(o.TenantID)
 		return one(Finding{Tenant: tenant, Return: o.PublicID}, &swept.Expired,
 			func(ctx context.Context) error { return f.expire(ctx, tenant, o.PublicID) })
-	})
+	}))
 	return swept, err
 }

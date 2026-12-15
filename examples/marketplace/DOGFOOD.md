@@ -331,7 +331,7 @@ sqlgen defect.
 
 A named parameter used in two places is one Go argument and two bound parameters on PostgreSQL too, which can refer to
 one `$n` as often as it likes; a statement that reads the value twice sends it twice (`Move`, `Classify`).
-Reconciliation's listing computes its cutoff in a one-row `FROM` subquery for that reason. Composed queries bind
+Reconciliation's listings compute their cutoffs in a one-row `FROM` subquery for that reason. Composed queries bind
 their own: the ledger's journal of a capture joins `orders.Suborders`, a contract that takes no tenant, to the
 payment's, which does. It also costs where the guard on unfiltered writes applies (statements with optional blocks or
 composed queries): the guard wants of each `UPDATE` a comparison of the changed table's column with a value, and does

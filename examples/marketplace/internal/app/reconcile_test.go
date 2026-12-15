@@ -2,8 +2,10 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments/fakepay"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -31,18 +34,28 @@ func newAudited(t *testing.T) *audited {
 	return &audited{tillIn(t, shopIn(t, d, nil)), d.Platform(t, platform.RoleOperator)}
 }
 
-// pass runs one pass over what has been past its window for grace, a few rows at a time.
-func (a *audited) pass(t testing.TB, pay *app.Payments, grace time.Duration) (app.Tally,
-	[]app.Finding) {
+// patient is how a pass of these tests goes about it: an hour is long past any of their
+// attempts, so that only what a test stalls (testpg.Stall) is handed back; two rows at a time.
+func patient(grace time.Duration) app.Reconciliation {
+	return app.Reconciliation{Grace: grace, Idle: time.Hour, Page: 2}
+}
+
+// pass runs one pass over what has been past its window for grace, and returns what it found.
+func (a *audited) pass(t testing.TB, grace time.Duration) (app.Tally, []app.Finding) {
 	t.Helper()
 	var found []app.Finding
-	tally, err := pay.Reconcile(ctx, a.control,
-		app.Reconciliation{Grace: grace, Attempt: time.Minute, Page: 2},
+	tally, err := a.pay.Reconcile(ctx, a.control, patient(grace),
 		func(f app.Finding) { found = append(found, f) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	return tally, found
+}
+
+// stall makes the work on what of the till is not final look stopped a day ago.
+func (w *till) stall(t testing.TB) {
+	t.Helper()
+	testpg.Stall(t, w.super, w.Tenant)
 }
 
 // met makes every call of a method meet the fault.
@@ -55,10 +68,104 @@ func (w *till) met(of fakepay.Op, fault fakepay.Fault) {
 	})
 }
 
+// handedBackID is the id of a workflow a pass handed something back to: the first one's, and
+// the attempt it was idle since.
+var handedBackID = regexp.MustCompile(`^((?:pay|refund|payout):[0-9]+:[0-9a-f-]+):r[0-9]+$`)
+
+// workflowInput is the input of a workflow of a payment, refund or payout.
+type workflowInput struct {
+	Version int               `json:"v"`
+	Tenant  platform.TenantID `json:"tenant"`
+	Payment platform.PublicID `json:"payment"`
+	Refund  platform.PublicID `json:"refund"`
+	Payout  platform.PublicID `json:"payout"`
+}
+
+// handedBack is a workflow a pass handed some of the till's work back to, not yet run.
+type handedBack struct {
+	ID, Name string
+	Told     workflowInput
+}
+
+// handedBack reads the workflows passes handed the till's work back to that no worker ran, by id.
+func (w *till) handedBack(t testing.TB) []handedBack {
+	t.Helper()
+	rows := get(w.super.Query(`SELECT w.workflow_uuid, w.name, n.inputs
+		FROM dbos.workflow_status w JOIN dbos.workflow_input n USING (workflow_uuid)
+		WHERE w.queue_name = $2 AND w.status = 'ENQUEUED'
+			AND w.workflow_uuid ~ ('^[a-z]+:' || $1::bigint || ':[^:]+:r')
+		ORDER BY w.workflow_uuid`, w.Tenant, payments.QueueName))(t)
+	defer rows.Close()
+	var all []handedBack
+	for rows.Next() {
+		var (
+			h     handedBack
+			input []byte
+			args  struct{ PositionalArgs []workflowInput }
+		)
+		if err := rows.Scan(&h.ID, &h.Name, &input); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(input, &args); err != nil || len(args.PositionalArgs) != 1 {
+			t.Fatalf("workflow %s was told %s: %v", h.ID, input, err)
+		}
+		h.Told = args.PositionalArgs[0]
+		all = append(all, h)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+// work is a worker that runs the workflows passes handed the till's work back to: from the ids
+// each was told, as its first step does, it takes the payment, refund or payout to its end, and
+// the workflow is done. It returns how many it ran.
+func (w *till) work(t testing.TB) int {
+	t.Helper()
+	all := w.handedBack(t)
+	for _, h := range all {
+		final := false
+		for range maxSteps {
+			switch h.Name {
+			case payments.WorkflowName:
+				final = get(w.pay.Advance(ctx, w.Tenant, h.Told.Payment))(t).Status.Final()
+			case payments.RefundWorkflowName:
+				final = get(w.pay.AdvanceRefund(ctx, w.Tenant, h.Told.Refund))(t).Final()
+			case ledger.PayoutWorkflowName:
+				final = get(w.pay.AdvancePayout(ctx, w.Tenant, h.Told.Payout))(t).Final()
+			default:
+				t.Fatalf("workflow %s is named %s", h.ID, h.Name)
+			}
+			if final {
+				break
+			}
+		}
+		if !final {
+			t.Fatalf("the work of %s did not end", h.ID)
+		}
+		w.superExec(t, `UPDATE dbos.workflow_status SET status = 'SUCCESS'
+			WHERE workflow_uuid = $1`, h.ID)
+	}
+	return len(all)
+}
+
+// handedBackTo checks that a finding is of work handed back, and returns the workflow's id.
+func handedBackTo(t testing.TB, f app.Finding) string {
+	t.Helper()
+	if !errors.Is(f.Err, app.ErrHandedBack) {
+		t.Fatalf("found %+v", f)
+	}
+	_, id, _ := strings.Cut(f.Err.Error(), " to workflow ")
+	return id
+}
+
 // Wherever the work on a payment stopped (nothing says by whom: a workflow that gave up, one DBOS
-// marked failed, one of an executor that is gone), a pass takes it to its end once its window is
-// past, in every marketplace, and leaves alone the payments that are still within theirs.
-func TestReconciliationEndsWhatNothingElseWill(t *testing.T) {
+// marked failed, one of an executor that is gone, or none), a pass hands it back to a new
+// workflow once its window is past and no attempt has answered about it for Idle, in every
+// marketplace, and leaves alone the payments that are still within theirs, or worked on. The new
+// workflow, told what the checkout's was, takes each to its end.
+func TestReconciliationHandsBackWhatNothingElseWill(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
 	other := tillIn(t, shopIn(t, a.d, nil))
@@ -106,13 +213,48 @@ func TestReconciliationEndsWhatNothingElseWill(t *testing.T) {
 	for _, x := range all {
 		x.w.overdue(t, x.s)
 	}
-	if tally, found := a.pass(t, a.pay, time.Hour); tally != (app.Tally{}) || len(found) > 0 {
+	if tally, found := a.pass(t, 0); tally != (app.Tally{}) || len(found) > 0 {
+		t.Fatalf("attempted lately: %+v %v", tally, found)
+	}
+	a.stall(t)
+	other.stall(t)
+	if tally, found := a.pass(t, time.Hour); tally != (app.Tally{}) || len(found) > 0 {
 		t.Fatalf("within the grace: %+v %v", tally, found)
 	}
 
-	tally, found := a.pass(t, a.pay, 0)
-	if want := (app.Tally{Ended: len(all)}); tally != want || len(found) > 0 {
+	tally, found := a.pass(t, 0)
+	if want := (app.Tally{HandedBack: len(all)}); tally != want || len(found) != len(all) {
 		t.Fatalf("%+v, want %+v; %v", tally, want, found)
+	}
+	for _, x := range all {
+		i := slices.IndexFunc(found, func(f app.Finding) bool { return f.Payment == x.s.Payment })
+		if i < 0 {
+			t.Fatalf("payment %v was not handed back: %v", x.s.Payment, found)
+		}
+		f, in := found[i], get(x.w.pay.Begin(ctx, x.w.Tenant, x.s.Payment))(t)
+		id := handedBackTo(t, f)
+		first := payments.WorkflowID(x.w.Tenant, x.s.Payment)
+		if f.Tenant != x.w.Tenant || f.Status != in.Status || f.Event != "" ||
+			f.NeedsPerson() != (in.Status == payments.Capturing) || !strings.HasPrefix(id, first) {
+			t.Errorf("found %+v of a payment that is %s", f, in.Status)
+		}
+	}
+	if tally, found := a.pass(t, 0); tally != (app.Tally{}) || len(found) > 0 {
+		t.Fatalf("again: %+v %v", tally, found)
+	}
+
+	for _, w := range []*till{a.till, other} {
+		for _, h := range w.handedBack(t) {
+			want := workflowInput{Version: 1, Tenant: w.Tenant, Payment: h.Told.Payment}
+			if h.Name != payments.WorkflowName || h.Told != want ||
+				handedBackID.FindStringSubmatch(h.ID)[1] !=
+					payments.WorkflowID(w.Tenant, h.Told.Payment) {
+				t.Errorf("handed back %+v", h)
+			}
+		}
+		if n := w.work(t); n != len(all)/2 {
+			t.Fatalf("%d workflows ran, want %d", n, len(all)/2)
+		}
 	}
 	for i, x := range all {
 		if in, _ := x.w.intent(t, x.s.Payment); in.Status != x.want {
@@ -128,93 +270,171 @@ func TestReconciliationEndsWhatNothingElseWill(t *testing.T) {
 	}
 	a.check(t)
 	other.check(t)
-	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{}) || len(found) > 0 {
-		t.Fatalf("again: %+v %v", tally, found)
+	a.stall(t)
+	if tally, found := a.pass(t, 0); tally != (app.Tally{}) || len(found) > 0 {
+		t.Fatalf("once ended: %+v %v", tally, found)
 	}
 }
 
-// claiming is a provider that says the same of every payment, whatever it is asked.
-type claiming struct {
-	payments.Provider // its name
-	report            payments.Report
-}
-
-func (c claiming) Retrieve(context.Context, platform.PublicID) (payments.Report, error) {
-	return c.report, nil
-}
-
-func (c claiming) Void(context.Context, string, platform.PublicID) (payments.Report, error) {
-	return c.report, nil
-}
-
-// Where the provider's word says that money may have been taken, or makes no sense, nothing is
-// concluded, however often a pass comes by: the payment, its order, stock and coupon stay as they
-// are, and the finding says that a person has to look. An unanswered call is no such thing, and the
-// next pass tries again, unless it was to capture: then the money may have been taken.
-func TestReconciliationLeavesToAPersonWhatMayHaveTakenMoney(t *testing.T) {
+// What a pass hands back it hands back once, however many passes meet it at once and whatever
+// became of the workflow before (none, failed, or left running by an executor that is gone):
+// payments, refunds and payouts alike. It is handed back again only once its new workflow too
+// has stopped, to another.
+func TestAHandBackIsOncePerStop(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
-	never := a.sell(t, "TENOFF", map[int]int64{0: 2})
-	held := a.sell(t, "TENOFF", map[int]int64{0: 2})
-	a.advance(t, held)
-	for _, s := range []sale{never, held} {
+	var firsts []string
+	for i := range 3 {
+		s := a.sell(t, "", map[int]int64{0: 1})
 		a.overdue(t, s)
-		a.lapse(t, s)
+		firsts = append(firsts, payments.WorkflowID(a.Tenant, s.Payment))
+		_, parts := a.both(t)
+		firsts = append(firsts, payments.RefundWorkflowID(a.Tenant, a.canceled(t, parts[i%2])))
+		a.owes(t, a.seller(t, fmt.Sprint("stopped-", i)), 100)
 	}
-	taken := a.through(claiming{a.fake, payments.Report{State: payments.StateCaptured,
-		ID: "taken", Amount: never.shown}})
-	before := a.books(t)
-	for range 2 {
-		tally, found := a.pass(t, taken, 0)
-		if want := (app.Tally{Open: 2}); tally != want || len(found) != 2 {
-			t.Fatalf("%+v %v", tally, found)
+	a.payOut(t, 100)
+	for _, p := range a.books(t).Payouts {
+		firsts = append(firsts, ledger.PayoutWorkflowID(a.Tenant, p.ID))
+	}
+	// the first ones: none, failed, and left to an executor that is gone
+	for i, id := range firsts {
+		switch i % 3 {
+		case 0:
+			a.superExec(t, `DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`, id)
+		case 1:
+			a.superExec(t, `UPDATE dbos.workflow_status SET status = 'ERROR'
+				WHERE workflow_uuid = $1`, id)
+		case 2:
+			a.superExec(t, `UPDATE dbos.workflow_status SET status = 'PENDING',
+				executor_id = 'gone' WHERE workflow_uuid = $1`, id)
 		}
-		for i, s := range []sale{never, held} {
-			f := found[i]
-			if f.Tenant != a.Tenant || f.Payment != s.Payment || f.Event != "" ||
-				!f.NeedsPerson() || !errors.Is(f.Err, app.ErrUnconfirmed) {
-				t.Fatalf("found %+v", f)
+	}
+	a.stall(t)
+	// the payments' pages and the refunds' are full, the payouts' are not: what is left of a
+	// marketplace waits for the next pass
+	const passes = 4
+	tallies := make([]app.Tally, passes)
+	for i, err := range testpg.Together(passes, func(i int) error {
+		var err error
+		tallies[i], err = a.pay.Reconcile(ctx, a.control,
+			app.Reconciliation{Idle: time.Hour, Page: 3}, func(app.Finding) {})
+		return err
+	}) {
+		if err != nil {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+	}
+	handed := 0
+	for _, tally := range tallies {
+		handed += tally.HandedBack
+	}
+	once := func(round int) {
+		t.Helper()
+		got := a.handedBack(t)
+		per := map[string]int{}
+		for _, h := range got {
+			per[handedBackID.FindStringSubmatch(h.ID)[1]]++
+		}
+		for _, id := range firsts {
+			if per[id] != round {
+				t.Errorf("%s was handed back %d times, want %d", id, per[id], round)
 			}
 		}
-		if found[0].Status != payments.RequiresAuthorization ||
-			found[1].Status != payments.Authorized {
-			t.Fatalf("found %v", found)
-		}
-		if after := a.books(t); fmt.Sprintf("%+v", after) != fmt.Sprintf("%+v", before) {
-			t.Fatalf("a pass changed something:\n%+v\n%+v", before, after)
+		if len(got) != round*len(firsts) {
+			t.Fatalf("%d hand-backs, want %d", len(got), round*len(firsts))
 		}
 	}
+	once(1)
+	if handed != len(firsts) {
+		t.Fatalf("the passes counted %d, want %d", handed, len(firsts))
+	}
+	if tally, found := a.pass(t, 0); tally != (app.Tally{}) || len(found) > 0 {
+		t.Fatalf("again: %+v %v", tally, found)
+	}
+	a.stall(t) // the new workflows stopped too
+	if tally, _ := a.pass(t, 0); tally != (app.Tally{HandedBack: len(firsts)}) {
+		t.Fatalf("after the next stop: %+v", tally)
+	}
+	once(2)
+	if n := a.work(t); n != 2*len(firsts) {
+		t.Fatalf("%d workflows ran", n)
+	}
+}
 
-	a.met(fakepay.Void, fakepay.Unreachable)
-	tally, found := a.pass(t, a.pay, 0)
-	if tally != (app.Tally{Open: 2}) || len(found) != 2 {
-		t.Fatalf("%+v %v", tally, found)
+// A row another transaction holds keeps no pass waiting: the pass hands back the rest, and the
+// held one once it is let go.
+func TestAHeldRowHoldsUpNoPass(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	var sales []sale
+	for range 2 {
+		_, parts := a.both(t)
+		a.canceled(t, parts[0])
+		sales = append(sales, a.sell(t, "", map[int]int64{0: 1}))
+		a.overdue(t, sales[len(sales)-1])
 	}
-	for _, f := range found {
-		if f.NeedsPerson() || !errors.Is(f.Err, fakepay.ErrNoAnswer) {
-			t.Fatalf("found %+v", f)
-		}
+	a.stall(t)
+	tx := get(a.super.Begin())(t)
+	defer tx.Rollback()
+	var refund platform.PublicID
+	if err := tx.QueryRow(`SELECT public_id FROM payments.refunds WHERE tenant_id = $1
+		ORDER BY id LIMIT 1 FOR UPDATE`, a.Tenant).Scan(&refund); err != nil {
+		t.Fatal(err)
 	}
-	a.fake.Script(nil)
-	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{Ended: 2}) || len(found) > 0 {
-		t.Fatalf("%+v %v", tally, found)
+	if _, err := tx.Exec(`SELECT 1 FROM payments.intents WHERE tenant_id = $1
+		AND public_id = $2 FOR UPDATE`, a.Tenant, sales[0].Payment); err != nil {
+		t.Fatal(err)
 	}
+	_, found := a.pass(t, 0)
+	if len(found) != 2 || found[0].Payment != sales[1].Payment || found[1].Refund == refund ||
+		found[1].Refund == (platform.PublicID{}) {
+		t.Fatalf("with two rows held: %+v", found)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	_, found = a.pass(t, 0)
+	if len(found) != 2 || found[0].Payment != sales[0].Payment || found[1].Refund != refund {
+		t.Fatalf("once let go: %+v", found)
+	}
+}
 
-	taking := a.sell(t, "", map[int]int64{0: 1})
-	a.advance(t, taking)
-	a.advance(t, taking)
-	a.overdue(t, taking)
-	a.met(fakepay.Capture, fakepay.Lost)
-	tally, found = a.pass(t, a.pay, 0)
-	if tally != (app.Tally{Open: 1}) || len(found) != 1 || found[0].Status != payments.Capturing ||
-		!found[0].NeedsPerson() || !errors.Is(found[0].Err, fakepay.ErrNoAnswer) {
-		t.Fatalf("a capture that was not answered: %+v %+v", tally, found)
+// A pass that fails in a hand-back changes nothing of what it was to hand back: no workflow is
+// enqueued without its row being marked, nor a row marked without its workflow, whatever fails
+// first; the next pass hands it all back.
+func TestAFailedHandBackChangesNothing(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	for range 3 {
+		a.overdue(t, a.sell(t, "", map[int]int64{0: 1}))
 	}
-	a.fake.Script(nil)
-	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{Ended: 1}) || len(found) > 0 {
-		t.Fatalf("%+v %v", tally, found)
+	a.stall(t)
+	marked := func() (at string) {
+		t.Helper()
+		if err := a.super.QueryRow(`SELECT string_agg(attempted_at::text, ' ' ORDER BY id)
+			FROM payments.intents WHERE tenant_id = $1`, a.Tenant).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
 	}
-	a.check(t)
+	before := marked()
+	// the enqueue fails after the rows were marked, in the statement (this database's grant)
+	a.superExec(t, `REVOKE INSERT ON dbos.workflow_status FROM marketplace_app`)
+	if _, err := a.pay.Reconcile(ctx, a.control, patient(0), func(f app.Finding) {
+		t.Errorf("found %+v", f)
+	}); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("the pass ended with %v", err)
+	}
+	a.superExec(t, `GRANT INSERT ON dbos.workflow_status TO marketplace_app`)
+	if got := a.handedBack(t); marked() != before || len(got) > 0 {
+		t.Fatalf("a failed pass marked %s (was %s) and enqueued %v", marked(), before, got)
+	}
+	if tally, _ := a.pass(t, 0); tally != (app.Tally{HandedBack: 3}) {
+		t.Fatalf("the next pass: %+v", tally)
+	}
+	if got := a.handedBack(t); len(got) != 3 {
+		t.Fatalf("handed back %v", got)
+	}
 }
 
 // A notification the marketplace could not apply is surfaced on every pass, in whatever state its
@@ -261,7 +481,7 @@ func TestReconciliationSurfacesWhatNotificationsDoNotFit(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	tally, found := a.pass(t, a.pay, time.Hour)
+	tally, found := a.pass(t, time.Hour)
 	if got := events(found); tally != (app.Tally{Disputed: 4}) ||
 		!slices.Equal(got, []string{"early", "late", "less", "unknown"}) {
 		t.Fatalf("%+v %v", tally, got)
@@ -274,18 +494,19 @@ func TestReconciliationSurfacesWhatNotificationsDoNotFit(t *testing.T) {
 	}
 
 	a.drive(t, early)
-	_, found = a.pass(t, a.pay, time.Hour)
+	_, found = a.pass(t, time.Hour)
 	if got := events(found); !slices.Equal(got, []string{"late", "less", "unknown"}) {
 		t.Fatalf("once captured: %v", got)
 	}
 	a.superExec(t, `UPDATE payments.inbox SET outcome = 'stale' WHERE provider_event_id = 'late'`)
-	_, found = a.pass(t, a.pay, time.Hour)
+	_, found = a.pass(t, time.Hour)
 	if got := events(found); !slices.Equal(got, []string{"less", "unknown"}) {
 		t.Fatalf("once handled: %v", got)
 	}
 }
 
-// Every state that something may follow is looked at, and no final one.
+// Every state that something may follow is handed back, and no final one; the marketplaces are
+// listed by the same predicate as the hand-back's.
 func TestReconciliationLooksAtEveryStateThatIsNotFinal(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
@@ -295,77 +516,58 @@ func TestReconciliationLooksAtEveryStateThatIsNotFinal(t *testing.T) {
 		payments.AuthorizationPending, payments.Authorized, payments.Capturing, payments.Captured,
 		payments.Declined, payments.Expired, payments.Voided, payments.Failed} {
 		a.superExec(t, `UPDATE payments.intents SET status = $1`, string(status))
-		var listed *sqlgen.SliceFuture[payments.Unfinished]
+		a.stall(t)
+		var listed *sqlgen.SliceFuture[payments.Stall]
 		if err := a.control.Control(ctx, func(p *sqlgen.Pipeline) error {
-			listed = payments.Across(p).Unfinished(0, nil, 10)
+			listed = payments.Across(p).StalledPayments(0, time.Hour, nil, 10)
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		rows := get(listed.Get())(t)
-		if want := !status.Final(); want != (len(rows) == 1) {
-			t.Errorf("%s: listed %d, want it listed: %v", status, len(rows), want)
+		tally, _ := a.pass(t, 0)
+		if want := !status.Final(); want != (len(rows) == 1) || want != (tally.HandedBack == 1) {
+			t.Errorf("%s: listed %v and handed back %d, want it: %v", status, rows,
+				tally.HandedBack, want)
 		}
 	}
 }
 
-// bounded is the fake provider whose calls must carry the pass's bound.
-type bounded struct {
-	payments.Provider
-	t *testing.T
-}
-
-func (b bounded) Retrieve(c context.Context, id platform.PublicID) (payments.Report, error) {
-	if deadline, ok := c.Deadline(); !ok || time.Until(deadline) > time.Minute {
-		b.t.Errorf("a call without the attempt's deadline")
-	}
-	return b.Provider.Retrieve(c, id)
-}
-
 // A pass is of the control plane: on a database that row-level security hides the marketplaces
-// from, it fails rather than find nothing. It ends with its context, and bounds each attempt.
+// from, it fails rather than find nothing. It ends with its context.
 func TestReconciliationFailsRatherThanFindNothing(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
 	s := a.sell(t, "", map[int]int64{0: 1})
 	a.overdue(t, s)
-	opts := app.Reconciliation{Attempt: time.Minute, Page: 2}
+	a.stall(t)
 	none := func(app.Finding) { t.Error("a finding") }
-	if _, err := a.pay.Reconcile(ctx, a.db, opts, none); err == nil ||
+	if _, err := a.pay.Reconcile(ctx, a.db, patient(0), none); err == nil ||
 		!strings.Contains(err.Error(), "row-level security") {
 		t.Fatalf("on the application's database: %v", err)
 	}
 	gone, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := a.pay.Reconcile(gone, a.control, opts, none); !errors.Is(err, context.Canceled) {
+	if _, err := a.pay.Reconcile(gone, a.control, patient(0), none); !errors.Is(err,
+		context.Canceled) {
 		t.Fatalf("with a context that is over: %v", err)
 	}
-	for _, bad := range []app.Reconciliation{{Page: 2}, {Attempt: 1}, {Attempt: 1, Page: 1001},
-		{Attempt: 1, Page: 1, Grace: -1}} {
+	for _, bad := range []app.Reconciliation{{Page: 2}, {Idle: time.Microsecond - 1, Page: 2},
+		{Idle: time.Hour}, {Idle: time.Hour, Page: 1001}, {Idle: time.Hour, Page: 1, Grace: -1}} {
 		if _, err := a.pay.Reconcile(ctx, a.control, bad, none); err == nil {
 			t.Errorf("%+v was accepted", bad)
 		}
 	}
-	// an attempt too short to even read the payment leaves it where the listing saw it
-	var left []app.Finding
-	hurried := app.Reconciliation{Attempt: time.Nanosecond, Page: 2}
-	tally, err := a.pay.Reconcile(ctx, a.control, hurried,
-		func(f app.Finding) { left = append(left, f) })
-	if err != nil || tally != (app.Tally{Open: 1}) ||
-		left[0].Status != payments.RequiresAuthorization || left[0].NeedsPerson() ||
-		!errors.Is(left[0].Err, context.DeadlineExceeded) {
-		t.Fatalf("%+v, %+v, %v", tally, left, err)
-	}
-	if tally, err := a.through(bounded{a.fake, t}).Reconcile(ctx, a.control, opts,
-		none); err != nil || tally != (app.Tally{Ended: 1}) {
-		t.Fatalf("%+v, %v", tally, err)
+	if got := a.handedBack(t); len(got) > 0 {
+		t.Fatalf("handed back %v", got)
 	}
 }
 
 // Whatever history a database's payments have had (the interleavings of
 // TestPaymentsHoldUnderAnyInterleaving, with the workers then gone for good), one pass once the
-// windows are over ends every payment, with the invariants intact.
-func TestAnyHistoryIsEndedByAPass(t *testing.T) {
+// windows are over hands every payment that is not final back, and a worker ends them all, with
+// the invariants intact.
+func TestAnyHistoryIsEndedByAPassAndAWorker(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(4) {
 		t.Run(fmt.Sprint("seed", seed), func(t *testing.T) {
@@ -376,8 +578,18 @@ func TestAnyHistoryIsEndedByAPass(t *testing.T) {
 				for _, s := range a.sales {
 					a.overdue(t, s)
 				}
-				if _, found := a.pass(t, a.pay, 0); len(found) > 0 {
-					t.Errorf("found %v", found)
+				a.stall(t)
+				_, found := a.pass(t, 0)
+				for _, f := range found {
+					handedBackTo(t, f)
+				}
+				if n := a.work(t); n != len(found) {
+					t.Errorf("%d workflows ran for %d hand-backs", n, len(found))
+				}
+				for _, s := range a.sales {
+					if in, _ := a.intent(t, s.Payment); !in.Status.Final() {
+						t.Errorf("payment %v is %s", s.Payment, in.Status)
+					}
 				}
 			})
 		})
@@ -390,8 +602,7 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
 	control, sent := a.d.PlatformRecording(t, platform.RoleOperator)
-	if _, err := a.pay.Reconcile(ctx, control, app.Reconciliation{Attempt: time.Minute, Page: 2},
-		func(app.Finding) {}); err != nil {
+	if _, err := a.pay.Reconcile(ctx, control, patient(0), func(app.Finding) {}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.ful.Sweep(ctx, control, 2, time.Minute, ignore); err != nil {
@@ -412,20 +623,20 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 			continue // by the keys of what the statement before it locked
 		case strings.Contains(s.SQL, "ORDER BY h.return_by"): // before what its holds say
 			index = "shipments_unreleased"
-		case strings.Contains(s.SQL, "ORDER BY i.expires_at"):
+		case strings.Contains(s.SQL, "JOIN payments.intents i ON i.expires_at"):
 			index = "intents_unfinished"
 		case strings.Contains(s.SQL, "FROM payments.inbox n"):
 			index = "inbox_disputed"
-		case strings.Contains(s.SQL, "ORDER BY r.created_at"):
-			index = "refunds_unfinished"
+		case strings.Contains(s.SQL, "JOIN payments.refunds r ON r.attempted_at"):
+			index = "refunds_holding"
 		case strings.Contains(s.SQL, "r.status = 'declined'"):
 			index = "refunds_declined"
 		case strings.Contains(s.SQL, "ORDER BY h.ship_by"):
 			index = "shipments_overdue"
 		case strings.Contains(s.SQL, "ORDER BY r.receive_by"):
 			index = "returns_overdue"
-		case strings.Contains(s.SQL, "ORDER BY p.created_at"):
-			index = "payouts_unfinished"
+		case strings.Contains(s.SQL, "JOIN ledger.payouts p ON p.attempted_at"):
+			index = "payouts_one_in_flight"
 		default:
 			continue
 		}
@@ -448,129 +659,64 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	}
 }
 
-// A refund no workflow finishes is taken on once it is Grace old, however many pages there are of
-// them; what the provider has not decided stays open, and a declined one is a person's until the
-// operator closes it.
-func TestReconciliationEndsRefundsAndSurfacesTheDeclined(t *testing.T) {
+// A refund no attempt has answered about for Idle is handed back, as a payment is, however many
+// pages of marketplaces there are; a declined one is a person's until the operator closes it.
+func TestReconciliationHandsBackRefundsAndSurfacesTheDeclined(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
 	var ids []platform.PublicID
 	var sales []sale
-	for range 3 {
+	for range 2 {
 		s, parts := a.both(t)
 		ids = append(ids, a.canceled(t, parts[0]), a.canceled(t, parts[1]))
 		sales = append(sales, s)
 	}
-	if tally, found := a.pass(t, a.pay, time.Hour); tally != (app.Tally{}) || found != nil {
+	// more marketplaces than a page, each with a refund
+	others := make([]*till, 2)
+	for i := range others {
+		others[i] = tillIn(t, shopIn(t, a.d, nil))
+		_, parts := others[i].both(t)
+		others[i].canceled(t, parts[0])
+		others[i].stall(t)
+	}
+	if tally, found := a.pass(t, time.Hour); tally != (app.Tally{HandedBack: 2}) ||
+		len(found) != 2 || found[0].Tenant == a.Tenant || found[1].Tenant == a.Tenant {
 		t.Fatalf("young refunds: %+v %+v", tally, found)
 	}
-	// the first is declined, and two more (more than a page), the second undecided, the rest
-	// returned
-	var calls int
-	a.fake.Script(func(op fakepay.Op, _ platform.PublicID) fakepay.Fault {
-		calls++
-		switch calls {
-		case 1, 3, 4:
-			return fakepay.Decline
-		case 2:
-			return fakepay.Pend
+	a.met(fakepay.Refund, fakepay.Decline)
+	for _, id := range ids[:2] {
+		if got := a.refund(t, id); got != payments.RefundDeclined {
+			t.Fatalf("the refund is %s", got)
 		}
-		return fakepay.OK
-	})
-	tally, found := a.pass(t, a.pay, 0)
+	}
 	a.fake.Script(nil)
-	if tally != (app.Tally{Ended: 5, Open: 1}) || len(found) != 1 || found[0].Refund != ids[1] ||
-		found[0].RefundStatus != payments.RefundRequested || found[0].NeedsPerson() ||
-		found[0].Payment != sales[0].Payment {
+	a.stall(t)
+	tally, found := a.pass(t, 0)
+	if tally != (app.Tally{HandedBack: 2, Declined: 2}) || len(found) != 4 {
 		t.Fatalf("%+v %+v", tally, found)
 	}
-	a.check(t)
-	a.fake.ResolveRefunds(sales[0].Payment, true)
-	for pass := range 2 { // declined until a person closes them
-		tally, found = a.pass(t, a.pay, 0)
-		want := app.Tally{Ended: 1 - pass, Declined: 3}
-		if tally != want || len(found) != 3 || found[0].Refund != ids[0] ||
-			found[1].Refund != ids[2] || found[2].Refund != ids[3] ||
-			found[0].RefundStatus != payments.RefundDeclined || !found[0].NeedsPerson() ||
-			found[0].Tenant != a.Tenant || found[0].Payment != sales[0].Payment {
-			t.Fatalf("pass %d: %+v %+v", pass, tally, found)
+	for i, f := range found {
+		declined := i < 2
+		if f.Tenant != a.Tenant || f.Payment != sales[i/2].Payment || f.Refund != ids[i] ||
+			declined != (f.RefundStatus == payments.RefundDeclined) ||
+			!declined && (f.RefundStatus != payments.RefundRequested || handedBackTo(t, f) == "") ||
+			f.NeedsPerson() != declined {
+			t.Errorf("found %d: %+v", i, f)
 		}
 	}
+	if n := a.work(t); n != 2 {
+		t.Fatalf("%d workflows ran", n)
+	}
 	a.check(t)
+	if tally, _ = a.pass(t, 0); tally != (app.Tally{Declined: 2}) {
+		t.Fatalf("declined until a person closes them: %+v", tally)
+	}
 	if _, err := a.d.Open(t, platform.RoleOperator, false).Exec(`UPDATE payments.refunds
 		SET resolution = 'paid by hand' WHERE tenant_id = $1 AND status = 'declined'`,
 		a.Tenant); err != nil {
 		t.Fatal(err)
 	}
-	if tally, found = a.pass(t, a.pay, 0); tally != (app.Tally{}) || found != nil {
+	if tally, found = a.pass(t, 0); tally != (app.Tally{}) || found != nil {
 		t.Fatalf("closed: %+v %+v", tally, found)
 	}
-}
-
-// Money the provider says it returned and that cannot be recorded is a person's to look at.
-func TestARefundReturnedAndNotRecordedNeedsAPerson(t *testing.T) {
-	t.Parallel()
-	a := newAudited(t)
-	_, parts := a.both(t)
-	id := a.canceled(t, parts[0])
-	// the application's database goes away while the provider is asked
-	gone := a.d.Platform(t, platform.RoleApp)
-	pay := app.NewPayments(gone, answering{a.fake,
-		func(_ fakepay.Op, r payments.Report) payments.Report {
-			if err := gone.SQL().Close(); err != nil {
-				t.Error(err)
-			}
-			return r
-		}}, func(platform.TenantID) []byte { return []byte(secret) }, items)
-	tally, found := a.pass(t, pay, 0)
-	if tally != (app.Tally{Open: 1}) || len(found) != 1 || found[0].Refund != id ||
-		!errors.Is(found[0].Err, app.ErrUnrecorded) || !found[0].NeedsPerson() {
-		t.Fatalf("%+v %+v", tally, found)
-	}
-	// asking again returns nothing twice: the next pass records it
-	if tally, found := a.pass(t, a.pay, 0); tally != (app.Tally{Ended: 1}) || found != nil {
-		t.Fatalf("%+v %+v", tally, found)
-	}
-	a.check(t)
-}
-
-// A provider that is away leaves refunds open, and a pass says so for each.
-func TestReconciliationKeepsARefundTheProviderDoesNotAnswer(t *testing.T) {
-	t.Parallel()
-	a := newAudited(t)
-	_, parts := a.both(t)
-	id := a.canceled(t, parts[0])
-	a.met(fakepay.Refund, fakepay.Unreachable)
-	tally, found := a.pass(t, a.pay, 0)
-	if tally != (app.Tally{Open: 1}) || len(found) != 1 || found[0].Refund != id ||
-		!errors.Is(found[0].Err, fakepay.ErrNoAnswer) {
-		t.Fatalf("%+v %+v", tally, found)
-	}
-	a.check(t)
-}
-
-// A refund that ends while a pass asks about it, and of which the provider then says otherwise
-// (returned, of one recorded declined), is a person's to look at, not counted as ended and dropped.
-func TestReconciliationSurfacesAnAnswerThatContradictsTheEnd(t *testing.T) {
-	t.Parallel()
-	a := newAudited(t)
-	_, parts := a.both(t)
-	id := a.canceled(t, parts[0])
-	a.met(fakepay.Refund, fakepay.Decline)
-	pay := a.through(answering{a.fake, func(_ fakepay.Op, r payments.Report) payments.Report {
-		if got := get(a.pay.AdvanceRefund(ctx, a.Tenant, id))(t); got != payments.RefundDeclined {
-			t.Errorf("the refund is %s", got)
-		}
-		r.State = payments.StateRefunded
-		return r
-	}})
-	tally, found := a.pass(t, pay, 0)
-	contradicted := slices.IndexFunc(found, func(f app.Finding) bool {
-		return f.Refund == id && errors.Is(f.Err, app.ErrUnconfirmed) && f.NeedsPerson() &&
-			f.RefundStatus == payments.RefundDeclined
-	})
-	if tally.Ended != 1 || contradicted < 0 {
-		t.Fatalf("%+v %+v", tally, found)
-	}
-	a.check(t)
 }

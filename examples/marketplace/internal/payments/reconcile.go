@@ -18,27 +18,34 @@ func Across(p *sqlgen.Pipeline) Control {
 	return Control{paymentsdb.WrapPipeline(p)}
 }
 
-// Unfinished is a payment that is not final although its window is past: whose it is, where it
-// stands, and what its next attempt asks (UnfinishedItem).
-type Unfinished = paymentsdb.Unfinished
+// Stall is a marketplace with work that stopped, and the cutoffs it was found by: payments whose
+// window ended by Ended, and payments, refunds or payouts that no attempt has answered about since
+// Quiet.
+type Stall = paymentsdb.Stall
 
-// UnfinishedItem is the work item of the unfinished payment as read at now (ItemOf).
-func UnfinishedItem(u Unfinished, now time.Time) WorkItem {
-	return WorkItem{Version: WorkItemVersion, Tenant: platform.TenantID(u.TenantID),
-		Payment: u.PublicID, Seq: int(u.Version), Status: Status(u.Status), Call: Call(u.NextCall),
-		AmountMinor: u.AmountMinor, Currency: u.Currency, LeftUs: u.LeftUs, At: now}
+// StalledPayments reads at most limit marketplaces, after the one given (nil: from the first), with
+// a payment whose work stopped: not final grace after its window, and no answer recorded about it
+// for idle (Ops.HandBack, which hands them back, says why).
+func (c Control) StalledPayments(grace, idle time.Duration, after *Stall,
+	limit int) *sqlgen.SliceFuture[Stall] {
+	var last int64 // tenant ids start at 1
+	if after != nil {
+		last = after.TenantID
+	}
+	return c.pl.StalledPayments(grace.Microseconds(), idle.Microseconds(), last, int64(limit))
 }
 
-// Unfinished reads at most limit payments that are not final and whose window ended grace ago,
-// oldest first, after the one given (nil: the first page, which fixes what the walk is of).
-func (c Control) Unfinished(grace time.Duration, after *Unfinished,
-	limit int) *sqlgen.SliceFuture[Unfinished] {
-	p := paymentsdb.UnfinishedParams{GraceUs: grace.Microseconds(), Limit: int64(limit)}
+// RefundStall is Stall of the refunds, which have no window.
+type RefundStall = paymentsdb.RefundStall
+
+// StalledRefunds is StalledPayments of the refunds still requested.
+func (c Control) StalledRefunds(idle time.Duration, after *RefundStall,
+	limit int) *sqlgen.SliceFuture[RefundStall] {
+	var last int64
 	if after != nil {
-		p.Before, p.AfterExpiry = &after.Before, after.ExpiresAt
-		p.AfterTenant, p.AfterID = after.TenantID, after.ID
+		last = after.TenantID
 	}
-	return c.pl.Unfinished(p)
+	return c.pl.StalledRefunds(idle.Microseconds(), last, int64(limit))
 }
 
 // Dispute is a notification that could not be applied: money may have moved in a way the
@@ -55,21 +62,6 @@ func (c Control) Disputed(after *Dispute, limit int) *sqlgen.SliceFuture[Dispute
 	return c.pl.Disputed(p)
 }
 
-// UnfinishedRefund is a refund that is not ended: whose it is, and of which payment.
-type UnfinishedRefund = paymentsdb.UnfinishedRefund
-
-// UnfinishedRefunds reads at most limit refunds not ended that were asked for grace ago, oldest
-// first, after the one given (nil: the first page, which fixes what the walk is of).
-func (c Control) UnfinishedRefunds(grace time.Duration, after *UnfinishedRefund,
-	limit int) *sqlgen.SliceFuture[UnfinishedRefund] {
-	p := paymentsdb.UnfinishedRefundsParams{GraceUs: grace.Microseconds(), Limit: int64(limit)}
-	if after != nil {
-		p.Before, p.AfterCreated = &after.Before, after.CreatedAt
-		p.AfterTenant, p.AfterID = after.TenantID, after.ID
-	}
-	return c.pl.UnfinishedRefunds(p)
-}
-
 // DeclinedRefund is a refund the provider refused, which leaves its buyer unpaid until someone
 // does something about it.
 type DeclinedRefund = paymentsdb.DeclinedRefund
@@ -83,4 +75,32 @@ func (c Control) DeclinedRefunds(after *DeclinedRefund,
 		p.AfterTenant, p.AfterID = after.TenantID, after.ID
 	}
 	return c.pl.DeclinedRefunds(p)
+}
+
+// HandedBack is a payment Ops.HandBack handed back: which, where it stands, and the id of the
+// workflow it was handed back to.
+type HandedBack = paymentsdb.HandedBack
+
+// HandBack queues the hand-back of at most limit of the tenant's payments that had stopped by the
+// cutoffs of the stall (StalledPayments) to a new workflow each, which begins as the checkout's
+// does (WorkflowInput). A payment is marked attempted as it is handed back, so that it is handed
+// back once however many passes meet it, and not again before its new workflow stops too; the
+// workflow's id adds to WorkflowID's the attempt the payment was idle since. Rows another
+// transaction holds are skipped: someone is on them.
+func (o Ops) HandBack(s Stall, limit int) *sqlgen.SliceFuture[HandedBack] {
+	return o.pl.HandBack(paymentsdb.HandBackParams{TenantID: o.tenant, Ended: s.Ended,
+		Quiet: s.Quiet, Limit: int64(limit), Workflow: WorkflowName, Queue: QueueName,
+		Version: WorkflowInputVersion})
+}
+
+// HandedBackRefund is a refund Ops.HandBackRefunds handed back, and the payment it is of.
+type HandedBackRefund = paymentsdb.HandedBackRefund
+
+// HandBackRefunds is HandBack of the tenant's refunds still requested (StalledRefunds), to a new
+// workflow each, which begins as Ops.OpenRefund's does.
+func (o Ops) HandBackRefunds(s RefundStall,
+	limit int) *sqlgen.SliceFuture[HandedBackRefund] {
+	return o.pl.HandBackRefunds(paymentsdb.HandBackRefundsParams{TenantID: o.tenant,
+		Quiet: s.Quiet, Limit: int64(limit), Workflow: RefundWorkflowName, Queue: QueueName,
+		Version: WorkflowInputVersion})
 }
