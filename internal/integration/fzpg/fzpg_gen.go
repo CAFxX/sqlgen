@@ -500,9 +500,9 @@ func (q *Queries) FzInsertAsc(ctx context.Context, rows []FzNew) (sql.Result, er
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzNew(rows[i], rows[j]) })
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	_, colMask, flagMask, _ := computeFzInsertAscKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertAsc.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -719,9 +719,9 @@ func (q *Queries) FzInsertDesc(ctx context.Context, rows []FzNew) (sql.Result, e
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzNew(rows[i], rows[j]) })
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	_, colMask, flagMask, _ := computeFzInsertDescKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertDesc.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -910,9 +910,9 @@ func (q *Queries) FzInsertRaw(ctx context.Context, rows []FzNew) (sql.Result, er
 	p := paramsFzInsertRaw{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	_, colMask, flagMask, _ := computeFzInsertRawKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertRaw.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -1093,9 +1093,9 @@ func (q *Queries) FzInsertLit(ctx context.Context, rows []FzLit) (sql.Result, er
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzLit(rows[i], rows[j]) })
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 4)
 	_, colMask, flagMask, _ := computeFzInsertLitKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 4)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertLit.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -1386,7 +1386,7 @@ var descFzSearch = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumTuples:      1,
 })
 
-func expandFzSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzSearch) error {
+func expandFzSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzSearch, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("fzpg.FzSearch", uint64(p.SelectCols), uint64(FzSearchColsAll)); err != nil {
@@ -1403,6 +1403,7 @@ func expandFzSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzSearch) e
 		for _, v := range p.Grps {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.Grps), padLimit)
 	}
 	if p.blocks&(1<<2) != 0 {
 		if len(p.Tags) == 0 {
@@ -1411,6 +1412,7 @@ func expandFzSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzSearch) e
 		for _, v := range p.Tags {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.Tags), padLimit)
 	}
 	if p.blocks&(1<<3) != 0 {
 		*dst = append(*dst, p.NoteLike)
@@ -1437,10 +1439,10 @@ func expandFzSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzSearch) e
 }
 
 func expandFzSearchArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandFzSearchParams(dst, dialect, params.(paramsFzSearch))
+	return expandFzSearchParams(dst, dialect, params.(paramsFzSearch), genrt.PadListLimit)
 }
 
-func computeFzSearchKey(p paramsFzSearch) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzSearchKey(p paramsFzSearch, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzSearchColsAll)
@@ -1454,13 +1456,13 @@ func computeFzSearchKey(p paramsFzSearch) (genrt.VariantKey, uint64, uint64, int
 	approxArgs := 12
 	var d0 uint64
 	if p.blocks&(1<<1) != 0 {
-		d0 = uint64(len(p.Grps))
-		approxArgs += len(p.Grps)
+		d0 = uint64(genrt.PadLen(len(p.Grps), padLimit))
+		approxArgs += int(d0)
 	}
 	var d1 uint64
 	if p.blocks&(1<<2) != 0 {
-		d1 = uint64(len(p.Tags))
-		approxArgs += len(p.Tags)
+		d1 = uint64(genrt.PadLen(len(p.Tags), padLimit))
+		approxArgs += int(d1)
 	}
 	var d2 uint64
 	if p.blocks&(1<<5) != 0 {
@@ -1479,14 +1481,14 @@ func FzSearchQuery(lo int64, opts ...FzSearchOption) sqlgen.Query {
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeFzSearchKey(p)
+	_, colMask, flagMask, _ := computeFzSearchKey(p, genrt.PadListLimit)
 	var sliceLensBuf [2]int
 	var tupleLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = len(p.Grps)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Grps), genrt.PadListLimit)
 	}
 	if p.blocks&(1<<2) != 0 {
-		sliceLensBuf[1] = len(p.Tags)
+		sliceLensBuf[1] = genrt.PadLen(len(p.Tags), genrt.PadListLimit)
 	}
 	if p.blocks&(1<<5) != 0 {
 		tupleLensBuf[0] = len(p.Pairs)
@@ -1583,21 +1585,28 @@ func (q *Queries) FzSearchSeq(ctx context.Context, lo int64, opts ...FzSearchOpt
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeFzSearchKey(p)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeFzSearchKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandFzSearchParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandFzSearchParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeFzSearchKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandFzSearchParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [2]int
 		var tupleLensBuf [1]int
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[0] = len(p.Grps)
+			sliceLensBuf[0] = genrt.PadLen(len(p.Grps), padLimit)
 		}
 		if p.blocks&(1<<2) != 0 {
-			sliceLensBuf[1] = len(p.Tags)
+			sliceLensBuf[1] = genrt.PadLen(len(p.Tags), padLimit)
 		}
 		if p.blocks&(1<<5) != 0 {
 			tupleLensBuf[0] = len(p.Pairs)
@@ -1639,19 +1648,26 @@ func (pl *Pipeline) FzSearch(lo int64, opts ...FzSearchOption) *sqlgen.SliceFutu
 	p, optErr := newParamsFzSearch(paramsFzSearch{
 		Lo: lo,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzSearchKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzSearchKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzSearchParams(argBuf, sqlDialect, p)
+		expandErr = expandFzSearchParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzSearchKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzSearchParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [2]int
 	var tupleLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = len(p.Grps)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Grps), padLimit)
 	}
 	if p.blocks&(1<<2) != 0 {
-		sliceLensBuf[1] = len(p.Tags)
+		sliceLensBuf[1] = genrt.PadLen(len(p.Tags), padLimit)
 	}
 	if p.blocks&(1<<5) != 0 {
 		tupleLensBuf[0] = len(p.Pairs)
@@ -1849,13 +1865,13 @@ func (q *Queries) FzNarrowSeq(ctx context.Context, minID int64, opts ...FzNarrow
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFzNarrowKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzNarrowParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2094,7 +2110,7 @@ var descFzPage = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSubs:        1,
 })
 
-func expandFzPageParams(dst *[]any, dialect genrt.Dialect, p paramsFzPage) error {
+func expandFzPageParams(dst *[]any, dialect genrt.Dialect, p paramsFzPage, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("fzpg.FzPage", uint64(p.SelectCols), uint64(FzPageColsAll)); err != nil {
@@ -2108,6 +2124,7 @@ func expandFzPageParams(dst *[]any, dialect genrt.Dialect, p paramsFzPage) error
 		for _, v := range p.Grps {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.Grps), padLimit)
 	}
 	if p.After.s.IsActive() {
 		if err := genrt.AppendSeekArgs(dst, dialect, "fzpg.FzPage", "After", "Sort", descFzPage.OrderCols, p.Sort.o, p.After.s); err != nil {
@@ -2130,10 +2147,10 @@ func expandFzPageParams(dst *[]any, dialect genrt.Dialect, p paramsFzPage) error
 }
 
 func expandFzPageArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandFzPageParams(dst, dialect, params.(paramsFzPage))
+	return expandFzPageParams(dst, dialect, params.(paramsFzPage), genrt.PadListLimit)
 }
 
-func computeFzPageKey(p paramsFzPage) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzPageKey(p paramsFzPage, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzPageColsAll)
@@ -2152,8 +2169,8 @@ func computeFzPageKey(p paramsFzPage) (genrt.VariantKey, uint64, uint64, int) {
 	approxArgs := 11
 	var d0 uint64
 	if p.blocks&(1<<0) != 0 {
-		d0 = uint64(len(p.Grps))
-		approxArgs += len(p.Grps)
+		d0 = uint64(genrt.PadLen(len(p.Grps), padLimit))
+		approxArgs += int(d0)
 	}
 	var d1 uint64
 	if p.blocks&(1<<1) != 0 {
@@ -2174,11 +2191,11 @@ func FzPageQuery(lo int64, after FzPageSeek, sort FzPageOrder, limit int64, opts
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeFzPageKey(p)
+	_, colMask, flagMask, _ := computeFzPageKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = len(p.Grps)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Grps), genrt.PadListLimit)
 	}
 	if p.blocks&(1<<1) != 0 {
 		subsBuf[0] = p.Sub
@@ -2280,18 +2297,25 @@ func (q *Queries) FzPageSeq(ctx context.Context, lo int64, after FzPageSeek, sor
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeFzPageKey(p)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeFzPageKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandFzPageParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandFzPageParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeFzPageKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandFzPageParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		if p.blocks&(1<<0) != 0 {
-			sliceLensBuf[0] = len(p.Grps)
+			sliceLensBuf[0] = genrt.PadLen(len(p.Grps), padLimit)
 		}
 		if p.blocks&(1<<1) != 0 {
 			subsBuf[0] = p.Sub
@@ -2338,16 +2362,23 @@ func (pl *Pipeline) FzPage(lo int64, after FzPageSeek, sort FzPageOrder, limit i
 		Sort:  sort,
 		Limit: limit,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzPageKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzPageKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzPageParams(argBuf, sqlDialect, p)
+		expandErr = expandFzPageParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzPageKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzPageParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = len(p.Grps)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Grps), padLimit)
 	}
 	if p.blocks&(1<<1) != 0 {
 		subsBuf[0] = p.Sub
@@ -2415,7 +2446,7 @@ var descFzSubGrps = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandFzSubGrpsParams(dst *[]any, dialect genrt.Dialect, p paramsFzSubGrps) error {
+func expandFzSubGrpsParams(dst *[]any, dialect genrt.Dialect, p paramsFzSubGrps, padLimit int) error {
 	_ = dialect
 	_ = p
 	if len(p.Grps) == 0 {
@@ -2424,6 +2455,7 @@ func expandFzSubGrpsParams(dst *[]any, dialect genrt.Dialect, p paramsFzSubGrps)
 	for _, v := range p.Grps {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Grps), padLimit)
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.K2min)
 	}
@@ -2431,10 +2463,10 @@ func expandFzSubGrpsParams(dst *[]any, dialect genrt.Dialect, p paramsFzSubGrps)
 }
 
 func expandFzSubGrpsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandFzSubGrpsParams(dst, dialect, params.(paramsFzSubGrps))
+	return expandFzSubGrpsParams(dst, dialect, params.(paramsFzSubGrps), genrt.PadListLimit)
 }
 
-func computeFzSubGrpsKey(p paramsFzSubGrps) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzSubGrpsKey(p paramsFzSubGrps, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
@@ -2443,8 +2475,8 @@ func computeFzSubGrpsKey(p paramsFzSubGrps) (genrt.VariantKey, uint64, uint64, i
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = uint64(len(p.Grps))
-	approxArgs += len(p.Grps)
+	d0 = uint64(genrt.PadLen(len(p.Grps), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descFzSubGrps.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -2457,9 +2489,9 @@ func FzSubGrpsQuery(grps []int64, opts ...FzSubGrpsOption) sqlgen.Query {
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeFzSubGrpsKey(p)
+	_, colMask, flagMask, _ := computeFzSubGrpsKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Grps)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Grps), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -2740,13 +2772,13 @@ func (q *Queries) FzAggSeq(ctx context.Context, pick sqlgen.Query, opts ...FzAgg
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFzAggKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzAggParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Pick
 		in := genrt.RenderInput{
@@ -3001,9 +3033,9 @@ func (q *Queries) FzByKeys(ctx context.Context, keys []FzKey, selectCols ...FzBy
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzKey(keys[i], keys[j]) })
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	_, colMask, flagMask, _ := computeFzByKeysKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -3073,9 +3105,9 @@ func (q *Queries) FzByKeysSeq(ctx context.Context, keys []FzKey, selectCols ...F
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzKey(keys[i], keys[j]) })
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		_, colMask, flagMask, _ := computeFzByKeysKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 		firstChunk := q.cache.PlanBatchChunk(descFzByKeys.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -3269,7 +3301,7 @@ var descFzByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices:      1,
 })
 
-func expandFzByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsFzByIDs) error {
+func expandFzByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsFzByIDs, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("fzpg.FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
@@ -3281,14 +3313,15 @@ func expandFzByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsFzByIDs) err
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	return nil
 }
 
 func expandFzByIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandFzByIDsParams(dst, dialect, params.(paramsFzByIDs))
+	return expandFzByIDsParams(dst, dialect, params.(paramsFzByIDs), genrt.PadListLimit)
 }
 
-func computeFzByIDsKey(p paramsFzByIDs) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzByIDsKey(p paramsFzByIDs, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzByIDsColsAll)
@@ -3301,8 +3334,8 @@ func computeFzByIDsKey(p paramsFzByIDs) (genrt.VariantKey, uint64, uint64, int) 
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descFzByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -3313,9 +3346,9 @@ func FzByIDsQuery(ids []int64, selectCols ...FzByIDsCols) sqlgen.Query {
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	_, colMask, flagMask, _ := computeFzByIDsKey(p)
+	_, colMask, flagMask, _ := computeFzByIDsKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3406,9 +3439,9 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 	if err := genrt.CheckCols("fzpg.FzByIDs", uint64(p.SelectCols), uint64(FzByIDsColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeFzByIDsKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	_, colMask, flagMask, _ := computeFzByIDsKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -3424,11 +3457,11 @@ func (q *Queries) FzByIDs(ctx context.Context, ids []int64, selectCols ...FzByID
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeFzByIDsKey(chunkP)
+		vk, _, _, approxArgs := computeFzByIDsKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandFzByIDsParams(argBuf, sqlDialect, chunkP)
+		_ = expandFzByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -3464,9 +3497,9 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 			yield(zero, err)
 			return
 		}
-		_, colMask, flagMask, _ := computeFzByIDsKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		_, colMask, flagMask, _ := computeFzByIDsKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descFzByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -3480,11 +3513,11 @@ func (q *Queries) FzByIDsSeq(ctx context.Context, ids []int64, selectCols ...FzB
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
-			vk, _, _, approxArgs := computeFzByIDsKey(chunkP)
+			vk, _, _, approxArgs := computeFzByIDsKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
-			_ = expandFzByIDsParams(argBuf, sqlDialect, chunkP)
+			_ = expandFzByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.IDs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -3525,14 +3558,21 @@ func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...FzByIDsCols) *sqlgen.Slic
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeFzByIDsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandFzByIDsParams(argBuf, sqlDialect, p)
+	expandErr := expandFzByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzByIDs", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3662,7 +3702,7 @@ var descFzBump = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandFzBumpParams(dst *[]any, dialect genrt.Dialect, p paramsFzBump) error {
+func expandFzBumpParams(dst *[]any, dialect genrt.Dialect, p paramsFzBump, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Delta)
@@ -3683,13 +3723,14 @@ func expandFzBumpParams(dst *[]any, dialect genrt.Dialect, p paramsFzBump) error
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Grp)
 	}
 	return nil
 }
 
-func computeFzBumpKey(p paramsFzBump) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzBumpKey(p paramsFzBump, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
@@ -3698,8 +3739,8 @@ func computeFzBumpKey(p paramsFzBump) (genrt.VariantKey, uint64, uint64, int) {
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descFzBump.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -3722,9 +3763,9 @@ func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
-	_, colMask, flagMask, _ := computeFzBumpKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
+	_, colMask, flagMask, _ := computeFzBumpKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzBump.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -3740,10 +3781,10 @@ func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeFzBumpKey(chunkP)
+		vk, _, _, approxArgs := computeFzBumpKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
-			_ = expandFzBumpParams(argBuf, sqlDialect, chunkP)
+			_ = expandFzBumpParams(argBuf, sqlDialect, chunkP, maxRows)
 		} else {
 			*argBuf = append(*argBuf, chunkP.Delta)
 			*argBuf = append(*argBuf, chunkP.Delta)
@@ -3751,12 +3792,13 @@ func (q *Queries) FzBump(ctx context.Context, delta int64, ids []int64, opts ...
 			for _, k := range idx {
 				*argBuf = append(*argBuf, ids[k])
 			}
+			genrt.PadArgs(argBuf, chunkSize, maxRows)
 			if chunkP.blocks&(1<<0) != 0 {
 				*argBuf = append(*argBuf, chunkP.Grp)
 			}
 		}
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -3775,17 +3817,24 @@ func (pl *Pipeline) FzBump(delta int64, ids []int64, opts ...FzBumpOption) *sqlg
 		Delta: delta,
 		IDs:   ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzBumpKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzBumpKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzBumpParams(argBuf, sqlDialect, p)
+		expandErr = expandFzBumpParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzBumpKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzBumpParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzBump", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3901,7 +3950,7 @@ var descFzDelete = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandFzDeleteParams(dst *[]any, dialect genrt.Dialect, p paramsFzDelete) error {
+func expandFzDeleteParams(dst *[]any, dialect genrt.Dialect, p paramsFzDelete, padLimit int) error {
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
@@ -3920,13 +3969,14 @@ func expandFzDeleteParams(dst *[]any, dialect genrt.Dialect, p paramsFzDelete) e
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Tag)
 	}
 	return nil
 }
 
-func computeFzDeleteKey(p paramsFzDelete) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzDeleteKey(p paramsFzDelete, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
@@ -3935,8 +3985,8 @@ func computeFzDeleteKey(p paramsFzDelete) (genrt.VariantKey, uint64, uint64, int
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descFzDelete.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -3958,9 +4008,9 @@ func (q *Queries) FzDelete(ctx context.Context, ids []int64, opts ...FzDeleteOpt
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(ids[i], ids[j]) })
 	}
-	_, colMask, flagMask, _ := computeFzDeleteKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	_, colMask, flagMask, _ := computeFzDeleteKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFzDelete.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -3976,21 +4026,22 @@ func (q *Queries) FzDelete(ctx context.Context, ids []int64, opts ...FzDeleteOpt
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeFzDeleteKey(chunkP)
+		vk, _, _, approxArgs := computeFzDeleteKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
-			_ = expandFzDeleteParams(argBuf, sqlDialect, chunkP)
+			_ = expandFzDeleteParams(argBuf, sqlDialect, chunkP, maxRows)
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
 				*argBuf = append(*argBuf, ids[k])
 			}
+			genrt.PadArgs(argBuf, chunkSize, maxRows)
 			if chunkP.blocks&(1<<0) != 0 {
 				*argBuf = append(*argBuf, chunkP.Tag)
 			}
 		}
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -4008,17 +4059,24 @@ func (pl *Pipeline) FzDelete(ids []int64, opts ...FzDeleteOption) *sqlgen.ExecFu
 	p, optErr := newParamsFzDelete(paramsFzDelete{
 		IDs: ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzDeleteKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzDeleteKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p)
+		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzDeleteKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzDelete", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4348,13 +4406,13 @@ func (q *Queries) FzSubsSeq(ctx context.Context, a sqlgen.Query, lo int64, opts 
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFzSubsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzSubsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [3]sqlgen.Query
 		subsBuf[0] = p.A
 		if p.blocks&(1<<0) != 0 {
@@ -4620,13 +4678,13 @@ func (q *Queries) FzJoinSeq(ctx context.Context, minID int64, opts ...FzJoinOpti
 			return
 		}
 		vk, colMask, flagMask, approxArgs := computeFzJoinKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzJoinParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -4756,9 +4814,9 @@ func (q *Queries) FzTypedInsert(ctx context.Context, rows []FzTypedNew) (sql.Res
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzTypedNew(rows[i], rows[j]) })
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 6)
 	_, colMask, flagMask, _ := computeFzTypedInsertKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 6)
 	firstChunk := q.cache.PlanBatchChunk(descFzTypedInsert.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -5007,7 +5065,7 @@ var descFzTypedSearch = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	NumSlices:      2,
 })
 
-func expandFzTypedSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzTypedSearch) error {
+func expandFzTypedSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzTypedSearch, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("fzpg.FzTypedSearch", uint64(p.SelectCols), uint64(FzTypedSearchColsAll)); err != nil {
@@ -5021,6 +5079,7 @@ func expandFzTypedSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzType
 		for _, v := range p.I32s {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.I32s), padLimit)
 	}
 	if p.blocks&(1<<1) != 0 {
 		if len(p.F64s) == 0 {
@@ -5029,6 +5088,7 @@ func expandFzTypedSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzType
 		for _, v := range p.F64s {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.F64s), padLimit)
 	}
 	if p.blocks&(1<<2) != 0 {
 		*dst = append(*dst, p.Flag)
@@ -5043,10 +5103,10 @@ func expandFzTypedSearchParams(dst *[]any, dialect genrt.Dialect, p paramsFzType
 }
 
 func expandFzTypedSearchArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandFzTypedSearchParams(dst, dialect, params.(paramsFzTypedSearch))
+	return expandFzTypedSearchParams(dst, dialect, params.(paramsFzTypedSearch), genrt.PadListLimit)
 }
 
-func computeFzTypedSearchKey(p paramsFzTypedSearch) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzTypedSearchKey(p paramsFzTypedSearch, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzTypedSearchColsAll)
@@ -5060,13 +5120,13 @@ func computeFzTypedSearchKey(p paramsFzTypedSearch) (genrt.VariantKey, uint64, u
 	approxArgs := 10
 	var d0 uint64
 	if p.blocks&(1<<0) != 0 {
-		d0 = uint64(len(p.I32s))
-		approxArgs += len(p.I32s)
+		d0 = uint64(genrt.PadLen(len(p.I32s), padLimit))
+		approxArgs += int(d0)
 	}
 	var d1 uint64
 	if p.blocks&(1<<1) != 0 {
-		d1 = uint64(len(p.F64s))
-		approxArgs += len(p.F64s)
+		d1 = uint64(genrt.PadLen(len(p.F64s), padLimit))
+		approxArgs += int(d1)
 	}
 	vk := genrt.MakeVariantKey(descFzTypedSearch.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
@@ -5080,13 +5140,13 @@ func FzTypedSearchQuery(lo float64, opts ...FzTypedSearchOption) sqlgen.Query {
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeFzTypedSearchKey(p)
+	_, colMask, flagMask, _ := computeFzTypedSearchKey(p, genrt.PadListLimit)
 	var sliceLensBuf [2]int
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = len(p.I32s)
+		sliceLensBuf[0] = genrt.PadLen(len(p.I32s), genrt.PadListLimit)
 	}
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[1] = len(p.F64s)
+		sliceLensBuf[1] = genrt.PadLen(len(p.F64s), genrt.PadListLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -5151,20 +5211,27 @@ func (q *Queries) FzTypedSearchSeq(ctx context.Context, lo float64, opts ...FzTy
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandFzTypedSearchParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandFzTypedSearchParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeFzTypedSearchKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandFzTypedSearchParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [2]int
 		if p.blocks&(1<<0) != 0 {
-			sliceLensBuf[0] = len(p.I32s)
+			sliceLensBuf[0] = genrt.PadLen(len(p.I32s), padLimit)
 		}
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[1] = len(p.F64s)
+			sliceLensBuf[1] = genrt.PadLen(len(p.F64s), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -5202,18 +5269,25 @@ func (pl *Pipeline) FzTypedSearch(lo float64, opts ...FzTypedSearchOption) *sqlg
 	p, optErr := newParamsFzTypedSearch(paramsFzTypedSearch{
 		Lo: lo,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzTypedSearchKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzTypedSearchParams(argBuf, sqlDialect, p)
+		expandErr = expandFzTypedSearchParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzTypedSearchKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzTypedSearchParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [2]int
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = len(p.I32s)
+		sliceLensBuf[0] = genrt.PadLen(len(p.I32s), padLimit)
 	}
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[1] = len(p.F64s)
+		sliceLensBuf[1] = genrt.PadLen(len(p.F64s), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -5439,13 +5513,13 @@ func (q *Queries) FzTypedPageSeq(ctx context.Context, after FzTypedPageSeek, sor
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeFzTypedPageKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandFzTypedPageParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -5643,8 +5717,8 @@ func (q *Queries) FzInsertRet(ctx context.Context, rows []FzNew, selectCols ...F
 	if err := genrt.CheckCols("fzpg.FzInsertRet", uint64(p.SelectCols), uint64(FzInsertRetColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeFzInsertRetKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
+	_, colMask, flagMask, _ := computeFzInsertRetKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descFzInsertRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -5691,9 +5765,9 @@ func (q *Queries) FzInsertRetSeq(ctx context.Context, rows []FzNew, selectCols .
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareFzNew(rows[i], rows[j]) })
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 		_, colMask, flagMask, _ := computeFzInsertRetKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 13)
 		firstChunk := q.cache.PlanBatchChunk(descFzInsertRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -5925,7 +5999,7 @@ var descFzDeleteRet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	NumSlices:      1,
 })
 
-func expandFzDeleteRetParams(dst *[]any, dialect genrt.Dialect, p paramsFzDeleteRet) error {
+func expandFzDeleteRetParams(dst *[]any, dialect genrt.Dialect, p paramsFzDeleteRet, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("fzpg.FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
@@ -5947,6 +6021,7 @@ func expandFzDeleteRetParams(dst *[]any, dialect genrt.Dialect, p paramsFzDelete
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Tag)
 	}
@@ -5954,10 +6029,10 @@ func expandFzDeleteRetParams(dst *[]any, dialect genrt.Dialect, p paramsFzDelete
 }
 
 func expandFzDeleteRetArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandFzDeleteRetParams(dst, dialect, params.(paramsFzDeleteRet))
+	return expandFzDeleteRetParams(dst, dialect, params.(paramsFzDeleteRet), genrt.PadListLimit)
 }
 
-func computeFzDeleteRetKey(p paramsFzDeleteRet) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzDeleteRetKey(p paramsFzDeleteRet, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzDeleteRetColsAll)
@@ -5970,8 +6045,8 @@ func computeFzDeleteRetKey(p paramsFzDeleteRet) (genrt.VariantKey, uint64, uint6
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descFzDeleteRet.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -6012,8 +6087,8 @@ func (q *Queries) FzDeleteRet(ctx context.Context, ids []int64, opts ...FzDelete
 	if err := genrt.CheckCols("fzpg.FzDeleteRet", uint64(p.SelectCols), uint64(FzDeleteRetColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeFzDeleteRetKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	_, colMask, flagMask, _ := computeFzDeleteRetKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -6064,9 +6139,9 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Desc(ids[i], ids[j]) })
 		}
-		_, colMask, flagMask, _ := computeFzDeleteRetKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+		_, colMask, flagMask, _ := computeFzDeleteRetKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -6080,21 +6155,22 @@ func (q *Queries) FzDeleteRetSeq(ctx context.Context, ids []int64, opts ...FzDel
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
-			vk, _, _, approxArgs := computeFzDeleteRetKey(chunkP)
+			vk, _, _, approxArgs := computeFzDeleteRetKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
 			if sortedIdx == nil {
-				_ = expandFzDeleteRetParams(argBuf, sqlDialect, chunkP)
+				_ = expandFzDeleteRetParams(argBuf, sqlDialect, chunkP, maxRows)
 			} else {
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
 					*argBuf = append(*argBuf, ids[k])
 				}
+				genrt.PadArgs(argBuf, chunkSize, maxRows)
 				if chunkP.blocks&(1<<0) != 0 {
 					*argBuf = append(*argBuf, chunkP.Tag)
 				}
 			}
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.IDs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -6134,17 +6210,24 @@ func (pl *Pipeline) FzDeleteRet(ids []int64, opts ...FzDeleteRetOption) *sqlgen.
 	p, optErr := newParamsFzDeleteRet(paramsFzDeleteRet{
 		IDs: ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzDeleteRetKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzDeleteRetKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p)
+		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzDeleteRetKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzDeleteRet", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6302,7 +6385,7 @@ var descFzBumpRet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices:      1,
 })
 
-func expandFzBumpRetParams(dst *[]any, dialect genrt.Dialect, p paramsFzBumpRet) error {
+func expandFzBumpRetParams(dst *[]any, dialect genrt.Dialect, p paramsFzBumpRet, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("fzpg.FzBumpRet", uint64(p.SelectCols), uint64(FzBumpRetColsAll)); err != nil {
@@ -6326,6 +6409,7 @@ func expandFzBumpRetParams(dst *[]any, dialect genrt.Dialect, p paramsFzBumpRet)
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Grp)
 	}
@@ -6333,10 +6417,10 @@ func expandFzBumpRetParams(dst *[]any, dialect genrt.Dialect, p paramsFzBumpRet)
 }
 
 func expandFzBumpRetArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandFzBumpRetParams(dst, dialect, params.(paramsFzBumpRet))
+	return expandFzBumpRetParams(dst, dialect, params.(paramsFzBumpRet), genrt.PadListLimit)
 }
 
-func computeFzBumpRetKey(p paramsFzBumpRet) (genrt.VariantKey, uint64, uint64, int) {
+func computeFzBumpRetKey(p paramsFzBumpRet, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & FzBumpRetColsAll)
@@ -6349,8 +6433,8 @@ func computeFzBumpRetKey(p paramsFzBumpRet) (genrt.VariantKey, uint64, uint64, i
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descFzBumpRet.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -6392,8 +6476,8 @@ func (q *Queries) FzBumpRet(ctx context.Context, delta int64, ids []int64, opts 
 	if err := genrt.CheckCols("fzpg.FzBumpRet", uint64(p.SelectCols), uint64(FzBumpRetColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeFzBumpRetKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
+	_, colMask, flagMask, _ := computeFzBumpRetKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descFzBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -6445,9 +6529,9 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 		}
-		_, colMask, flagMask, _ := computeFzBumpRetKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
+		_, colMask, flagMask, _ := computeFzBumpRetKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descFzBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -6461,10 +6545,10 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
-			vk, _, _, approxArgs := computeFzBumpRetKey(chunkP)
+			vk, _, _, approxArgs := computeFzBumpRetKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
 			if sortedIdx == nil {
-				_ = expandFzBumpRetParams(argBuf, sqlDialect, chunkP)
+				_ = expandFzBumpRetParams(argBuf, sqlDialect, chunkP, maxRows)
 			} else {
 				*argBuf = append(*argBuf, chunkP.Delta)
 				*argBuf = append(*argBuf, chunkP.Delta)
@@ -6472,12 +6556,13 @@ func (q *Queries) FzBumpRetSeq(ctx context.Context, delta int64, ids []int64, op
 				for _, k := range idx {
 					*argBuf = append(*argBuf, ids[k])
 				}
+				genrt.PadArgs(argBuf, chunkSize, maxRows)
 				if chunkP.blocks&(1<<0) != 0 {
 					*argBuf = append(*argBuf, chunkP.Grp)
 				}
 			}
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.IDs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -6518,17 +6603,24 @@ func (pl *Pipeline) FzBumpRet(delta int64, ids []int64, opts ...FzBumpRetOption)
 		Delta: delta,
 		IDs:   ids,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeFzBumpRetKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeFzBumpRetKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandFzBumpRetParams(argBuf, sqlDialect, p)
+		expandErr = expandFzBumpRetParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeFzBumpRetKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandFzBumpRetParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FzBumpRet", Package: "fzpg", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 3, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

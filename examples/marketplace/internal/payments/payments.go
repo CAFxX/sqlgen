@@ -282,8 +282,7 @@ const (
 type Refusal int
 
 const (
-	// Stale: the payment is not in a state that may be followed by the one asked for, or the
-	// refund to be ended is not requested.
+	// Stale: the payment is not in a state that may be followed by the one asked for.
 	Stale Refusal = iota + 1
 	// Duplicate: the notification was received before.
 	Duplicate

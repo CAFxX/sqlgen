@@ -75,8 +75,9 @@ type Tally struct{ Ended, Open, Disputed, Declined int }
 // that is gone, or none. It is Attempt, from the work item the list reads with the payment, under
 // the rules of every attempt: nothing is concluded from an answer that does not show what became of
 // the money, and it is safe beside the payment's own workflow.
-// Last, a refund or payout asked for Grace ago that has not ended is taken one step (AdvanceRefund,
-// AdvancePayout), in the same way. found is called with each thing that remains.
+// Last, a refund or payout asked for Grace ago that has not ended is taken one step (AttemptRefund,
+// AttemptPayout, from the work item read first), in the same way. found is called with each thing
+// that remains.
 //
 // control is the control plane's database (platform.RoleOperator), which is only read: each payment
 // changes in its own tenant's scope. A pass is one attempt at a time, over what was due when it
@@ -151,10 +152,14 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 			Refund: u.PublicID, RefundStatus: payments.RefundRequested}
 		bounded, cancel := context.WithTimeout(ctx, r.Attempt)
 		defer cancel()
-		var after payments.Refund
-		after, f.Err = s.AdvanceRefund(bounded, f.Tenant, u.PublicID)
-		if after.Status.Final() {
+		var after payments.RefundStatus
+		after, f.Err = s.advanceRefund(bounded, f.Tenant, u.PublicID)
+		if after.Final() {
 			tally.Ended++
+			if f.Err != nil { // ended, and an answer that says otherwise
+				f.RefundStatus = after
+				found(f)
+			}
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -175,12 +180,14 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 			PayoutStatus: ledger.PayoutRequested}
 		bounded, cancel := context.WithTimeout(ctx, r.Attempt)
 		defer cancel()
-		var after ledger.Payout
-		after, f.Err = s.AdvancePayout(bounded, f.Tenant, u.PublicID)
-		if after.Status.Final() {
+		var after ledger.PayoutStatus
+		after, f.Err = s.advancePayout(bounded, f.Tenant, u.PublicID)
+		if after.Final() {
 			tally.Ended++
-			if after.Status == ledger.PayoutFailed { // as its workflow would have logged
-				f.PayoutStatus = after.Status
+			// A failed one, as its workflow would have logged; or ended, and an answer that says
+			// otherwise.
+			if after == ledger.PayoutFailed || f.Err != nil {
+				f.PayoutStatus = after
 				found(f)
 			}
 			return nil
@@ -193,6 +200,27 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		return nil
 	})
 	return tally, err
+}
+
+// advanceRefund is one step of a refund found by its id: AttemptRefund of the work item read first
+// (BeginRefund), unless the refund has ended.
+func (s *Payments) advanceRefund(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.RefundStatus, error) {
+	item, status, err := s.BeginRefund(ctx, tenant, id)
+	if err != nil || status.Final() {
+		return status, err
+	}
+	return s.AttemptRefund(ctx, item)
+}
+
+// advancePayout is advanceRefund of a payout.
+func (s *Payments) advancePayout(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (ledger.PayoutStatus, error) {
+	item, status, err := s.BeginPayout(ctx, tenant, id)
+	if err != nil || status.Final() {
+		return status, err
+	}
+	return s.AttemptPayout(ctx, item)
 }
 
 // walk visits the rows of a control-plane query, a page of at most size at a time, each page after

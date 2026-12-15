@@ -141,7 +141,7 @@ func (w *till) canceled(t testing.TB, p part) platform.PublicID {
 	return id
 }
 
-func (w *till) refund(t testing.TB, id platform.PublicID) payments.Refund {
+func (w *till) refund(t testing.TB, id platform.PublicID) payments.RefundStatus {
 	t.Helper()
 	return get(w.pay.AdvanceRefund(ctx, w.Tenant, id))(t)
 }
@@ -295,12 +295,15 @@ func TestACancellationReturnsTheUnitsAndTheMoneyOnce(t *testing.T) {
 	if got := w.clearing(t); got != s.shown.Minor() {
 		t.Errorf("clearing holds %d before any money moved back, want %d", got, s.shown.Minor())
 	}
+	item, status, err := w.pay.BeginRefund(ctx, w.Tenant, id)
+	want := get(orders.NewMoney(parts[0].total, s.shown.Currency()))(t)
+	if err != nil || status != payments.RefundRequested || item.Tenant != w.Tenant ||
+		item.Refund != id || item.Payment != s.Payment || get(item.Amount())(t) != want {
+		t.Fatalf("%+v (%s, %v)", item, status, err)
+	}
 	for range 2 { // the second finds it at its end
-		got := w.refund(t, id)
-		want := get(orders.NewMoney(parts[0].total, s.shown.Currency()))(t)
-		if got.ID != id || got.Status != payments.RefundDone || got.Amount != want ||
-			got.Payment != s.Payment || got.Suborder != parts[0].name {
-			t.Fatalf("%+v", got)
+		if got := w.refund(t, id); got != payments.RefundDone {
+			t.Fatalf("%s", got)
 		}
 		w.check(t)
 	}
@@ -355,7 +358,7 @@ func TestARefundEndsOnlyWithTheProvidersWord(t *testing.T) {
 	for _, fault := range []fakepay.Fault{fakepay.Unreachable, fakepay.Lost} {
 		w.met(fakepay.Refund, fault)
 		if got, err := w.pay.AdvanceRefund(ctx, w.Tenant, id); !errors.Is(err,
-			fakepay.ErrNoAnswer) || got.Status != payments.RefundRequested {
+			fakepay.ErrNoAnswer) || got != payments.RefundRequested {
 			t.Fatalf("%+v, %v", got, err)
 		}
 		w.check(t)
@@ -382,25 +385,37 @@ func TestARefundEndsOnlyWithTheProvidersWord(t *testing.T) {
 			return alter(r)
 		}})
 		if got, err := pay.AdvanceRefund(ctx, w.Tenant, id); !errors.Is(err, app.ErrUnconfirmed) ||
-			got.Status != payments.RefundRequested {
+			got != payments.RefundRequested {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 		w.check(t) // the fake did return the money, once: the record lags
 	}
-	if got := w.refund(t, id); got.Status != payments.RefundDone {
+	// an answer about other money that cannot be recorded is not money returned and not recorded
+	cut, stop := context.WithCancel(ctx)
+	defer stop()
+	misread := w.through(answering{w.fake, func(_ fakepay.Op, r payments.Report) payments.Report {
+		r.Amount = less
+		stop()
+		return r
+	}})
+	if got, err := misread.AdvanceRefund(cut, w.Tenant, id); err == nil ||
+		errors.Is(err, app.ErrUnrecorded) || got != payments.RefundRequested {
+		t.Errorf("other money, not recorded: %+v, %v", got, err)
+	}
+	if got := w.refund(t, id); got != payments.RefundDone {
 		t.Errorf("%+v", got)
 	}
 	w.check(t)
 
 	pending := w.canceled(t, parts[1])
 	w.met(fakepay.Refund, fakepay.Pend)
-	if got := w.refund(t, pending); got.Status != payments.RefundRequested {
+	if got := w.refund(t, pending); got != payments.RefundRequested {
 		t.Fatalf("%+v", got)
 	}
 	w.check(t)
 	w.fake.Script(nil)
 	w.fake.ResolveRefunds(s.Payment, true)
-	if got := w.refund(t, pending); got.Status != payments.RefundDone {
+	if got := w.refund(t, pending); got != payments.RefundDone {
 		t.Errorf("%+v", got)
 	}
 	w.check(t)
@@ -423,7 +438,7 @@ func TestADeclinedRefundGivesItsReservationBack(t *testing.T) {
 	id := w.canceled(t, parts[0])
 	w.met(fakepay.Refund, fakepay.Decline)
 	for range 2 {
-		if got := w.refund(t, id); got.Status != payments.RefundDeclined {
+		if got := w.refund(t, id); got != payments.RefundDeclined {
 			t.Fatalf("%+v", got)
 		}
 		w.check(t)
@@ -735,6 +750,36 @@ func TestShipAndCancelEndInExactlyOne(t *testing.T) {
 	w.check(t)
 }
 
+// An answer about a refund that ended is no news only when it says what the refund ended as: one
+// that says the money was returned of a refund recorded declined (a provider that forgot the key
+// and returned it on a late repeat) is for a person to look at, and changes nothing.
+func TestAnAnswerThatContradictsAnEndedRefundIsUnconfirmed(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	_, parts := w.both(t)
+	id := w.canceled(t, parts[0])
+	item, _, err := w.pay.BeginRefund(ctx, w.Tenant, id)
+	item = get(item, err)(t)
+	w.met(fakepay.Refund, fakepay.Decline)
+	if got := w.refund(t, id); got != payments.RefundDeclined {
+		t.Fatalf("the refund is %s", got)
+	}
+	w.fake.Script(nil)
+	returned := w.through(answering{w.fake,
+		func(_ fakepay.Op, r payments.Report) payments.Report {
+			r.State = payments.StateRefunded
+			return r
+		}})
+	if got, err := returned.AttemptRefund(ctx, item); !errors.Is(err, app.ErrUnconfirmed) ||
+		got != payments.RefundDeclined {
+		t.Errorf("returned of a declined refund: %s, %v", got, err)
+	}
+	if got, err := w.pay.AttemptRefund(ctx, item); err != nil || got != payments.RefundDeclined {
+		t.Errorf("declined again: %s, %v", got, err)
+	}
+	w.check(t)
+}
+
 // Steps of the two suborders of one order take turns on what they share, the payment and the
 // order's history, and both happen.
 func TestStepsOfOneOrdersSubordersTakeTurns(t *testing.T) {
@@ -780,7 +825,7 @@ func TestRacingWorkersRefundOnce(t *testing.T) {
 		for range 4 {
 			workers = append(workers, func() error {
 				got, err := w.pay.AdvanceRefund(ctx, w.Tenant, id)
-				if err == nil && got.Status == payments.RefundRequested {
+				if err == nil && got == payments.RefundRequested {
 					err = errors.New("a worker left the refund open")
 				}
 				return err
@@ -874,9 +919,9 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 			got.add("refund unanswered")
 		case err != nil:
 			t.Fatalf("advance a refund: %v", err)
-		case after.Status == payments.RefundRequested:
+		case after == payments.RefundRequested:
 			got.add("refund pending")
-		case after.Status == payments.RefundDone:
+		case after == payments.RefundDone:
 			got.add("refunded")
 		default:
 			got.add("refund declined")
@@ -954,11 +999,11 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 			got.add("payout unanswered")
 		case err != nil:
 			t.Fatalf("advance a payout: %v", err)
-		case after.Status == ledger.PayoutRequested:
+		case after == ledger.PayoutRequested:
 			got.add("payout pending")
 			w.fake.ResolvePayouts(payments.Payee{Tenant: w.Tenant, Seller: x.seller},
 				r.IntN(3) > 0)
-		case after.Status == ledger.PayoutPaid:
+		case after == ledger.PayoutPaid:
 			got.add("paid out")
 		default:
 			got.add("payout failed")
@@ -1038,7 +1083,7 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 		w.fake.ResolveRefunds(s.Payment, r.IntN(3) > 0)
 	}
 	for _, id := range w.refunds(t) {
-		if after := w.refund(t, id); after.Status == payments.RefundRequested {
+		if after := w.refund(t, id); after == payments.RefundRequested {
 			t.Fatalf("seed %d: refund %v is still open", seed, id)
 		}
 	}

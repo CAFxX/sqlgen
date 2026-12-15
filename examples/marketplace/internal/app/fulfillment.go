@@ -43,7 +43,7 @@ func (f *Fulfillment) Ship(ctx context.Context, tenant platform.TenantID, seller
 		if _, err := inventory.In(p, tenant).Commit(held, seller); err != nil {
 			return err
 		}
-		orders.In(p, tenant).Record(suborder, orders.Shipped)
+		orders.In(p, tenant).Record(orders.SuborderNamed(suborder), orders.Shipped)
 		return nil
 	})
 }
@@ -53,7 +53,7 @@ func (f *Fulfillment) Deliver(ctx context.Context, tenant platform.TenantID, sel
 	suborder platform.PublicID) (fulfillment.Shipment, error) {
 	return f.step(ctx, tenant, seller, suborder, func(p *sqlgen.Pipeline) error {
 		fulfillment.In(p, tenant).Deliver(seller, suborder)
-		orders.In(p, tenant).Record(suborder, orders.Delivered)
+		orders.In(p, tenant).Record(orders.SuborderNamed(suborder), orders.Delivered)
 		return nil
 	})
 }
@@ -80,7 +80,7 @@ func (f *Fulfillment) cancel(ctx context.Context, tenant platform.TenantID, sell
 		payments.In(p, tenant).OpenRefund(orders.SuborderNamed(suborder),
 			"cancel:"+suborder.String())
 		inventory.In(p, tenant).Release(payments.HolderOf(tenant, suborder), seller)
-		orders.In(p, tenant).Record(suborder, orders.SuborderCanceled)
+		orders.In(p, tenant).Record(orders.SuborderNamed(suborder), orders.SuborderCanceled)
 		return nil
 	})
 }
@@ -134,7 +134,7 @@ func (f *Fulfillment) RequestReturn(ctx context.Context, tenant platform.TenantI
 	if err := f.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		tried = p.Try(func(p *sqlgen.Pipeline) {
 			fulfillment.In(p, tenant).RequestReturn(buyer, suborder, key, lines)
-			orders.In(p, tenant).Record(suborder, orders.ReturnRequested)
+			orders.In(p, tenant).Record(orders.SuborderNamed(suborder), orders.ReturnRequested)
 		})
 		under = fulfillment.In(p, tenant).ReturnUnder(buyer, suborder, key, lines)
 		return nil

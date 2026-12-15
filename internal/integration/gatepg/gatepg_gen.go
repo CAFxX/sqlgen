@@ -238,10 +238,10 @@ func (q *Queries) GetN(ctx context.Context, id int64) (int64, error) {
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeGetNKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandGetNParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -403,9 +403,9 @@ func (q *Queries) InsRows(ctx context.Context, rows []GateRow) (sql.Result, erro
 	p := paramsInsRows{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	_, colMask, flagMask, _ := computeInsRowsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -774,9 +774,9 @@ func (q *Queries) UpsertRows(ctx context.Context, rows []GateRow) (sql.Result, e
 	p := paramsUpsertRows{
 		Rows: rows,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	_, colMask, flagMask, _ := computeUpsertRowsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -944,10 +944,10 @@ func (q *Queries) InsReturning(ctx context.Context, id int64) (int64, error) {
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeInsReturningKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandInsReturningParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1252,10 +1252,10 @@ func (q *Queries) UpdReturningSeq(ctx context.Context, id int64) iter.Seq2[int64
 			ID: id,
 		}
 		vk, colMask, flagMask, approxArgs := computeUpdReturningKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandUpdReturningParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,

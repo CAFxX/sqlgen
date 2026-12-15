@@ -548,3 +548,29 @@ func TestReconciliationKeepsARefundTheProviderDoesNotAnswer(t *testing.T) {
 	}
 	a.check(t)
 }
+
+// A refund that ends while a pass asks about it, and of which the provider then says otherwise
+// (returned, of one recorded declined), is a person's to look at, not counted as ended and dropped.
+func TestReconciliationSurfacesAnAnswerThatContradictsTheEnd(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	_, parts := a.both(t)
+	id := a.canceled(t, parts[0])
+	a.met(fakepay.Refund, fakepay.Decline)
+	pay := a.through(answering{a.fake, func(_ fakepay.Op, r payments.Report) payments.Report {
+		if got := get(a.pay.AdvanceRefund(ctx, a.Tenant, id))(t); got != payments.RefundDeclined {
+			t.Errorf("the refund is %s", got)
+		}
+		r.State = payments.StateRefunded
+		return r
+	}})
+	tally, found := a.pass(t, pay, 0)
+	contradicted := slices.IndexFunc(found, func(f app.Finding) bool {
+		return f.Refund == id && errors.Is(f.Err, app.ErrUnconfirmed) && f.NeedsPerson() &&
+			f.RefundStatus == payments.RefundDeclined
+	})
+	if tally.Ended != 1 || contradicted < 0 {
+		t.Fatalf("%+v %+v", tally, found)
+	}
+	a.check(t)
+}

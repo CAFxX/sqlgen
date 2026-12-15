@@ -475,18 +475,22 @@ func TestAPayoutIsSentAndPostedOnce(t *testing.T) {
 	for _, fault := range []fakepay.Fault{fakepay.Unreachable, fakepay.Lost} {
 		w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fault })
 		out, err := w.pay.AdvancePayout(ctx, w.Tenant, first)
-		if !errors.Is(err, fakepay.ErrNoAnswer) || out.Status != ledger.PayoutRequested {
+		if !errors.Is(err, fakepay.ErrNoAnswer) || out != ledger.PayoutRequested {
 			t.Fatalf("unanswered: %+v, %v", out, err)
 		}
 		w.check(t)
 	}
 	w.fake.Script(nil)
+	stale, _, err := w.pay.BeginPayout(ctx, w.Tenant, first) // a worker that wakes after the end
+	if err != nil {
+		t.Fatal(err)
+	}
 	var racing []func() error
 	for range 4 {
 		racing = append(racing, func() error {
 			out, err := w.pay.AdvancePayout(ctx, w.Tenant, first)
-			if err == nil && out.Status != ledger.PayoutPaid {
-				err = fmt.Errorf("a racing worker left it %s", out.Status)
+			if err == nil && out != ledger.PayoutPaid {
+				err = fmt.Errorf("a racing worker left it %s", out)
 			}
 			return err
 		})
@@ -494,22 +498,47 @@ func TestAPayoutIsSentAndPostedOnce(t *testing.T) {
 	w.held(t, `SELECT 1 FROM ledger.payouts WHERE tenant_id = $1 AND public_id = $2 FOR UPDATE`,
 		[]any{w.Tenant, first}, racing...)
 	w.check(t)
-	if out := get(w.pay.AdvancePayout(ctx, w.Tenant, first))(t); out.Status != ledger.PayoutPaid {
+	if out := get(w.pay.AdvancePayout(ctx, w.Tenant, first))(t); out != ledger.PayoutPaid {
 		t.Errorf("asked of an ended payout: %+v", out)
 	}
+	if out := get(w.pay.AttemptPayout(ctx, stale))(t); out != ledger.PayoutPaid {
+		t.Errorf("the item of an ended payout: %+v", out)
+	}
+	refused := w.through(misreporting{w.fake, func(r *payments.Report) {
+		r.State = payments.StateDeclined
+	}})
+	if out, err := refused.AttemptPayout(ctx, stale); !errors.Is(err, app.ErrUnconfirmed) ||
+		out != ledger.PayoutPaid {
+		t.Errorf("refused, of a paid payout: %+v, %v", out, err)
+	}
+	w.check(t) // posted once
 
 	// an answer about other money, and one that is no word on a payout, record nothing
 	for name, alter := range map[string]func(*payments.Report){
 		"another amount": func(r *payments.Report) {
 			r.Amount = get(orders.NewMoney(1, "EUR"))(t)
 		},
+		"another currency": func(r *payments.Report) {
+			r.Amount = get(orders.NewMoney(r.Amount.Minor(), "USD"))(t)
+		},
 		"another state": func(r *payments.Report) { r.State = payments.StateCaptured },
 	} {
 		odd := w.through(misreporting{w.fake, alter})
 		out, err := odd.AdvancePayout(ctx, w.Tenant, second)
-		if !errors.Is(err, app.ErrUnconfirmed) || out.Status != ledger.PayoutRequested {
+		if !errors.Is(err, app.ErrUnconfirmed) || out != ledger.PayoutRequested {
 			t.Errorf("%s: %+v, %v", name, out, err)
 		}
+	}
+	// an answer about other money that cannot be recorded is not money sent and not recorded
+	other, stop := context.WithCancel(ctx)
+	defer stop()
+	misread := w.through(misreporting{w.fake, func(r *payments.Report) {
+		r.Amount = get(orders.NewMoney(1, "EUR"))(t)
+		stop()
+	}})
+	if _, err := misread.AdvancePayout(other, w.Tenant, second); err == nil ||
+		errors.Is(err, app.ErrUnrecorded) {
+		t.Errorf("other money, not recorded: %v", err)
 	}
 	// the money is sent and recording it fails: the next attempt records it
 	cut, cancel := context.WithCancel(ctx)
@@ -518,7 +547,7 @@ func TestAPayoutIsSentAndPostedOnce(t *testing.T) {
 	if _, err := odd.AdvancePayout(cut, w.Tenant, second); !errors.Is(err, app.ErrUnrecorded) {
 		t.Errorf("sent and not recorded: %v", err)
 	}
-	if out := get(w.pay.AdvancePayout(ctx, w.Tenant, second))(t); out.Status != ledger.PayoutPaid {
+	if out := get(w.pay.AdvancePayout(ctx, w.Tenant, second))(t); out != ledger.PayoutPaid {
 		t.Errorf("recorded at last: %+v", out)
 	}
 	w.check(t)
@@ -526,6 +555,91 @@ func TestAPayoutIsSentAndPostedOnce(t *testing.T) {
 		platform.PublicID{1}); !errors.Is(err, app.ErrNotFound) {
 		t.Errorf("no such payout: %v", err)
 	}
+}
+
+// A refund's or a payout's work item that the application did not seal asks the provider
+// nothing: not one changed in any field, nor one sealed with another key, nor one of the other kind
+// that carries the seal of one. Only the database says what is asked.
+func TestAForgedRefundOrPayoutItemAsksNothing(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	_, parts := w.paid(t, "", map[int]int64{0: 1, 4: 1})
+	if err := w.ship(t, parts[0]); err != nil {
+		t.Fatal(err)
+	}
+	w.closes(t, parts[0])
+	w.payOut(t, 10)
+	payout, _, err := w.pay.BeginPayout(ctx, w.Tenant, w.payoutRows(t)[0].id)
+	payout = get(payout, err)(t)
+	refund, _, err := w.pay.BeginRefund(ctx, w.Tenant, w.canceled(t, parts[1]))
+	refund = get(refund, err)(t)
+	calls := 0
+	w.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault {
+		calls++ // under the fake's lock
+		return fakepay.OK
+	})
+	key := func(version int) payments.ItemKey {
+		return get(payments.NewItemKey(version, []byte(strings.Repeat("another secret ", 3))))(t)
+	}
+	refunds := map[string]func(*payments.RefundItem){
+		"more money":       func(r *payments.RefundItem) { r.AmountMinor++ },
+		"another currency": func(r *payments.RefundItem) { r.Currency = "USD" },
+		"another tenant":   func(r *payments.RefundItem) { r.Tenant++ },
+		"another refund":   func(r *payments.RefundItem) { r.Refund[0]++ },
+		"another payment":  func(r *payments.RefundItem) { r.Payment[0]++ },
+		"another version":  func(r *payments.RefundItem) { r.Version++ },
+		"no seal":          func(r *payments.RefundItem) { r.Seal = nil },
+		"another key":      func(r *payments.RefundItem) { *r = get(key(1).SealRefund(*r))(t) },
+		"a key of another version": func(r *payments.RefundItem) {
+			*r = get(key(2).SealRefund(*r))(t)
+		},
+		"an item of another version, sealed": func(r *payments.RefundItem) {
+			r.Version++
+			*r = get(items.SealRefund(*r))(t)
+		},
+	}
+	for name, forge := range refunds {
+		forged := refund
+		forge(&forged)
+		if _, err := w.pay.AttemptRefund(ctx, forged); !errors.Is(err, payments.ErrForged) {
+			t.Errorf("refund, %s: %v, want ErrForged", name, err)
+		}
+	}
+	payouts := map[string]func(*payments.PayoutItem){
+		"more money":       func(p *payments.PayoutItem) { p.AmountMinor++ },
+		"another currency": func(p *payments.PayoutItem) { p.Currency = "USD" },
+		"another tenant":   func(p *payments.PayoutItem) { p.Tenant++ },
+		"another payout":   func(p *payments.PayoutItem) { p.Payout[0]++ },
+		"another seller":   func(p *payments.PayoutItem) { p.Seller++ },
+		"no seal":          func(p *payments.PayoutItem) { p.Seal = nil },
+		"another key":      func(p *payments.PayoutItem) { *p = get(key(1).SealPayout(*p))(t) },
+		"the seal of a refund of the same money": func(p *payments.PayoutItem) {
+			*p = payments.PayoutItem{Version: refund.Version, Tenant: refund.Tenant,
+				Payout: refund.Refund, AmountMinor: refund.AmountMinor,
+				Currency: refund.Currency, Key: refund.Key, Seal: refund.Seal}
+		},
+	}
+	for name, forge := range payouts {
+		forged := payout
+		forge(&forged)
+		if _, err := w.pay.AttemptPayout(ctx, forged); !errors.Is(err, payments.ErrForged) {
+			t.Errorf("payout, %s: %v, want ErrForged", name, err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("%d calls", calls)
+	}
+	w.check(t)
+	if got, err := w.pay.AttemptRefund(ctx, refund); err != nil || got != payments.RefundDone {
+		t.Errorf("the refund's item as sealed: %s, %v", got, err)
+	}
+	if got, err := w.pay.AttemptPayout(ctx, payout); err != nil || got != ledger.PayoutPaid {
+		t.Errorf("the payout's item as sealed: %s, %v", got, err)
+	}
+	if calls != 2 {
+		t.Fatalf("%d calls", calls)
+	}
+	w.check(t)
 }
 
 // misreporting is a provider whose word on payouts is altered.
@@ -759,21 +873,55 @@ func (w *till) askedBehindTheLock(t testing.TB, p part) (id platform.PublicID) {
 }
 
 // A payout ends once: a worker whose answer comes after another recorded the payout as paid
-// records nothing, whatever it was told.
+// records nothing, whatever it was told. An answer from before the end (pending) is no news; one
+// that it ended otherwise (refused) is for a person to look at.
 func TestAPaidPayoutIsNotRecordedAsFailed(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
-	seller := w.seller(t, "owed")
-	w.owes(t, seller, 100)
+	told := map[int64]payments.State{}
+	for _, state := range []payments.State{payments.StatePending, payments.StateDeclined} {
+		seller := w.seller(t, "owed-"+string(state))
+		w.owes(t, seller, 100)
+		told[seller] = state
+	}
 	w.payOut(t, 10)
-	id := w.payoutRows(t)[0].id
-	late := w.through(misreporting{w.fake, func(r *payments.Report) {
-		get(w.pay.AdvancePayout(ctx, w.Tenant, id))(t)
-		r.State = payments.StateDeclined
-	}})
-	out := get(late.AdvancePayout(ctx, w.Tenant, id))(t)
-	if out.Status != ledger.PayoutPaid || w.balance(t, "seller_available", seller) != 0 {
-		t.Errorf("the payout is %+v", out)
+	for _, row := range w.payoutRows(t) {
+		id, seller, told := row.id, row.seller, told[row.seller]
+		var want error // pending: no news
+		if told == payments.StateDeclined {
+			want = app.ErrUnconfirmed
+		}
+		late := w.through(misreporting{w.fake, func(r *payments.Report) {
+			get(w.pay.AdvancePayout(ctx, w.Tenant, id))(t)
+			r.State = told
+		}})
+		out, err := late.AdvancePayout(ctx, w.Tenant, id)
+		if !errors.Is(err, want) || out != ledger.PayoutPaid ||
+			w.balance(t, "seller_available", seller) != 0 {
+			t.Errorf("told %s: the payout is %s, %v", told, out, err)
+		}
+	}
+}
+
+// A payout ends once whichever way: the item of one that failed, asked about again (a workflow's
+// step made again after it recorded the end), is told what it was told first, and the payout
+// stays failed with nothing to look at.
+func TestAFailedPayoutAskedAgainStaysFailed(t *testing.T) {
+	t.Parallel()
+	w := newTill(t)
+	seller := w.seller(t, "refused")
+	w.owes(t, seller, 100)
+	w.refusing(fakepay.Payout)
+	w.payOut(t, 10)
+	item, _, err := w.pay.BeginPayout(ctx, w.Tenant, w.payoutRows(t)[0].id)
+	item = get(item, err)(t)
+	for range 2 {
+		if out, err := w.pay.AttemptPayout(ctx, item); err != nil || out != ledger.PayoutFailed {
+			t.Fatalf("the payout is %s, %v", out, err)
+		}
+	}
+	if got := w.balance(t, "seller_available", seller); got != 100 { // nothing posted
+		t.Errorf("available %d", got)
 	}
 }
 

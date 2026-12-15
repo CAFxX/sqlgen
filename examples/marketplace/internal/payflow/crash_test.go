@@ -205,37 +205,54 @@ func (a advancing) step(ctx context.Context, id platform.PublicID, item payments
 	return next, err
 }
 
-func (a advancing) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (payments.Refund, error) {
+// BeginRefund and BeginPayout have no points either.
+func (a advancing) BeginRefund(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.RefundItem, payments.RefundStatus, error) {
+	return a.m.pay.BeginRefund(ctx, tenant, id)
+}
+
+func (a advancing) BeginPayout(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.PayoutItem, ledger.PayoutStatus, error) {
+	return a.m.pay.BeginPayout(ctx, tenant, id)
+}
+
+func (a advancing) AttemptRefund(ctx context.Context,
+	item payments.RefundItem) (payments.RefundStatus, error) {
+	id := item.Refund
 	status := a.m.refundStatus(a.t, id)
 	if r := a.runs[id]; r.pending != nil && status == string(payments.RefundRequested) {
 		r.pending(a.m, a.t, r.id)
 	}
-	if err := a.at(ctx, id, "entering "+status); err != nil {
-		return payments.Refund{}, err
-	}
-	got, err := a.m.through(provider{a.harness}).AdvanceRefund(ctx, tenant, id)
-	if err == nil {
-		if err := a.at(ctx, id, "recorded "+string(got.Status)); err != nil {
-			return payments.Refund{}, err
-		}
-	}
-	return got, err
+	return transferring(ctx, a, id, payments.RefundStatus(status), func(p *app.Payments) (
+		payments.RefundStatus, error) {
+		return p.AttemptRefund(ctx, item)
+	})
 }
 
-func (a advancing) AdvancePayout(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (ledger.Payout, error) {
+func (a advancing) AttemptPayout(ctx context.Context,
+	item payments.PayoutItem) (ledger.PayoutStatus, error) {
+	id := item.Payout
 	status := a.m.payoutStatus(a.t, id)
 	if r := a.runs[id]; r.pending != nil && status == string(ledger.PayoutRequested) {
 		r.pending(a.m, a.t, id)
 	}
-	if err := a.at(ctx, id, "entering "+status); err != nil {
-		return ledger.Payout{}, err
+	return transferring(ctx, a, id, ledger.PayoutStatus(status), func(p *app.Payments) (
+		ledger.PayoutStatus, error) {
+		return p.AttemptPayout(ctx, item)
+	})
+}
+
+// transferring is an attempt at a refund or payout with its points, which returns the state it was
+// entered in when it is stopped.
+func transferring[S ~string](ctx context.Context, a advancing, id platform.PublicID, entered S,
+	attempt func(*app.Payments) (S, error)) (S, error) {
+	if err := a.at(ctx, id, "entering "+string(entered)); err != nil {
+		return entered, err
 	}
-	got, err := a.m.through(provider{a.harness}).AdvancePayout(ctx, tenant, id)
+	got, err := attempt(a.m.through(provider{a.harness}))
 	if err == nil {
-		if err := a.at(ctx, id, "recorded "+string(got.Status)); err != nil {
-			return ledger.Payout{}, err
+		if err := a.at(ctx, id, "recorded "+string(got)); err != nil {
+			return entered, err
 		}
 	}
 	return got, err

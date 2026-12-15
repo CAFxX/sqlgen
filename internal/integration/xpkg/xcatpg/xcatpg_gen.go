@@ -402,10 +402,10 @@ func (q *Queries) Stock(ctx context.Context, sku string) (int64, error) {
 		SKU: sku,
 	}
 	vk, colMask, flagMask, approxArgs := computeStockKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandStockParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

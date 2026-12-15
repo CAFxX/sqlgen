@@ -428,13 +428,13 @@ func (q *Queries) SubjectHistorySeq(ctx context.Context, tenantID int64, subject
 			SelectCols:  genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeSubjectHistoryKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandSubjectHistoryParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,

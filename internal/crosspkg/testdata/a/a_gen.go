@@ -342,13 +342,13 @@ func (q *Queries) ListItemsSeq(ctx context.Context, ids sqlgen.Query, selectCols
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListItemsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListItemsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.IDs
 		in := genrt.RenderInput{
@@ -751,12 +751,12 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...GetItemCo
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetItemKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetItemParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -890,10 +890,10 @@ func (q *Queries) GetGrp(ctx context.Context, id int64) (int64, error) {
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeGetGrpKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandGetGrpParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1101,7 +1101,7 @@ var descDropItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandDropItemsParams(dst *[]any, dialect genrt.Dialect, p DropItemsParams) error {
+func expandDropItemsParams(dst *[]any, dialect genrt.Dialect, p DropItemsParams, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.G)
@@ -1111,10 +1111,11 @@ func expandDropItemsParams(dst *[]any, dialect genrt.Dialect, p DropItemsParams)
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	return nil
 }
 
-func computeDropItemsKey(p DropItemsParams) (genrt.VariantKey, uint64, uint64, int) {
+func computeDropItemsKey(p DropItemsParams, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -1123,8 +1124,8 @@ func computeDropItemsKey(p DropItemsParams) (genrt.VariantKey, uint64, uint64, i
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descDropItems.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -1134,9 +1135,9 @@ func (q *Queries) DropItems(ctx context.Context, p DropItemsParams) (sql.Result,
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("a.DropItems", "IDs")
 	}
-	_, colMask, flagMask, _ := computeDropItemsKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	_, colMask, flagMask, _ := computeDropItemsKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descDropItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -1152,11 +1153,11 @@ func (q *Queries) DropItems(ctx context.Context, p DropItemsParams) (sql.Result,
 		chunkRows := p.IDs[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeDropItemsKey(chunkP)
+		vk, _, _, approxArgs := computeDropItemsKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandDropItemsParams(argBuf, sqlDialect, chunkP)
+		_ = expandDropItemsParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -1171,14 +1172,21 @@ func (q *Queries) DropItems(ctx context.Context, p DropItemsParams) (sql.Result,
 }
 
 func (pl *Pipeline) DropItems(p DropItemsParams) *sqlgen.ExecFuture {
-	vk, colMask, flagMask, approxArgs := computeDropItemsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeDropItemsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDropItemsParams(argBuf, sqlDialect, p)
+	expandErr := expandDropItemsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeDropItemsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandDropItemsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DropItems", Package: "a", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 1, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,

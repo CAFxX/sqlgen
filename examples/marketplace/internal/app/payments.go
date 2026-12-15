@@ -24,8 +24,8 @@ import (
 // in SQL what the answer means where the payment stands now (payments.Seen), and makes the move
 // that follows with what it means for the order (settle). The provider is never called inside a
 // transaction: what an unanswered call did is unknown, so nothing is concluded from it and the call
-// is made again under the same idempotency key. Money goes back the same way (AdvanceRefund), and
-// out to the sellers (PayOut, AdvancePayout).
+// is made again under the same idempotency key. Money goes back the same way (AttemptRefund), and
+// out to the sellers (PayOut, AttemptPayout).
 type Payments struct {
 	db       *platform.DB
 	provider payments.Provider
@@ -295,10 +295,7 @@ func settle(p *sqlgen.Pipeline, tenant platform.TenantID, seen payments.Observat
 // unless taken.
 func move(p *sqlgen.Pipeline, tenant platform.TenantID, taken sqlgen.PipelineCond,
 	to payments.Status, seen payments.Observation) *sqlgen.Try[*sqlgen.Pipeline] {
-	return p.Try(func(p *sqlgen.Pipeline) {
-		p.If(taken.Not(), func(p *sqlgen.Pipeline) { p.Abort(errOtherArm) })
-		queueChange(p, tenant, seen, to)
-	})
+	return only(p, taken, func(p *sqlgen.Pipeline) { queueChange(p, tenant, seen, to) })
 }
 
 // verdict is what the run of the pipeline decided.
@@ -373,85 +370,156 @@ func queueChange(p *sqlgen.Pipeline, tenant platform.TenantID, seen payments.Obs
 	}
 }
 
-func unlessStale(err error) error {
-	if r, _ := payments.AsRefusal(err); r == payments.Stale {
-		return nil
-	}
-	return err
-}
-
-// AdvanceRefund takes a requested refund one step further: it asks the provider, which returns the
-// money once under the refund's key however often it is asked, and records what it says. It
-// returns the refund as it then is, which is still requested when the provider has not decided or
-// the call went unanswered (an error). A refund that ended is returned as it is. Repeating it until
-// the refund ends is all a worker does; any number of workers may do so at once. ErrNotFound when
-// there is no such refund, ErrUnconfirmed when the provider's answer is not about this money,
-// ErrUnrecorded when the provider returned it and recording that failed.
-func (s *Payments) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
-	id platform.PublicID) (payments.Refund, error) {
+// BeginRefund is the first work item of a refund's workflow, which is told the refund's id
+// alone: the refund as read in the tenant's scope, sealed for AttemptRefund, and where it stands
+// (nothing is asked of an ended one). It asks the provider nothing. ErrNotFound when the tenant has
+// no such refund.
+func (s *Payments) BeginRefund(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.RefundItem, payments.RefundStatus, error) {
 	var reading payments.RefundReading
 	if err := s.db.Read(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		reading = payments.In(p, tenant).Refund(id)
 		return nil
 	}); err != nil {
-		return payments.Refund{}, err
+		return payments.RefundItem{}, "", err
 	}
 	r, err := reading.Get()
 	if errors.Is(err, sql.ErrNoRows) {
-		return payments.Refund{}, ErrNotFound
+		return payments.RefundItem{}, "", ErrNotFound
+	} else if err != nil {
+		return payments.RefundItem{}, "", err
 	}
-	if err != nil || r.Status != payments.RefundRequested {
-		return r, err
-	}
-	report, err := s.provider.Refund(ctx, fmt.Sprintf("refund:%v", r.ID), r.Payment, r.Amount)
-	if err != nil {
-		return r, err
-	}
-	if report.Amount == r.Amount {
-		switch report.State {
-		case payments.StateRefunded:
-			after, err := s.endRefund(ctx, tenant, r, payments.RefundDone)
-			if err != nil {
-				err = fmt.Errorf("%w: refund %v: %w", ErrUnrecorded, r.ID, err)
-			}
-			return after, err
-		case payments.StateDeclined:
-			return s.endRefund(ctx, tenant, r, payments.RefundDeclined)
-		case payments.StatePending:
-			return r, nil
-		}
-	}
-	return r, fmt.Errorf("%w: refund %v of %v is requested and %s says %q of %v", ErrUnconfirmed,
-		r.ID, r.Amount, s.provider.Name(), report.State, report.Amount)
+	item, err := s.items.SealRefund(payments.RefundItemOf(tenant, r))
+	return item, r.Status, err
 }
 
-// endRefund records the provider's word on the refund, with what it means, in one transaction and
-// one round trip: money returned is posted to the ledger and told in the order's history. A refund
-// that another worker ended first is returned as it is.
-func (s *Payments) endRefund(ctx context.Context, tenant platform.TenantID, r payments.Refund,
-	to payments.RefundStatus) (payments.Refund, error) {
-	var (
-		ended *sqlgen.Try[*sqlgen.Pipeline]
-		after payments.RefundReading
-	)
-	if err := s.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
-		ended = p.Try(func(p *sqlgen.Pipeline) {
-			payments.In(p, tenant).EndRefund(r.ID, to)
-			if to == payments.RefundDone {
-				ledger.In(p, tenant).PostRefund(r.ID)
-				orders.In(p, tenant).Record(r.Suborder, orders.Refunded)
-			}
-		})
-		after = payments.In(p, tenant).Refund(r.ID)
-		return nil
-	}); err != nil {
-		return r, err
+// AttemptRefund takes the refund a work item is about one step further, without reading it first:
+// it asks the provider to return the money (once under the refund's key, however often it is
+// asked) and records the answer in one transaction and one round trip, in which the database
+// decides what the answer means where the refund stands now (payments.RefundSeen): returned, which
+// posts it to the ledger and tells the order's history; declined; not decided yet; or no news, as
+// another attempt ended the refund first. It returns the refund's state after it: still requested
+// when the provider has not decided or the call went unanswered (an error). Repeating it with the
+// same item until the refund ends is all a worker does; any number of workers may do so at once.
+// payments.ErrForged, before anything is asked, for an item this application did not seal
+// (BeginRefund); ErrNotFound when there is no such refund; ErrUnconfirmed when the answer is not
+// about this money; ErrUnrecorded when the provider returned it and recording that failed.
+func (s *Payments) AttemptRefund(ctx context.Context,
+	item payments.RefundItem) (payments.RefundStatus, error) {
+	if err := s.items.VerifyRefund(item); err != nil {
+		return "", err
 	}
-	now, err := after.Get()
+	amount, err := item.Amount()
 	if err != nil {
-		return r, err
+		return "", err
 	}
-	return now, unlessStale(ended.Err())
+	report, err := s.provider.Refund(ctx, fmt.Sprintf("refund:%v", item.Refund), item.Payment,
+		amount)
+	if err != nil {
+		return payments.RefundRequested, err
+	}
+	tenant, id := item.Tenant, item.Refund
+	var (
+		seen payments.RefundObservation
+		e    ending
+	)
+	err = s.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		seen = payments.In(p, tenant).ObserveRefund(id, report)
+		e = end(p, seen.Ended(), seen.Returns(), seen.Declines(), seen.Waits(),
+			func(p *sqlgen.Pipeline) {
+				payments.In(p, tenant).EndRefund(id, payments.RefundDone)
+				ledger.In(p, tenant).PostRefund(id)
+				orders.In(p, tenant).Record(payments.RefundedOf(tenant, id), orders.Refunded)
+			}, func(p *sqlgen.Pipeline) {
+				payments.In(p, tenant).EndRefund(id, payments.RefundDeclined)
+			})
+		return nil
+	})
+	returned := report.State == payments.StateRefunded && report.Amount == amount
+	status, err := refundEnds.after(e, err, returned, seen.Status)
+	switch {
+	case errors.Is(err, ErrUnconfirmed):
+		err = fmt.Errorf("%w: refund %v of %v is %s and %s says %q of %v", err, id, amount,
+			status, s.provider.Name(), report.State, report.Amount)
+	case err != nil:
+		err = fmt.Errorf("app: refund %v: %w", id, err)
+	}
+	return status, err
+}
+
+// ending is what the database decided the provider's answer about a refund or a payout means: the
+// answer is locked beside it (payments.Ops.ObserveRefund, ledger.Ops.ObservePayout), and the
+// conditions of that lock, no two of which hold, pick one of its ends or none. Each end is a block
+// that undoes itself unless its condition holds, as settle's moves are, and for the same reason.
+type ending struct {
+	chain         *sqlgen.IfChain[*sqlgen.Pipeline] // ended before, sends, refuses, waits
+	sent, refused *sqlgen.Try[*sqlgen.Pipeline]
+}
+
+// end queues both ends of the refund or payout the answer is about: send records that the money
+// went, refuse that it did not.
+func end(p *sqlgen.Pipeline, ended, sends, refuses, waits sqlgen.PipelineCond,
+	send, refuse func(*sqlgen.Pipeline)) ending {
+	return ending{chain: p.If(ended, nil).ElseIf(sends, nil).ElseIf(refuses, nil).
+		ElseIf(waits, nil), sent: only(p, sends, send), refused: only(p, refuses, refuse)}
+}
+
+// only queues the block of then, which undoes itself unless the condition holds.
+func only(p *sqlgen.Pipeline, holds sqlgen.PipelineCond,
+	then func(*sqlgen.Pipeline)) *sqlgen.Try[*sqlgen.Pipeline] {
+	return p.Try(func(p *sqlgen.Pipeline) {
+		p.If(holds.Not(), func(p *sqlgen.Pipeline) { p.Abort(errOtherArm) })
+		then(p)
+	})
+}
+
+// ends are the states of a refund or a payout: requested until the provider's word ends it, as
+// sent or refused.
+type ends[S ~string] struct{ requested, sent, refused S }
+
+var (
+	refundEnds = ends[payments.RefundStatus]{payments.RefundRequested, payments.RefundDone,
+		payments.RefundDeclined}
+	payoutEnds = ends[ledger.PayoutStatus]{ledger.PayoutRequested, ledger.PayoutPaid,
+		ledger.PayoutFailed}
+)
+
+// after is the state of the refund or payout after the pipeline that recorded the provider's
+// answer ran, with err, as the database decided (e); seen reads its state under the lock, before
+// the end. sent says that the provider sent the money asked for, which is all there is to know when
+// the pipeline failed: ErrUnrecorded, as when the end it decided on failed. ErrNotFound when there
+// is no such refund or payout, ErrUnconfirmed when the answer confirms nothing (of an ended one:
+// an answer that disagrees with how it ended, such as money sent of one recorded refused).
+func (n ends[S]) after(e ending, err error, sent bool, seen func() (S, error)) (S, error) {
+	if err != nil {
+		if sent {
+			err = fmt.Errorf("%w: %w", ErrUnrecorded, err)
+		}
+		return n.requested, err
+	}
+	before, err := seen()
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	} else if err != nil {
+		return "", err
+	}
+	switch {
+	case e.chain.Taken(0): // ended by another attempt: no news
+		return before, nil
+	case e.chain.Taken(1):
+		if err := e.sent.Err(); err != nil {
+			return n.requested, fmt.Errorf("%w: %w", ErrUnrecorded, err)
+		}
+		return n.sent, nil
+	case e.chain.Taken(2):
+		if err := e.refused.Err(); err != nil {
+			return n.requested, err
+		}
+		return n.refused, nil
+	case e.chain.Taken(3):
+		return n.requested, nil
+	}
+	return before, ErrUnconfirmed
 }
 
 // Payment is where the buyer's payment stands, in one round trip: ErrNotFound for another buyer's

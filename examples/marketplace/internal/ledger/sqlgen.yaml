@@ -225,6 +225,50 @@ statements:
       FROM ledger.payouts p CROSS JOIN (:currency:sqlgen.Query) AS c
       WHERE p.tenant_id = :tenant_id:int64 AND p.public_id = :payout:platform.PublicID
 
+  # Locks the payout and sets beside it the provider's answer to the call that sends its money
+  # (:reported, of :reported_minor in :reported_currency; :currency, tenants.Currency, is the
+  # payout's). The conditions are what the answer means where the payout stands now, as
+  # payments.ObserveRefund's are for a refund: no two of them hold, none holding confirms nothing,
+  # and the application queues every outcome (app.Payments.AttemptPayout). No row when there is no
+  # such payout.
+  - name: ObservePayout
+    kind: one
+    sql: |
+      WITH a AS (
+        SELECT CAST(:reported:string AS text) AS reported,
+               CAST(:reported_minor:int64 AS bigint) AS reported_minor,
+               CAST(:reported_currency:string AS text) AS reported_currency
+      ), p AS (
+        SELECT x.status,
+               x.amount_minor = a.reported_minor AND c.currency = a.reported_currency
+                 AS confirms
+        FROM ledger.payouts x
+        CROSS JOIN (:currency:sqlgen.Query) AS c
+        CROSS JOIN a
+        WHERE x.tenant_id = :tenant_id:int64 AND x.public_id = :payout:platform.PublicID
+        FOR UPDATE OF x
+      )
+      SELECT p.status:string FROM p CROSS JOIN a
+    conds:
+      - name: Ended
+        doc: >-
+          The payout ended before this answer was recorded, so it is no news: an answer given
+          before the end (pending), or one that says how it ended (paid, or declined of a failed
+          one). One that says it ended otherwise is none of these: someone has to look.
+        sql: |
+          p.status <> 'requested' AND p.confirms
+          AND a.reported IN ('pending',
+                             CASE p.status WHEN 'failed' THEN 'declined' ELSE p.status END)
+      - name: Sends
+        doc: The provider sent the payout's money.
+        sql: p.status = 'requested' AND a.reported = 'paid' AND p.confirms
+      - name: Refuses
+        doc: The provider refused to send the payout's money.
+        sql: p.status = 'requested' AND a.reported = 'declined' AND p.confirms
+      - name: Waits
+        doc: The provider has not decided yet.
+        sql: p.status = 'requested' AND a.reported = 'pending' AND p.confirms
+
   # The one end of a requested payout: concurrent ends take turns on its row, and the one that
   # waited finds it ended. No row otherwise.
   - name: EndPayout

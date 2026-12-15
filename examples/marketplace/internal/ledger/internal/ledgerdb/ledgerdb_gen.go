@@ -358,12 +358,12 @@ func (q *Queries) PostCapture(ctx context.Context, capture sqlgen.Query, totals 
 		Totals:  totals,
 	}
 	vk, colMask, flagMask, approxArgs := computePostCaptureKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPostCaptureParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [2]sqlgen.Query
 	subsBuf[0] = p.Capture
 	subsBuf[1] = p.Totals
@@ -490,12 +490,12 @@ func (q *Queries) PostRefund(ctx context.Context, refund sqlgen.Query) (int32, e
 		Refund: refund,
 	}
 	vk, colMask, flagMask, approxArgs := computePostRefundKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPostRefundParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Refund
 	in := genrt.RenderInput{
@@ -640,12 +640,12 @@ func (q *Queries) PostReleases(ctx context.Context, released string, suborders s
 		TenantID:  tenantID,
 	}
 	vk, colMask, flagMask, approxArgs := computePostReleasesKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandPostReleasesParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborders
 	in := genrt.RenderInput{
@@ -814,10 +814,10 @@ func scanOpenPayoutsRow(scanner interface{ Scan(...any) error }, dst *Opened, co
 func (q *Queries) OpenPayouts(ctx context.Context, p OpenPayoutsParams) (Opened, error) {
 	var zero Opened
 	vk, colMask, flagMask, approxArgs := computeOpenPayoutsKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandOpenPayoutsParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1000,12 +1000,12 @@ func (q *Queries) ReadPayout(ctx context.Context, currency sqlgen.Query, tenantI
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeReadPayoutKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandReadPayoutParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Currency
 	in := genrt.RenderInput{
@@ -1047,6 +1047,223 @@ func (pl *Pipeline) ReadPayout(currency sqlgen.Query, tenantID int64, payout pla
 		func(rs genrt.RowScanner, dst *PayoutRow) error { return scanReadPayoutRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.RowFuture[PayoutRow])(fut)
+}
+
+type paramsObservePayout struct {
+	Reported         string
+	ReportedMinor    int64
+	ReportedCurrency string
+	Currency         sqlgen.Query
+	TenantID         int64
+	Payout           platform.PublicID
+}
+
+var descObservePayout = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "ObservePayout",
+	Package:  "ledgerdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS reported,\n         CAST(", " AS bigint) AS reported_minor,\n         CAST(", " AS text) AS reported_currency\n), p AS (\n  SELECT x.status,\n         x.amount_minor = a.reported_minor AND c.currency = a.reported_currency\n           AS confirms\n  FROM ledger.payouts x\n  CROSS JOIN (", ") AS c\n  CROSS JOIN a\n  WHERE x.tenant_id = ", " AND x.public_id = ", "\n  FOR UPDATE OF x\n)\nSELECT p.status ", "FROM p CROSS JOIN a", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"status"},
+	ResultExpr: "p.status",
+	NumSubs:    1,
+})
+
+func expandObservePayoutParams(dst *[]any, dialect genrt.Dialect, p paramsObservePayout) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Reported)
+	*dst = append(*dst, p.ReportedMinor)
+	*dst = append(*dst, p.ReportedCurrency)
+	if err := genrt.AppendQueryArgs(&p.Currency, dst, sqlEngine, "ledgerdb.ObservePayout", "Currency"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Payout)
+	return nil
+}
+
+func expandObservePayoutArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandObservePayoutParams(dst, dialect, params.(paramsObservePayout))
+}
+
+func computeObservePayoutKey(p paramsObservePayout) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 10
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Currency)
+	vk := genrt.MakeVariantKey(descObservePayout.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ObservePayoutQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ObservePayoutQuery(reported string, reportedMinor int64, reportedCurrency string, currency sqlgen.Query, tenantID int64, payout platform.PublicID) sqlgen.Query {
+	p := paramsObservePayout{
+		Reported:         reported,
+		ReportedMinor:    reportedMinor,
+		ReportedCurrency: reportedCurrency,
+		Currency:         currency,
+		TenantID:         tenantID,
+		Payout:           payout,
+	}
+	_, colMask, flagMask, _ := computeObservePayoutKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Currency
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descObservePayout, in, p, expandObservePayoutArgs)
+}
+
+func scanObservePayoutRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) ObservePayout(ctx context.Context, reported string, reportedMinor int64, reportedCurrency string, currency sqlgen.Query, tenantID int64, payout platform.PublicID) (string, error) {
+	var zero string
+	p := paramsObservePayout{
+		Reported:         reported,
+		ReportedMinor:    reportedMinor,
+		ReportedCurrency: reportedCurrency,
+		Currency:         currency,
+		TenantID:         tenantID,
+		Payout:           payout,
+	}
+	vk, colMask, flagMask, approxArgs := computeObservePayoutKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandObservePayoutParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	_ = colMask
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Currency
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descObservePayout.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descObservePayout, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanObservePayoutRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) ObservePayout(reported string, reportedMinor int64, reportedCurrency string, currency sqlgen.Query, tenantID int64, payout platform.PublicID) *sqlgen.RowFuture[string] {
+	p := paramsObservePayout{
+		Reported:         reported,
+		ReportedMinor:    reportedMinor,
+		ReportedCurrency: reportedCurrency,
+		Currency:         currency,
+		TenantID:         tenantID,
+		Payout:           payout,
+	}
+	vk, colMask, flagMask, approxArgs := computeObservePayoutKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandObservePayoutParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Currency
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descObservePayout.StmtID, descObservePayout, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanObservePayoutRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[string])(fut)
+}
+
+// ObservePayoutConds are the conditions that sqlgen.yaml declares on ObservePayout (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type ObservePayoutConds struct{ f *genrt.RowFuture[string] }
+
+// ObservePayoutWhere returns the conditions of ObservePayout for f, the future of a ObservePayout operation. A condition applied to
+// the future of another statement fails the pipeline with sqlgen.ErrInvalidArgument before anything is sent.
+func ObservePayoutWhere(f *sqlgen.RowFuture[string]) ObservePayoutConds {
+	return ObservePayoutConds{(*genrt.RowFuture[string])(f)}
+}
+
+// Ended is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The payout ended before this answer was recorded, so it is no news: an answer given before the end (pending), or one that says how it ended (paid, or declined of a failed one). One that says it ended otherwise is none of these: someone has to look.
+//
+// SQL:
+//
+//	p.status <> 'requested' AND p.confirms
+//	AND a.reported IN ('pending',
+//	                   CASE p.status WHEN 'failed' THEN 'declined' ELSE p.status END)
+func (fut ObservePayoutConds) Ended() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObservePayout, "p.status <> 'requested' AND p.confirms\nAND a.reported IN ('pending',\n                   CASE p.status WHEN 'failed' THEN 'declined' ELSE p.status END)"))
+}
+
+// Sends is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider sent the payout's money.
+//
+// SQL:
+//
+//	p.status = 'requested' AND a.reported = 'paid' AND p.confirms
+func (fut ObservePayoutConds) Sends() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObservePayout, "p.status = 'requested' AND a.reported = 'paid' AND p.confirms"))
+}
+
+// Refuses is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider refused to send the payout's money.
+//
+// SQL:
+//
+//	p.status = 'requested' AND a.reported = 'declined' AND p.confirms
+func (fut ObservePayoutConds) Refuses() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObservePayout, "p.status = 'requested' AND a.reported = 'declined' AND p.confirms"))
+}
+
+// Waits is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider has not decided yet.
+//
+// SQL:
+//
+//	p.status = 'requested' AND a.reported = 'pending' AND p.confirms
+func (fut ObservePayoutConds) Waits() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObservePayout, "p.status = 'requested' AND a.reported = 'pending' AND p.confirms"))
 }
 
 type paramsEndPayout struct {
@@ -1210,10 +1427,10 @@ func (q *Queries) PostPayout(ctx context.Context, tenantID int64, payout platfor
 		Payout:   payout,
 	}
 	vk, colMask, flagMask, approxArgs := computePostPayoutKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandPostPayoutParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1397,13 +1614,13 @@ func (q *Queries) UnfinishedPayoutsSeq(ctx context.Context, p UnfinishedPayoutsP
 	return func(yield func(UnfinishedPayout, error) bool) {
 		var zero UnfinishedPayout
 		vk, colMask, flagMask, approxArgs := computeUnfinishedPayoutsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandUnfinishedPayoutsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -1529,10 +1746,10 @@ func (q *Queries) Balance(ctx context.Context, tenantID int64, account string) (
 		Account:  account,
 	}
 	vk, colMask, flagMask, approxArgs := computeBalanceKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandBalanceParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1655,10 +1872,10 @@ func (q *Queries) SellerBalance(ctx context.Context, tenantID int64, account str
 		SellerID: sellerID,
 	}
 	vk, colMask, flagMask, approxArgs := computeSellerBalanceKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandSellerBalanceParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

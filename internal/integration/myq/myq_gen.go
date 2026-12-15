@@ -343,9 +343,9 @@ func (q *Queries) InsertItems(ctx context.Context, rows []NewItem) (sql.Result, 
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareNewItem(rows[i], rows[j]) })
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 	_, colMask, flagMask, _ := computeInsertItemsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
 	firstChunk := q.cache.PlanBatchChunk(descInsertItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -585,12 +585,12 @@ func (q *Queries) GetItem(ctx context.Context, id int64, selectCols ...GetItemCo
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetItemKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetItemParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -966,12 +966,12 @@ func (q *Queries) GetItemByName(ctx context.Context, name string, selectCols ...
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetItemByNameKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetItemByNameParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1048,7 +1048,7 @@ var descItemsByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices:      1,
 })
 
-func expandItemsByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsItemsByIDs) error {
+func expandItemsByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsItemsByIDs, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("myq.ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
@@ -1070,14 +1070,15 @@ func expandItemsByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsItemsByID
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	return nil
 }
 
 func expandItemsByIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandItemsByIDsParams(dst, dialect, params.(paramsItemsByIDs))
+	return expandItemsByIDsParams(dst, dialect, params.(paramsItemsByIDs), genrt.PadListLimit)
 }
 
-func computeItemsByIDsKey(p paramsItemsByIDs) (genrt.VariantKey, uint64, uint64, int) {
+func computeItemsByIDsKey(p paramsItemsByIDs, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & ItemsByIDsColsAll)
@@ -1090,8 +1091,8 @@ func computeItemsByIDsKey(p paramsItemsByIDs) (genrt.VariantKey, uint64, uint64,
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descItemsByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -1102,9 +1103,9 @@ func ItemsByIDsQuery(ids []int64, selectCols ...ItemsByIDsCols) sqlgen.Query {
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	_, colMask, flagMask, _ := computeItemsByIDsKey(p)
+	_, colMask, flagMask, _ := computeItemsByIDsKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -1172,9 +1173,9 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
-	_, colMask, flagMask, _ := computeItemsByIDsKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	_, colMask, flagMask, _ := computeItemsByIDsKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descItemsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -1190,18 +1191,19 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeItemsByIDsKey(chunkP)
+		vk, _, _, approxArgs := computeItemsByIDsKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
-			_ = expandItemsByIDsParams(argBuf, sqlDialect, chunkP)
+			_ = expandItemsByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
 				*argBuf = append(*argBuf, ids[k])
 			}
+			genrt.PadArgs(argBuf, chunkSize, maxRows)
 		}
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -1247,9 +1249,9 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 		}
-		_, colMask, flagMask, _ := computeItemsByIDsKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		_, colMask, flagMask, _ := computeItemsByIDsKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descItemsByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -1263,18 +1265,19 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
-			vk, _, _, approxArgs := computeItemsByIDsKey(chunkP)
+			vk, _, _, approxArgs := computeItemsByIDsKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
 			if sortedIdx == nil {
-				_ = expandItemsByIDsParams(argBuf, sqlDialect, chunkP)
+				_ = expandItemsByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 			} else {
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
 					*argBuf = append(*argBuf, ids[k])
 				}
+				genrt.PadArgs(argBuf, chunkSize, maxRows)
 			}
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.IDs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -1315,14 +1318,21 @@ func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...ItemsByIDsCols) *sqlge
 		IDs:        ids,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeItemsByIDsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeItemsByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandItemsByIDsParams(argBuf, sqlDialect, p)
+	expandErr := expandItemsByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeItemsByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandItemsByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ItemsByIDs", Package: "myq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -1650,7 +1660,7 @@ var descSearchItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	NumSlices:      1,
 })
 
-func expandSearchItemsParams(dst *[]any, dialect genrt.Dialect, p paramsSearchItems) error {
+func expandSearchItemsParams(dst *[]any, dialect genrt.Dialect, p paramsSearchItems, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("myq.SearchItems", uint64(p.SelectCols), uint64(SearchItemsColsAll)); err != nil {
@@ -1667,6 +1677,7 @@ func expandSearchItemsParams(dst *[]any, dialect genrt.Dialect, p paramsSearchIt
 		for _, v := range p.Statuses {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.Statuses), padLimit)
 	}
 	if p.blocks&(1<<2) != 0 {
 		*dst = append(*dst, p.NameLike)
@@ -1675,10 +1686,10 @@ func expandSearchItemsParams(dst *[]any, dialect genrt.Dialect, p paramsSearchIt
 }
 
 func expandSearchItemsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandSearchItemsParams(dst, dialect, params.(paramsSearchItems))
+	return expandSearchItemsParams(dst, dialect, params.(paramsSearchItems), genrt.PadListLimit)
 }
 
-func computeSearchItemsKey(p paramsSearchItems) (genrt.VariantKey, uint64, uint64, int) {
+func computeSearchItemsKey(p paramsSearchItems, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & SearchItemsColsAll)
@@ -1692,8 +1703,8 @@ func computeSearchItemsKey(p paramsSearchItems) (genrt.VariantKey, uint64, uint6
 	approxArgs := 8
 	var d0 uint64
 	if p.blocks&(1<<1) != 0 {
-		d0 = uint64(len(p.Statuses))
-		approxArgs += len(p.Statuses)
+		d0 = uint64(genrt.PadLen(len(p.Statuses), padLimit))
+		approxArgs += int(d0)
 	}
 	vk := genrt.MakeVariantKey(descSearchItems.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
@@ -1707,10 +1718,10 @@ func SearchItemsQuery(minScore int64, opts ...SearchItemsOption) sqlgen.Query {
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeSearchItemsKey(p)
+	_, colMask, flagMask, _ := computeSearchItemsKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = len(p.Statuses)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), genrt.PadListLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -1771,17 +1782,24 @@ func (q *Queries) SearchItemsSeq(ctx context.Context, minScore int64, opts ...Se
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeSearchItemsKey(p)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeSearchItemsKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandSearchItemsParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandSearchItemsParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeSearchItemsKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandSearchItemsParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[0] = len(p.Statuses)
+			sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -1819,15 +1837,22 @@ func (pl *Pipeline) SearchItems(minScore int64, opts ...SearchItemsOption) *sqlg
 	p, optErr := newParamsSearchItems(paramsSearchItems{
 		MinScore: minScore,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeSearchItemsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeSearchItemsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandSearchItemsParams(argBuf, sqlDialect, p)
+		expandErr = expandSearchItemsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeSearchItemsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandSearchItemsParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = len(p.Statuses)
+		sliceLensBuf[0] = genrt.PadLen(len(p.Statuses), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -2031,13 +2056,13 @@ func (q *Queries) PageItemsSeq(ctx context.Context, p PageItemsParams) iter.Seq2
 	return func(yield func(PagedItem, error) bool) {
 		var zero PagedItem
 		vk, colMask, flagMask, approxArgs := computePageItemsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandPageItemsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -2543,13 +2568,13 @@ func (q *Queries) WideRowsSeq(ctx context.Context, p WideRowsParams) iter.Seq2[W
 	return func(yield func(Wide, error) bool) {
 		var zero Wide
 		vk, colMask, flagMask, approxArgs := computeWideRowsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandWideRowsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -2620,7 +2645,7 @@ var descAddScore = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandAddScoreParams(dst *[]any, dialect genrt.Dialect, p paramsAddScore) error {
+func expandAddScoreParams(dst *[]any, dialect genrt.Dialect, p paramsAddScore, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Delta)
@@ -2640,11 +2665,12 @@ func expandAddScoreParams(dst *[]any, dialect genrt.Dialect, p paramsAddScore) e
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	*dst = append(*dst, p.OrgID)
 	return nil
 }
 
-func computeAddScoreKey(p paramsAddScore) (genrt.VariantKey, uint64, uint64, int) {
+func computeAddScoreKey(p paramsAddScore, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -2653,8 +2679,8 @@ func computeAddScoreKey(p paramsAddScore) (genrt.VariantKey, uint64, uint64, int
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descAddScore.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -2675,9 +2701,9 @@ func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID 
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
-	_, colMask, flagMask, _ := computeAddScoreKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
+	_, colMask, flagMask, _ := computeAddScoreKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descAddScore.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -2693,20 +2719,21 @@ func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID 
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeAddScoreKey(chunkP)
+		vk, _, _, approxArgs := computeAddScoreKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
-			_ = expandAddScoreParams(argBuf, sqlDialect, chunkP)
+			_ = expandAddScoreParams(argBuf, sqlDialect, chunkP, maxRows)
 		} else {
 			*argBuf = append(*argBuf, chunkP.Delta)
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
 				*argBuf = append(*argBuf, ids[k])
 			}
+			genrt.PadArgs(argBuf, chunkSize, maxRows)
 			*argBuf = append(*argBuf, chunkP.OrgID)
 		}
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -2726,14 +2753,21 @@ func (pl *Pipeline) AddScore(delta int64, ids []int64, orgID int64) *sqlgen.Exec
 		IDs:   ids,
 		OrgID: orgID,
 	}
-	vk, colMask, flagMask, approxArgs := computeAddScoreKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeAddScoreKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandAddScoreParams(argBuf, sqlDialect, p)
+	expandErr := expandAddScoreParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeAddScoreKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandAddScoreParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "AddScore", Package: "myq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3040,7 +3074,7 @@ var descDeleteItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	NumSlices: 1,
 })
 
-func expandDeleteItemsParams(dst *[]any, dialect genrt.Dialect, p paramsDeleteItems) error {
+func expandDeleteItemsParams(dst *[]any, dialect genrt.Dialect, p paramsDeleteItems, padLimit int) error {
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
@@ -3059,10 +3093,11 @@ func expandDeleteItemsParams(dst *[]any, dialect genrt.Dialect, p paramsDeleteIt
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	return nil
 }
 
-func computeDeleteItemsKey(p paramsDeleteItems) (genrt.VariantKey, uint64, uint64, int) {
+func computeDeleteItemsKey(p paramsDeleteItems, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -3071,8 +3106,8 @@ func computeDeleteItemsKey(p paramsDeleteItems) (genrt.VariantKey, uint64, uint6
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descDeleteItems.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -3091,9 +3126,9 @@ func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, err
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
-	_, colMask, flagMask, _ := computeDeleteItemsKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	_, colMask, flagMask, _ := computeDeleteItemsKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -3109,18 +3144,19 @@ func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, err
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeDeleteItemsKey(chunkP)
+		vk, _, _, approxArgs := computeDeleteItemsKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
-			_ = expandDeleteItemsParams(argBuf, sqlDialect, chunkP)
+			_ = expandDeleteItemsParams(argBuf, sqlDialect, chunkP, maxRows)
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
 				*argBuf = append(*argBuf, ids[k])
 			}
+			genrt.PadArgs(argBuf, chunkSize, maxRows)
 		}
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -3138,14 +3174,21 @@ func (pl *Pipeline) DeleteItems(ids []int64) *sqlgen.ExecFuture {
 	p := paramsDeleteItems{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeDeleteItemsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeDeleteItemsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandDeleteItemsParams(argBuf, sqlDialect, p)
+	expandErr := expandDeleteItemsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeDeleteItemsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandDeleteItemsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "DeleteItems", Package: "myq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3538,10 +3581,10 @@ func (q *Queries) TrailingCount(ctx context.Context) (int64, error) {
 	var zero int64
 	p := paramsTrailingCount{}
 	vk, colMask, flagMask, approxArgs := computeTrailingCountKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandTrailingCountParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3767,13 +3810,13 @@ func (q *Queries) OrgStatsSeq(ctx context.Context, orgs sqlgen.Query, status str
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeOrgStatsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandOrgStatsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Orgs
 		in := genrt.RenderInput{
@@ -4062,10 +4105,10 @@ func (q *Queries) CountOrgItems(ctx context.Context, orgID int64) (int64, error)
 		OrgID: orgID,
 	}
 	vk, colMask, flagMask, approxArgs := computeCountOrgItemsKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCountOrgItemsParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4124,7 +4167,7 @@ var descNamesByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSlices: 1,
 })
 
-func expandNamesByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsNamesByIDs) error {
+func expandNamesByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsNamesByIDs, padLimit int) error {
 	_ = dialect
 	_ = p
 	if len(p.IDs) == 0 {
@@ -4143,14 +4186,15 @@ func expandNamesByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsNamesByID
 		}
 		genrt.ReleaseIndices(idxBuf)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	return nil
 }
 
 func expandNamesByIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandNamesByIDsParams(dst, dialect, params.(paramsNamesByIDs))
+	return expandNamesByIDsParams(dst, dialect, params.(paramsNamesByIDs), genrt.PadListLimit)
 }
 
-func computeNamesByIDsKey(p paramsNamesByIDs) (genrt.VariantKey, uint64, uint64, int) {
+func computeNamesByIDsKey(p paramsNamesByIDs, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -4159,8 +4203,8 @@ func computeNamesByIDsKey(p paramsNamesByIDs) (genrt.VariantKey, uint64, uint64,
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 5
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descNamesByIDs.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -4170,9 +4214,9 @@ func NamesByIDsQuery(ids []int64) sqlgen.Query {
 	p := paramsNamesByIDs{
 		IDs: ids,
 	}
-	_, colMask, flagMask, _ := computeNamesByIDsKey(p)
+	_, colMask, flagMask, _ := computeNamesByIDsKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4211,9 +4255,9 @@ func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error)
 		defer genrt.ReleaseIndices(sortedIdx)
 		slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 	}
-	_, colMask, flagMask, _ := computeNamesByIDsKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	_, colMask, flagMask, _ := computeNamesByIDsKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descNamesByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -4229,18 +4273,19 @@ func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error)
 		chunkRows := ids[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.IDs = chunkRows
-		vk, _, _, approxArgs := computeNamesByIDsKey(chunkP)
+		vk, _, _, approxArgs := computeNamesByIDsKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		if sortedIdx == nil {
-			_ = expandNamesByIDsParams(argBuf, sqlDialect, chunkP)
+			_ = expandNamesByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 		} else {
 			idx := (*sortedIdx)[offset : offset+chunkSize]
 			for _, k := range idx {
 				*argBuf = append(*argBuf, ids[k])
 			}
+			genrt.PadArgs(argBuf, chunkSize, maxRows)
 		}
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.IDs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -4281,9 +4326,9 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 			defer genrt.ReleaseIndices(sortedIdx)
 			slices.SortFunc(*sortedIdx, func(i, j int) int { return compareint64Asc(ids[i], ids[j]) })
 		}
-		_, colMask, flagMask, _ := computeNamesByIDsKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		_, colMask, flagMask, _ := computeNamesByIDsKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descNamesByIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -4297,18 +4342,19 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
-			vk, _, _, approxArgs := computeNamesByIDsKey(chunkP)
+			vk, _, _, approxArgs := computeNamesByIDsKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
 			if sortedIdx == nil {
-				_ = expandNamesByIDsParams(argBuf, sqlDialect, chunkP)
+				_ = expandNamesByIDsParams(argBuf, sqlDialect, chunkP, maxRows)
 			} else {
 				idx := (*sortedIdx)[offset : offset+chunkSize]
 				for _, k := range idx {
 					*argBuf = append(*argBuf, ids[k])
 				}
+				genrt.PadArgs(argBuf, chunkSize, maxRows)
 			}
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.IDs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -4348,14 +4394,21 @@ func (pl *Pipeline) NamesByIDs(ids []int64) *sqlgen.SliceFuture[string] {
 	p := paramsNamesByIDs{
 		IDs: ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeNamesByIDsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeNamesByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandNamesByIDsParams(argBuf, sqlDialect, p)
+	expandErr := expandNamesByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeNamesByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandNamesByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "NamesByIDs", Package: "myq", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4440,10 +4493,10 @@ func (q *Queries) FwdScoreOf(ctx context.Context, id int64) (int64, error) {
 		ID: id,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdScoreOfKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdScoreOfParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4558,10 +4611,10 @@ func (q *Queries) FwdIDsByStatus(ctx context.Context, status string) (int64, err
 		Status: status,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdIDsByStatusKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdIDsByStatusParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4855,10 +4908,10 @@ func (q *Queries) FwdItemsAboveSeq(ctx context.Context, minParam int64) iter.Seq
 			Min: minParam,
 		}
 		vk, colMask, flagMask, approxArgs := computeFwdItemsAboveKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandFwdItemsAboveParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -4989,10 +5042,10 @@ func (q *Queries) ItemsByScoreDescSeq(ctx context.Context, org int64) iter.Seq2[
 			Org: org,
 		}
 		vk, colMask, flagMask, approxArgs := computeItemsByScoreDescKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandItemsByScoreDescParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -5164,13 +5217,13 @@ func (q *Queries) ScoreByParitySeq(ctx context.Context, minParam int64, selectCo
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeScoreByParityKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandScoreByParityParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -5297,10 +5350,10 @@ func (q *Queries) FwdSrcI8(ctx context.Context, kParam string) (int64, error) {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcI8Key(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcI8Params(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -5412,10 +5465,10 @@ func (q *Queries) FwdSrcI8N(ctx context.Context, kParam string) (*int64, error) 
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcI8NKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcI8NParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -5527,10 +5580,10 @@ func (q *Queries) FwdSrcS(ctx context.Context, kParam string) (string, error) {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcSKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcSParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -5642,10 +5695,10 @@ func (q *Queries) FwdSrcTS(ctx context.Context, kParam string) (time.Time, error
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcTSKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcTSParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -5757,10 +5810,10 @@ func (q *Queries) FwdSrcTSL(ctx context.Context, kParam string) (time.Time, erro
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcTSLKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcTSLParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -5872,10 +5925,10 @@ func (q *Queries) FwdSrcB(ctx context.Context, kParam string) ([]byte, error) {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcBKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcBParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -5987,10 +6040,10 @@ func (q *Queries) FwdSrcBo(ctx context.Context, kParam string) (bool, error) {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcBoKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcBoParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -6102,10 +6155,10 @@ func (q *Queries) FwdSrcF8(ctx context.Context, kParam string) (float64, error) 
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcF8Key(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcF8Params(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -6217,10 +6270,10 @@ func (q *Queries) FwdSrcU(ctx context.Context, kParam string) (string, error) {
 		K: kParam,
 	}
 	vk, colMask, flagMask, approxArgs := computeFwdSrcUKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandFwdSrcUParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,

@@ -1,8 +1,10 @@
 package genrt
 
-// Batch statements: how many rows one statement may take, and which chunk sizes are worth preparing.
+// Batch statements: how many rows one statement may take, how long its IN lists are sent (padded to few shapes),
+// and which chunk sizes are worth preparing.
 
 import (
+	"math/bits"
 	"sync/atomic"
 )
 
@@ -38,6 +40,43 @@ func wireParamLimit(dialect Dialect) int {
 // exceed it (the generated pipeline methods check it before queuing anything that would be sent).
 func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int {
 	return max(1, (wireParamLimit(dialect)-scalarCount)/max(1, tupleFields))
+}
+
+// PadListLimit is the longest an IN list is padded to (PadLen) wherever the generated code does not bound the
+// statement's parameter count: every statement but a batch one (one collection at the top level of a kind: exec or
+// kind: many statement without Order, Seek or composed queries), every Pipeline method (a pipeline condition adds
+// parameters) and every composed query. Such a list gains fewer than PadListLimit/2 parameters, and a method or
+// Pipeline method whose padded arguments pass the wire's limit (PastParamLimit) sends its lists unpadded instead.
+// The method of a batch statement pads up to its chunk's row limit, which bounds it exactly.
+const PadListLimit = 1024
+
+// PadLen is the number of elements an IN list of n elements is sent as when the statement takes at most limit: n
+// rounded up to a power of two, at most limit. Every length up to limit is then one of at most floor(log2(limit))+2
+// statement shapes instead of a shape of its own, at the cost of fewer than n extra parameters. PadArgs appends
+// the extra elements, copies of the list's last one: x IN (a, b, b) is x IN (a, b) for every x, NULL included, and
+// so is NOT IN. A list of fewer than two elements, or of limit or more, is sent as it is.
+func PadLen(n, limit int) int {
+	if n < 2 || n >= limit {
+		return n
+	}
+	return min(1<<bits.Len(uint(n-1)), limit)
+}
+
+// PastParamLimit reports whether a statement of args arguments passes the parameter limit of dialect's wire. A
+// statement whose lists were padded to PadListLimit and that passes it is made again with its lists as they are
+// (a limit of 0), so padding never fails a statement that fits without it.
+func PastParamLimit(dialect Dialect, args int) bool { return args > wireParamLimit(dialect) }
+
+// PadArgs pads the IN list of n elements that ends args to PadLen(n, limit) elements, with copies of its last one.
+func PadArgs(args *[]any, n, limit int) {
+	extra := PadLen(n, limit) - n
+	if extra == 0 {
+		return
+	}
+	last := (*args)[len(*args)-1]
+	for range extra {
+		*args = append(*args, last)
+	}
 }
 
 // MaxRowsPerBatch computes the maximum rows per statement given dialect wire limits,

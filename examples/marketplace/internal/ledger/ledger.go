@@ -96,7 +96,6 @@ const (
 	labelCapture = "ledger: a captured payment, in a marketplace with terms"
 	labelRefund  = "ledger: money returned that is within what a suborder's capture posted"
 	labelPaid    = "ledger: a payout whose money was sent"
-	labelStale   = "ledger: the payout is requested"
 )
 
 // PostCapture queues the journal of the capture of a payment, after the step that captures it. It

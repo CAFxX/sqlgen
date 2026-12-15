@@ -494,9 +494,9 @@ func (q *Queries) UpsertBrands(ctx context.Context, tenantID int64, brands []Bra
 		TenantID: tenantID,
 		Brands:   brands,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
 	_, colMask, flagMask, _ := computeUpsertBrandsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertBrands.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -672,13 +672,13 @@ func (q *Queries) ListBrandsSeq(ctx context.Context, tenantID int64, selectCols 
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListBrandsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListBrandsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -795,9 +795,9 @@ func (q *Queries) UpsertCategories(ctx context.Context, tenantID int64, categori
 		TenantID:   tenantID,
 		Categories: categories,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)
 	_, colMask, flagMask, _ := computeUpsertCategoriesKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertCategories.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -986,12 +986,12 @@ func (q *Queries) GetCategoryBySlug(ctx context.Context, tenantID int64, slug st
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetCategoryBySlugKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetCategoryBySlugParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1399,13 +1399,13 @@ func (q *Queries) MoveMakesCycleSeq(ctx context.Context, id int64, newParentLine
 			NewParentLineage: newParentLineage,
 		}
 		vk, colMask, flagMask, approxArgs := computeMoveMakesCycleKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandMoveMakesCycleParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.NewParentLineage
 		in := genrt.RenderInput{
@@ -1541,7 +1541,7 @@ var descProductsNamed = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	NumSlices: 1,
 })
 
-func expandProductsNamedParams(dst *[]any, dialect genrt.Dialect, p paramsProductsNamed) error {
+func expandProductsNamedParams(dst *[]any, dialect genrt.Dialect, p paramsProductsNamed, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -1551,14 +1551,15 @@ func expandProductsNamedParams(dst *[]any, dialect genrt.Dialect, p paramsProduc
 	for _, v := range p.Slugs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Slugs), padLimit)
 	return nil
 }
 
 func expandProductsNamedArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandProductsNamedParams(dst, dialect, params.(paramsProductsNamed))
+	return expandProductsNamedParams(dst, dialect, params.(paramsProductsNamed), genrt.PadListLimit)
 }
 
-func computeProductsNamedKey(p paramsProductsNamed) (genrt.VariantKey, uint64, uint64, int) {
+func computeProductsNamedKey(p paramsProductsNamed, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -1567,8 +1568,8 @@ func computeProductsNamedKey(p paramsProductsNamed) (genrt.VariantKey, uint64, u
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = uint64(len(p.Slugs))
-	approxArgs += len(p.Slugs)
+	d0 = uint64(genrt.PadLen(len(p.Slugs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descProductsNamed.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -1579,9 +1580,9 @@ func ProductsNamedQuery(tenantID int64, slugs []string) sqlgen.Query {
 		TenantID: tenantID,
 		Slugs:    slugs,
 	}
-	_, colMask, flagMask, _ := computeProductsNamedKey(p)
+	_, colMask, flagMask, _ := computeProductsNamedKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -1722,13 +1723,13 @@ func (q *Queries) StrandedValuesSeq(ctx context.Context, scope sqlgen.Query, ten
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeStrandedValuesKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandStrandedValuesParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Scope
 		in := genrt.RenderInput{
@@ -1931,13 +1932,13 @@ func (q *Queries) ChildCategoriesSeq(ctx context.Context, tenantID int64, parent
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeChildCategoriesKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandChildCategoriesParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2070,10 +2071,10 @@ func (q *Queries) CategoryID(ctx context.Context, tenantID int64, publicID platf
 		PublicID: publicID,
 	}
 	vk, colMask, flagMask, approxArgs := computeCategoryIDKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandCategoryIDParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2250,13 +2251,13 @@ func (q *Queries) CategoryTreeSeq(ctx context.Context, tenantID int64, rootID in
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeCategoryTreeKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandCategoryTreeParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2455,13 +2456,13 @@ func (q *Queries) CategoryAncestorsSeq(ctx context.Context, tenantID int64, cate
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeCategoryAncestorsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandCategoryAncestorsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -2583,9 +2584,9 @@ func (q *Queries) UpsertAttributeDefinitions(ctx context.Context, tenantID int64
 		TenantID:    tenantID,
 		Definitions: definitions,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 8)
 	_, colMask, flagMask, _ := computeUpsertAttributeDefinitionsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 8)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertAttributeDefinitions.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -2704,9 +2705,9 @@ func (q *Queries) UpsertAttributeOptions(ctx context.Context, tenantID int64, op
 		TenantID: tenantID,
 		Options:  options,
 	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)
 	_, colMask, flagMask, _ := computeUpsertAttributeOptionsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 4)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertAttributeOptions.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -2914,13 +2915,13 @@ func (q *Queries) ApplicableAttributesSeq(ctx context.Context, tenantID int64, l
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeApplicableAttributesKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandApplicableAttributesParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Lineage
 		in := genrt.RenderInput{
@@ -3085,8 +3086,8 @@ func (q *Queries) SetProductAttributes(ctx context.Context, values []AttributeVa
 		Values:   values,
 		TenantID: tenantID,
 	}
-	_, colMask, flagMask, _ := computeSetProductAttributesKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 7)
+	_, colMask, flagMask, _ := computeSetProductAttributesKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descSetProductAttributes.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -3128,9 +3129,9 @@ func (q *Queries) SetProductAttributesSeq(ctx context.Context, values []Attribut
 			Values:   values,
 			TenantID: tenantID,
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 7)
 		_, colMask, flagMask, _ := computeSetProductAttributesKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 7)
 		firstChunk := q.cache.PlanBatchChunk(descSetProductAttributes.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -3379,13 +3380,13 @@ func (q *Queries) ProductAttributesSeq(ctx context.Context, tenantID int64, prod
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeProductAttributesKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandProductAttributesParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -3520,10 +3521,10 @@ func (q *Queries) ActiveProductID(ctx context.Context, tenantID int64, publicID 
 		PublicID: publicID,
 	}
 	vk, colMask, flagMask, approxArgs := computeActiveProductIDKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandActiveProductIDParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3649,10 +3650,10 @@ func (q *Queries) ProductCategoryID(ctx context.Context, tenantID int64, product
 		ProductID: productID,
 	}
 	vk, colMask, flagMask, approxArgs := computeProductCategoryIDKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	_ = expandProductCategoryIDParams(argBuf, sqlDialect, p)
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -3713,7 +3714,7 @@ var descLockProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	NumSlices:  1,
 })
 
-func expandLockProductsParams(dst *[]any, dialect genrt.Dialect, p paramsLockProducts) error {
+func expandLockProductsParams(dst *[]any, dialect genrt.Dialect, p paramsLockProducts, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -3723,14 +3724,15 @@ func expandLockProductsParams(dst *[]any, dialect genrt.Dialect, p paramsLockPro
 	for _, v := range p.Slugs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Slugs), padLimit)
 	return nil
 }
 
 func expandLockProductsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandLockProductsParams(dst, dialect, params.(paramsLockProducts))
+	return expandLockProductsParams(dst, dialect, params.(paramsLockProducts), genrt.PadListLimit)
 }
 
-func computeLockProductsKey(p paramsLockProducts) (genrt.VariantKey, uint64, uint64, int) {
+func computeLockProductsKey(p paramsLockProducts, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -3739,8 +3741,8 @@ func computeLockProductsKey(p paramsLockProducts) (genrt.VariantKey, uint64, uin
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = uint64(len(p.Slugs))
-	approxArgs += len(p.Slugs)
+	d0 = uint64(genrt.PadLen(len(p.Slugs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descLockProducts.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -3751,9 +3753,9 @@ func LockProductsQuery(tenantID int64, slugs []string) sqlgen.Query {
 		TenantID: tenantID,
 		Slugs:    slugs,
 	}
-	_, colMask, flagMask, _ := computeLockProductsKey(p)
+	_, colMask, flagMask, _ := computeLockProductsKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3780,15 +3782,22 @@ func (q *Queries) LockProducts(ctx context.Context, tenantID int64, slugs []stri
 		TenantID: tenantID,
 		Slugs:    slugs,
 	}
-	vk, colMask, flagMask, approxArgs := computeLockProductsKey(p)
-	_ = colMask
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeLockProductsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandLockProductsParams(argBuf, sqlDialect, p); err != nil {
+	if err := expandLockProductsParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeLockProductsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandLockProductsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3812,11 +3821,18 @@ func (pl *Pipeline) LockProducts(tenantID int64, slugs []string) *sqlgen.RowFutu
 		TenantID: tenantID,
 		Slugs:    slugs,
 	}
-	vk, colMask, flagMask, approxArgs := computeLockProductsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeLockProductsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandLockProductsParams(argBuf, sqlDialect, p)
+	expandErr := expandLockProductsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeLockProductsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandLockProductsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -3947,8 +3963,8 @@ func (q *Queries) ImportProducts(ctx context.Context, tenantID int64, products [
 	if err := genrt.CheckCols("catalogdb.ImportProducts", uint64(p.SelectCols), uint64(ImportProductsColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeImportProductsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
+	_, colMask, flagMask, _ := computeImportProductsKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descImportProducts.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -3995,9 +4011,9 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 			yield(zero, err)
 			return
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
 		_, colMask, flagMask, _ := computeImportProductsKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
 		firstChunk := q.cache.PlanBatchChunk(descImportProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -4235,12 +4251,12 @@ func (q *Queries) GetProduct(ctx context.Context, tenantID int64, id int64, sele
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeGetProductKey(p)
-	_ = colMask
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandGetProductParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
+	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -4383,7 +4399,7 @@ var descActivateProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescr
 	NumSlices: 1,
 })
 
-func expandActivateProductsParams(dst *[]any, dialect genrt.Dialect, p paramsActivateProducts) error {
+func expandActivateProductsParams(dst *[]any, dialect genrt.Dialect, p paramsActivateProducts, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -4393,15 +4409,16 @@ func expandActivateProductsParams(dst *[]any, dialect genrt.Dialect, p paramsAct
 	for _, v := range p.IDs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
 func expandActivateProductsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandActivateProductsParams(dst, dialect, params.(paramsActivateProducts))
+	return expandActivateProductsParams(dst, dialect, params.(paramsActivateProducts), genrt.PadListLimit)
 }
 
-func computeActivateProductsKey(p paramsActivateProducts) (genrt.VariantKey, uint64, uint64, int) {
+func computeActivateProductsKey(p paramsActivateProducts, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -4410,8 +4427,8 @@ func computeActivateProductsKey(p paramsActivateProducts) (genrt.VariantKey, uin
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 6
 	var d0 uint64
-	d0 = uint64(len(p.IDs))
-	approxArgs += len(p.IDs)
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descActivateProducts.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -4437,8 +4454,8 @@ func (q *Queries) ActivateProducts(ctx context.Context, tenantID int64, ids []in
 		TenantID: tenantID,
 		IDs:      ids,
 	}
-	_, colMask, flagMask, _ := computeActivateProductsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
+	_, colMask, flagMask, _ := computeActivateProductsKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descActivateProducts.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -4480,9 +4497,9 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 			TenantID: tenantID,
 			IDs:      ids,
 		}
-		_, colMask, flagMask, _ := computeActivateProductsKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
+		_, colMask, flagMask, _ := computeActivateProductsKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descActivateProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -4496,11 +4513,11 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 			chunkRows := ids[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.IDs = chunkRows
-			vk, _, _, approxArgs := computeActivateProductsKey(chunkP)
+			vk, _, _, approxArgs := computeActivateProductsKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
-			_ = expandActivateProductsParams(argBuf, sqlDialect, chunkP)
+			_ = expandActivateProductsParams(argBuf, sqlDialect, chunkP, maxRows)
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.IDs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -4541,14 +4558,21 @@ func (pl *Pipeline) ActivateProducts(tenantID int64, ids []int64) *sqlgen.SliceF
 		TenantID: tenantID,
 		IDs:      ids,
 	}
-	vk, colMask, flagMask, approxArgs := computeActivateProductsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeActivateProductsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandActivateProductsParams(argBuf, sqlDialect, p)
+	expandErr := expandActivateProductsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeActivateProductsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandActivateProductsParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ActivateProducts", Package: "catalogdb", Items: len(p.IDs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.IDs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -4645,10 +4669,10 @@ func (q *Queries) ActivationBlockersSeq(ctx context.Context, tenantID int64, id 
 			ID:       id,
 		}
 		vk, colMask, flagMask, approxArgs := computeActivationBlockersKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandActivationBlockersParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -4880,8 +4904,8 @@ func (q *Queries) ImportVariants(ctx context.Context, variants []VariantInput, t
 		Variants: variants,
 		TenantID: tenantID,
 	}
-	_, colMask, flagMask, _ := computeImportVariantsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 6)
+	_, colMask, flagMask, _ := computeImportVariantsKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descImportVariants.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -4923,9 +4947,9 @@ func (q *Queries) ImportVariantsSeq(ctx context.Context, variants []VariantInput
 			Variants: variants,
 			TenantID: tenantID,
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 6)
 		_, colMask, flagMask, _ := computeImportVariantsKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 6)
 		firstChunk := q.cache.PlanBatchChunk(descImportVariants.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -5159,13 +5183,13 @@ func (q *Queries) ListVariantsSeq(ctx context.Context, tenantID int64, productID
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListVariantsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListVariantsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -5320,8 +5344,8 @@ func (q *Queries) ImportImages(ctx context.Context, images []ImageInput, tenantI
 		Images:   images,
 		TenantID: tenantID,
 	}
-	_, colMask, flagMask, _ := computeImportImagesKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
+	_, colMask, flagMask, _ := computeImportImagesKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descImportImages.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -5363,9 +5387,9 @@ func (q *Queries) ImportImagesSeq(ctx context.Context, images []ImageInput, tena
 			Images:   images,
 			TenantID: tenantID,
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
 		_, colMask, flagMask, _ := computeImportImagesKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 5)
 		firstChunk := q.cache.PlanBatchChunk(descImportImages.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -5589,13 +5613,13 @@ func (q *Queries) ListImagesSeq(ctx context.Context, tenantID int64, productID i
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeListImagesKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandListImagesParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -5776,8 +5800,8 @@ func (q *Queries) ImportRelations(ctx context.Context, relations []RelationInput
 		TenantID:  tenantID,
 		Held:      held,
 	}
-	_, colMask, flagMask, _ := computeImportRelationsKey(p)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)
+	_, colMask, flagMask, _ := computeImportRelationsKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descImportRelations.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
 	var autoTx *sql.Tx
@@ -5820,9 +5844,9 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 			TenantID:  tenantID,
 			Held:      held,
 		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)
 		_, colMask, flagMask, _ := computeImportRelationsKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 4)
 		firstChunk := q.cache.PlanBatchChunk(descImportRelations.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -5994,7 +6018,7 @@ var descBundleContainers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescr
 	NumSlices: 1,
 })
 
-func expandBundleContainersParams(dst *[]any, dialect genrt.Dialect, p paramsBundleContainers) error {
+func expandBundleContainersParams(dst *[]any, dialect genrt.Dialect, p paramsBundleContainers, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -6004,6 +6028,7 @@ func expandBundleContainersParams(dst *[]any, dialect genrt.Dialect, p paramsBun
 	for _, v := range p.Slugs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Slugs), padLimit)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.MaxContainers)
 	*dst = append(*dst, p.MaxContainers)
@@ -6011,10 +6036,10 @@ func expandBundleContainersParams(dst *[]any, dialect genrt.Dialect, p paramsBun
 }
 
 func expandBundleContainersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandBundleContainersParams(dst, dialect, params.(paramsBundleContainers))
+	return expandBundleContainersParams(dst, dialect, params.(paramsBundleContainers), genrt.PadListLimit)
 }
 
-func computeBundleContainersKey(p paramsBundleContainers) (genrt.VariantKey, uint64, uint64, int) {
+func computeBundleContainersKey(p paramsBundleContainers, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -6023,8 +6048,8 @@ func computeBundleContainersKey(p paramsBundleContainers) (genrt.VariantKey, uin
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = uint64(len(p.Slugs))
-	approxArgs += len(p.Slugs)
+	d0 = uint64(genrt.PadLen(len(p.Slugs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descBundleContainers.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -6036,9 +6061,9 @@ func BundleContainersQuery(tenantID int64, slugs []string, maxContainers int64) 
 		Slugs:         slugs,
 		MaxContainers: maxContainers,
 	}
-	_, colMask, flagMask, _ := computeBundleContainersKey(p)
+	_, colMask, flagMask, _ := computeBundleContainersKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6073,9 +6098,9 @@ func (q *Queries) BundleContainers(ctx context.Context, tenantID int64, slugs []
 		Slugs:         slugs,
 		MaxContainers: maxContainers,
 	}
-	_, colMask, flagMask, _ := computeBundleContainersKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
+	_, colMask, flagMask, _ := computeBundleContainersKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descBundleContainers.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -6091,11 +6116,11 @@ func (q *Queries) BundleContainers(ctx context.Context, tenantID int64, slugs []
 		chunkRows := slugs[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.Slugs = chunkRows
-		vk, _, _, approxArgs := computeBundleContainersKey(chunkP)
+		vk, _, _, approxArgs := computeBundleContainersKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandBundleContainersParams(argBuf, sqlDialect, chunkP)
+		_ = expandBundleContainersParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.Slugs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.Slugs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -6132,9 +6157,9 @@ func (q *Queries) BundleContainersSeq(ctx context.Context, tenantID int64, slugs
 			Slugs:         slugs,
 			MaxContainers: maxContainers,
 		}
-		_, colMask, flagMask, _ := computeBundleContainersKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
+		_, colMask, flagMask, _ := computeBundleContainersKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descBundleContainers.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -6148,11 +6173,11 @@ func (q *Queries) BundleContainersSeq(ctx context.Context, tenantID int64, slugs
 			chunkRows := slugs[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.Slugs = chunkRows
-			vk, _, _, approxArgs := computeBundleContainersKey(chunkP)
+			vk, _, _, approxArgs := computeBundleContainersKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
-			_ = expandBundleContainersParams(argBuf, sqlDialect, chunkP)
+			_ = expandBundleContainersParams(argBuf, sqlDialect, chunkP, maxRows)
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.Slugs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.Slugs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -6194,14 +6219,21 @@ func (pl *Pipeline) BundleContainers(tenantID int64, slugs []string, maxContaine
 		Slugs:         slugs,
 		MaxContainers: maxContainers,
 	}
-	vk, colMask, flagMask, approxArgs := computeBundleContainersKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeBundleContainersKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandBundleContainersParams(argBuf, sqlDialect, p)
+	expandErr := expandBundleContainersParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeBundleContainersKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandBundleContainersParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.Slugs) > genrt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BundleContainers", Package: "catalogdb", Items: len(p.Slugs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 4, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6236,7 +6268,7 @@ var descBundleCycle = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	NumSlices: 1,
 })
 
-func expandBundleCycleParams(dst *[]any, dialect genrt.Dialect, p paramsBundleCycle) error {
+func expandBundleCycleParams(dst *[]any, dialect genrt.Dialect, p paramsBundleCycle, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -6247,16 +6279,17 @@ func expandBundleCycleParams(dst *[]any, dialect genrt.Dialect, p paramsBundleCy
 	for _, v := range p.Slugs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Slugs), padLimit)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.MaxPairs)
 	return nil
 }
 
 func expandBundleCycleArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandBundleCycleParams(dst, dialect, params.(paramsBundleCycle))
+	return expandBundleCycleParams(dst, dialect, params.(paramsBundleCycle), genrt.PadListLimit)
 }
 
-func computeBundleCycleKey(p paramsBundleCycle) (genrt.VariantKey, uint64, uint64, int) {
+func computeBundleCycleKey(p paramsBundleCycle, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -6265,8 +6298,8 @@ func computeBundleCycleKey(p paramsBundleCycle) (genrt.VariantKey, uint64, uint6
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 7
 	var d0 uint64
-	d0 = uint64(len(p.Slugs))
-	approxArgs += len(p.Slugs)
+	d0 = uint64(genrt.PadLen(len(p.Slugs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descBundleCycle.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -6278,9 +6311,9 @@ func BundleCycleQuery(tenantID int64, slugs []string, maxPairs int64) sqlgen.Que
 		Slugs:    slugs,
 		MaxPairs: maxPairs,
 	}
-	_, colMask, flagMask, _ := computeBundleCycleKey(p)
+	_, colMask, flagMask, _ := computeBundleCycleKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6315,9 +6348,9 @@ func (q *Queries) BundleCycle(ctx context.Context, tenantID int64, slugs []strin
 		Slugs:    slugs,
 		MaxPairs: maxPairs,
 	}
-	_, colMask, flagMask, _ := computeBundleCycleKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
+	_, colMask, flagMask, _ := computeBundleCycleKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descBundleCycle.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -6333,11 +6366,11 @@ func (q *Queries) BundleCycle(ctx context.Context, tenantID int64, slugs []strin
 		chunkRows := slugs[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.Slugs = chunkRows
-		vk, _, _, approxArgs := computeBundleCycleKey(chunkP)
+		vk, _, _, approxArgs := computeBundleCycleKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandBundleCycleParams(argBuf, sqlDialect, chunkP)
+		_ = expandBundleCycleParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.Slugs)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.Slugs), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -6374,9 +6407,9 @@ func (q *Queries) BundleCycleSeq(ctx context.Context, tenantID int64, slugs []st
 			Slugs:    slugs,
 			MaxPairs: maxPairs,
 		}
-		_, colMask, flagMask, _ := computeBundleCycleKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 4, 1)
+		_, colMask, flagMask, _ := computeBundleCycleKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descBundleCycle.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -6390,11 +6423,11 @@ func (q *Queries) BundleCycleSeq(ctx context.Context, tenantID int64, slugs []st
 			chunkRows := slugs[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.Slugs = chunkRows
-			vk, _, _, approxArgs := computeBundleCycleKey(chunkP)
+			vk, _, _, approxArgs := computeBundleCycleKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
-			_ = expandBundleCycleParams(argBuf, sqlDialect, chunkP)
+			_ = expandBundleCycleParams(argBuf, sqlDialect, chunkP, maxRows)
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.Slugs)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.Slugs), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -6436,14 +6469,21 @@ func (pl *Pipeline) BundleCycle(tenantID int64, slugs []string, maxPairs int64) 
 		Slugs:    slugs,
 		MaxPairs: maxPairs,
 	}
-	vk, colMask, flagMask, approxArgs := computeBundleCycleKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeBundleCycleKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandBundleCycleParams(argBuf, sqlDialect, p)
+	expandErr := expandBundleCycleParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeBundleCycleKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandBundleCycleParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.Slugs) > genrt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "BundleCycle", Package: "catalogdb", Items: len(p.Slugs), Limit: genrt.MaxRowsPerStatement(sqlDialect, 4, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6491,7 +6531,7 @@ var descBundleChecks = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	NumSlices:  1,
 })
 
-func expandBundleChecksParams(dst *[]any, dialect genrt.Dialect, p paramsBundleChecks) error {
+func expandBundleChecksParams(dst *[]any, dialect genrt.Dialect, p paramsBundleChecks, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.TenantID)
@@ -6501,6 +6541,7 @@ func expandBundleChecksParams(dst *[]any, dialect genrt.Dialect, p paramsBundleC
 	for _, v := range p.Slugs {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Slugs), padLimit)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.MaxTops)
 	*dst = append(*dst, p.MaxDepth)
@@ -6515,10 +6556,10 @@ func expandBundleChecksParams(dst *[]any, dialect genrt.Dialect, p paramsBundleC
 }
 
 func expandBundleChecksArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandBundleChecksParams(dst, dialect, params.(paramsBundleChecks))
+	return expandBundleChecksParams(dst, dialect, params.(paramsBundleChecks), genrt.PadListLimit)
 }
 
-func computeBundleChecksKey(p paramsBundleChecks) (genrt.VariantKey, uint64, uint64, int) {
+func computeBundleChecksKey(p paramsBundleChecks, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
@@ -6527,8 +6568,8 @@ func computeBundleChecksKey(p paramsBundleChecks) (genrt.VariantKey, uint64, uin
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 11
 	var d0 uint64
-	d0 = uint64(len(p.Slugs))
-	approxArgs += len(p.Slugs)
+	d0 = uint64(genrt.PadLen(len(p.Slugs), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descBundleChecks.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -6544,9 +6585,9 @@ func BundleChecksQuery(tenantID int64, slugs []string, maxTops int64, maxDepth i
 		MaxWalk:     maxWalk,
 		MaxQuantity: maxQuantity,
 	}
-	_, colMask, flagMask, _ := computeBundleChecksKey(p)
+	_, colMask, flagMask, _ := computeBundleChecksKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6578,15 +6619,22 @@ func (q *Queries) BundleChecks(ctx context.Context, tenantID int64, slugs []stri
 		MaxWalk:     maxWalk,
 		MaxQuantity: maxQuantity,
 	}
-	vk, colMask, flagMask, approxArgs := computeBundleChecksKey(p)
-	_ = colMask
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeBundleChecksKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	if err := expandBundleChecksParams(argBuf, sqlDialect, p); err != nil {
+	if err := expandBundleChecksParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeBundleChecksKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandBundleChecksParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6615,11 +6663,18 @@ func (pl *Pipeline) BundleChecks(tenantID int64, slugs []string, maxTops int64, 
 		MaxWalk:     maxWalk,
 		MaxQuantity: maxQuantity,
 	}
-	vk, colMask, flagMask, approxArgs := computeBundleChecksKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeBundleChecksKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandBundleChecksParams(argBuf, sqlDialect, p)
+	expandErr := expandBundleChecksParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeBundleChecksKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandBundleChecksParams(argBuf, sqlDialect, p, padLimit)
+	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Slugs)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6720,10 +6775,10 @@ func (q *Queries) RefusedBundleWriteSeq(ctx context.Context, verdict int32, refu
 			Refused: refused,
 		}
 		vk, colMask, flagMask, approxArgs := computeRefusedBundleWriteKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		_ = expandRefusedBundleWriteParams(argBuf, sqlDialect, p)
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -6833,7 +6888,7 @@ var descRelatedProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	NumSlices: 1,
 })
 
-func expandRelatedProductsParams(dst *[]any, dialect genrt.Dialect, p paramsRelatedProducts) error {
+func expandRelatedProductsParams(dst *[]any, dialect genrt.Dialect, p paramsRelatedProducts, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.ProductID)
@@ -6847,13 +6902,14 @@ func expandRelatedProductsParams(dst *[]any, dialect genrt.Dialect, p paramsRela
 	for _, v := range p.Relations {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Relations), padLimit)
 	if p.blocks&(1<<0) != 0 {
 	}
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
-func expandRelatedProductsPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsRelatedProducts, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
+func expandRelatedProductsPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsRelatedProducts, padLimit int, h *genrt.Pipeline, fwd0 sqlgen.Arg[int64]) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, genrt.BindArg(h, "catalogdb.RelatedProducts", "ProductID", fwd0))
@@ -6867,6 +6923,7 @@ func expandRelatedProductsPipelineParams(dst *[]any, dialect genrt.Dialect, p pa
 	for _, v := range p.Relations {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Relations), padLimit)
 	if p.blocks&(1<<0) != 0 {
 	}
 	*dst = append(*dst, p.Limit)
@@ -6874,10 +6931,10 @@ func expandRelatedProductsPipelineParams(dst *[]any, dialect genrt.Dialect, p pa
 }
 
 func expandRelatedProductsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandRelatedProductsParams(dst, dialect, params.(paramsRelatedProducts))
+	return expandRelatedProductsParams(dst, dialect, params.(paramsRelatedProducts), genrt.PadListLimit)
 }
 
-func computeRelatedProductsKey(p paramsRelatedProducts) (genrt.VariantKey, uint64, uint64, int) {
+func computeRelatedProductsKey(p paramsRelatedProducts, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
@@ -6886,8 +6943,8 @@ func computeRelatedProductsKey(p paramsRelatedProducts) (genrt.VariantKey, uint6
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
 	var d0 uint64
-	d0 = uint64(len(p.Relations))
-	approxArgs += len(p.Relations)
+	d0 = uint64(genrt.PadLen(len(p.Relations), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descRelatedProducts.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -6903,9 +6960,9 @@ func RelatedProductsQuery(productID int64, tenantID int64, relations []string, l
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeRelatedProductsKey(p)
+	_, colMask, flagMask, _ := computeRelatedProductsKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Relations)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -6951,9 +7008,9 @@ func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 6, 1) {
 		return nil, &sqlgen.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)}
 	}
-	_, colMask, flagMask, _ := computeRelatedProductsKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)
+	_, colMask, flagMask, _ := computeRelatedProductsKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descRelatedProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -6969,11 +7026,11 @@ func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID
 		chunkRows := relations[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.Relations = chunkRows
-		vk, _, _, approxArgs := computeRelatedProductsKey(chunkP)
+		vk, _, _, approxArgs := computeRelatedProductsKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandRelatedProductsParams(argBuf, sqlDialect, chunkP)
+		_ = expandRelatedProductsParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.Relations)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.Relations), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -7015,9 +7072,9 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 			yield(zero, &sqlgen.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)})
 			return
 		}
-		_, colMask, flagMask, _ := computeRelatedProductsKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)
+		_, colMask, flagMask, _ := computeRelatedProductsKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descRelatedProducts.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -7031,11 +7088,11 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 			chunkRows := relations[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.Relations = chunkRows
-			vk, _, _, approxArgs := computeRelatedProductsKey(chunkP)
+			vk, _, _, approxArgs := computeRelatedProductsKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
-			_ = expandRelatedProductsParams(argBuf, sqlDialect, chunkP)
+			_ = expandRelatedProductsParams(argBuf, sqlDialect, chunkP, maxRows)
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.Relations)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.Relations), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -7077,17 +7134,24 @@ func (pl *Pipeline) RelatedProducts(productID sqlgen.Arg[int64], tenantID int64,
 		Relations: relations,
 		Limit:     limit,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeRelatedProductsKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeRelatedProductsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandRelatedProductsPipelineParams(argBuf, sqlDialect, p, pl.p, productID)
+		expandErr = expandRelatedProductsPipelineParams(argBuf, sqlDialect, p, padLimit, pl.p, productID)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeRelatedProductsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandRelatedProductsPipelineParams(argBuf, sqlDialect, p, padLimit, pl.p, productID)
 	}
 	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 6, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "RelatedProducts", Package: "catalogdb", Items: len(p.Relations), Limit: genrt.MaxRowsPerStatement(sqlDialect, 6, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Relations)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -7144,7 +7208,7 @@ var descProductNeighbourhood = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryD
 	NumSlices:      1,
 })
 
-func expandProductNeighbourhoodParams(dst *[]any, dialect genrt.Dialect, p paramsProductNeighbourhood) error {
+func expandProductNeighbourhoodParams(dst *[]any, dialect genrt.Dialect, p paramsProductNeighbourhood, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("catalogdb.ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
@@ -7159,16 +7223,17 @@ func expandProductNeighbourhoodParams(dst *[]any, dialect genrt.Dialect, p param
 	for _, v := range p.Relations {
 		*dst = append(*dst, v)
 	}
+	genrt.PadArgs(dst, len(p.Relations), padLimit)
 	*dst = append(*dst, p.MaxDepth)
 	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
 func expandProductNeighbourhoodArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandProductNeighbourhoodParams(dst, dialect, params.(paramsProductNeighbourhood))
+	return expandProductNeighbourhoodParams(dst, dialect, params.(paramsProductNeighbourhood), genrt.PadListLimit)
 }
 
-func computeProductNeighbourhoodKey(p paramsProductNeighbourhood) (genrt.VariantKey, uint64, uint64, int) {
+func computeProductNeighbourhoodKey(p paramsProductNeighbourhood, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & ProductNeighbourhoodColsAll)
@@ -7184,8 +7249,8 @@ func computeProductNeighbourhoodKey(p paramsProductNeighbourhood) (genrt.Variant
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
 	approxArgs := 8
 	var d0 uint64
-	d0 = uint64(len(p.Relations))
-	approxArgs += len(p.Relations)
+	d0 = uint64(genrt.PadLen(len(p.Relations), padLimit))
+	approxArgs += int(d0)
 	vk := genrt.MakeVariantKey(descProductNeighbourhood.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -7199,9 +7264,9 @@ func ProductNeighbourhoodQuery(rootID int64, tenantID int64, relations []string,
 		MaxDepth:   maxDepth,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p)
+	_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Relations)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), genrt.PadListLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -7262,9 +7327,9 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 	if err := genrt.CheckCols("catalogdb.ProductNeighbourhood", uint64(p.SelectCols), uint64(ProductNeighbourhoodColsAll)); err != nil {
 		return nil, err
 	}
-	_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p)
-	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)
+	_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p, maxRows)
+	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descProductNeighbourhood.StmtID, colMask, flagMask, totalRows, maxRows, true)
 	var run genrt.ChunkRun
 	if err := run.Begin(ctx, q.db, q.cache, q.txCache, q.usePrepared, sqlEngine,
@@ -7280,11 +7345,11 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 		chunkRows := relations[offset : offset+chunkSize]
 		chunkP := p
 		chunkP.Relations = chunkRows
-		vk, _, _, approxArgs := computeProductNeighbourhoodKey(chunkP)
+		vk, _, _, approxArgs := computeProductNeighbourhoodKey(chunkP, maxRows)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
-		_ = expandProductNeighbourhoodParams(argBuf, sqlDialect, chunkP)
+		_ = expandProductNeighbourhoodParams(argBuf, sqlDialect, chunkP, maxRows)
 		var sliceLensBuf [1]int
-		sliceLensBuf[0] = len(chunkP.Relations)
+		sliceLensBuf[0] = genrt.PadLen(len(chunkP.Relations), maxRows)
 		in := genrt.RenderInput{
 			ColMask:   colMask,
 			FlagMask:  flagMask,
@@ -7327,9 +7392,9 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 			yield(zero, err)
 			return
 		}
-		_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p)
-		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 5, 1)
+		_, colMask, flagMask, _ := computeProductNeighbourhoodKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descProductNeighbourhood.StmtID, colMask, flagMask, totalRows, maxRows, true)
 		var sqlRows *sql.Rows
 		var call genrt.Call
@@ -7343,11 +7408,11 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 			chunkRows := relations[offset : offset+chunkSize]
 			chunkP := p
 			chunkP.Relations = chunkRows
-			vk, _, _, approxArgs := computeProductNeighbourhoodKey(chunkP)
+			vk, _, _, approxArgs := computeProductNeighbourhoodKey(chunkP, maxRows)
 			argBuf := genrt.AcquireArgsCap(approxArgs)
-			_ = expandProductNeighbourhoodParams(argBuf, sqlDialect, chunkP)
+			_ = expandProductNeighbourhoodParams(argBuf, sqlDialect, chunkP, maxRows)
 			var sliceLensBuf [1]int
-			sliceLensBuf[0] = len(chunkP.Relations)
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.Relations), maxRows)
 			in := genrt.RenderInput{
 				ColMask:   colMask,
 				FlagMask:  flagMask,
@@ -7391,14 +7456,21 @@ func (pl *Pipeline) ProductNeighbourhood(rootID int64, tenantID int64, relations
 		MaxDepth:   maxDepth,
 		SelectCols: genrt.OrCols(selectCols),
 	}
-	vk, colMask, flagMask, approxArgs := computeProductNeighbourhoodKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeProductNeighbourhoodKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandProductNeighbourhoodParams(argBuf, sqlDialect, p)
+	expandErr := expandProductNeighbourhoodParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeProductNeighbourhoodKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandProductNeighbourhoodParams(argBuf, sqlDialect, p, padLimit)
+	}
 	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 5, 1) && expandErr == nil {
 		expandErr = &sqlgen.CollectionTooLargeError{Statement: "ProductNeighbourhood", Package: "catalogdb", Items: len(p.Relations), Limit: genrt.MaxRowsPerStatement(sqlDialect, 5, 1), Pipeline: true}
 	}
 	var sliceLensBuf [1]int
-	sliceLensBuf[0] = len(p.Relations)
+	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), padLimit)
 	in := genrt.RenderInput{
 		ColMask:   colMask,
 		FlagMask:  flagMask,
@@ -7600,13 +7672,13 @@ func (q *Queries) BundleComponentsSeq(ctx context.Context, tenantID int64, bundl
 			SelectCols:  genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeBundleComponentsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandBundleComponentsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -7766,7 +7838,7 @@ var descAttributeFacet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	NumSubs:        1,
 })
 
-func expandAttributeFacetParams(dst *[]any, dialect genrt.Dialect, p paramsAttributeFacet) error {
+func expandAttributeFacetParams(dst *[]any, dialect genrt.Dialect, p paramsAttributeFacet, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("catalogdb.AttributeFacet", uint64(p.SelectCols), uint64(AttributeFacetColsAll)); err != nil {
@@ -7788,15 +7860,16 @@ func expandAttributeFacetParams(dst *[]any, dialect genrt.Dialect, p paramsAttri
 		for _, v := range p.ExceptKeys {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.ExceptKeys), padLimit)
 	}
 	return nil
 }
 
 func expandAttributeFacetArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandAttributeFacetParams(dst, dialect, params.(paramsAttributeFacet))
+	return expandAttributeFacetParams(dst, dialect, params.(paramsAttributeFacet), genrt.PadListLimit)
 }
 
-func computeAttributeFacetKey(p paramsAttributeFacet) (genrt.VariantKey, uint64, uint64, int) {
+func computeAttributeFacetKey(p paramsAttributeFacet, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & AttributeFacetColsAll)
@@ -7815,8 +7888,8 @@ func computeAttributeFacetKey(p paramsAttributeFacet) (genrt.VariantKey, uint64,
 	d0 = genrt.QueryShapeTag(p.Scope)
 	var d1 uint64
 	if p.blocks&(1<<1) != 0 {
-		d1 = uint64(len(p.ExceptKeys))
-		approxArgs += len(p.ExceptKeys)
+		d1 = uint64(genrt.PadLen(len(p.ExceptKeys), padLimit))
+		approxArgs += int(d1)
 	}
 	vk := genrt.MakeVariantKey(descAttributeFacet.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
@@ -7831,12 +7904,12 @@ func AttributeFacetQuery(scope sqlgen.Query, tenantID int64, opts ...AttributeFa
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeAttributeFacetKey(p)
+	_, colMask, flagMask, _ := computeAttributeFacetKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Scope
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = len(p.ExceptKeys)
+		sliceLensBuf[0] = genrt.PadLen(len(p.ExceptKeys), genrt.PadListLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -7919,19 +7992,26 @@ func (q *Queries) AttributeFacetSeq(ctx context.Context, scope sqlgen.Query, ten
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeAttributeFacetKey(p)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeAttributeFacetKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandAttributeFacetParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandAttributeFacetParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeAttributeFacetKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandAttributeFacetParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Scope
 		if p.blocks&(1<<1) != 0 {
-			sliceLensBuf[0] = len(p.ExceptKeys)
+			sliceLensBuf[0] = genrt.PadLen(len(p.ExceptKeys), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -7971,17 +8051,24 @@ func (pl *Pipeline) AttributeFacet(scope sqlgen.Query, tenantID int64, opts ...A
 		Scope:    scope,
 		TenantID: tenantID,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeAttributeFacetKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeAttributeFacetKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandAttributeFacetParams(argBuf, sqlDialect, p)
+		expandErr = expandAttributeFacetParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeAttributeFacetKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandAttributeFacetParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Scope
 	if p.blocks&(1<<1) != 0 {
-		sliceLensBuf[0] = len(p.ExceptKeys)
+		sliceLensBuf[0] = genrt.PadLen(len(p.ExceptKeys), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -8078,7 +8165,7 @@ var descBrandFacet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	NumSubs:        1,
 })
 
-func expandBrandFacetParams(dst *[]any, dialect genrt.Dialect, p paramsBrandFacet) error {
+func expandBrandFacetParams(dst *[]any, dialect genrt.Dialect, p paramsBrandFacet, padLimit int) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("catalogdb.BrandFacet", uint64(p.SelectCols), uint64(BrandFacetColsAll)); err != nil {
@@ -8095,6 +8182,7 @@ func expandBrandFacetParams(dst *[]any, dialect genrt.Dialect, p paramsBrandFace
 		for _, v := range p.SelectedSlugs {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.SelectedSlugs), padLimit)
 	}
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Limit)
@@ -8102,10 +8190,10 @@ func expandBrandFacetParams(dst *[]any, dialect genrt.Dialect, p paramsBrandFace
 }
 
 func expandBrandFacetArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandBrandFacetParams(dst, dialect, params.(paramsBrandFacet))
+	return expandBrandFacetParams(dst, dialect, params.(paramsBrandFacet), genrt.PadListLimit)
 }
 
-func computeBrandFacetKey(p paramsBrandFacet) (genrt.VariantKey, uint64, uint64, int) {
+func computeBrandFacetKey(p paramsBrandFacet, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & BrandFacetColsAll)
@@ -8124,8 +8212,8 @@ func computeBrandFacetKey(p paramsBrandFacet) (genrt.VariantKey, uint64, uint64,
 	d0 = genrt.QueryShapeTag(p.Scope)
 	var d1 uint64
 	if p.blocks&(1<<0) != 0 {
-		d1 = uint64(len(p.SelectedSlugs))
-		approxArgs += len(p.SelectedSlugs)
+		d1 = uint64(genrt.PadLen(len(p.SelectedSlugs), padLimit))
+		approxArgs += int(d1)
 	}
 	vk := genrt.MakeVariantKey(descBrandFacet.StmtID, colMask, flagMask, orderKey, d0, d1)
 	return vk, colMask, flagMask, approxArgs
@@ -8141,12 +8229,12 @@ func BrandFacetQuery(scope sqlgen.Query, tenantID int64, limit int64, opts ...Br
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeBrandFacetKey(p)
+	_, colMask, flagMask, _ := computeBrandFacetKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Scope
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = len(p.SelectedSlugs)
+		sliceLensBuf[0] = genrt.PadLen(len(p.SelectedSlugs), genrt.PadListLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -8202,19 +8290,26 @@ func (q *Queries) BrandFacetSeq(ctx context.Context, scope sqlgen.Query, tenantI
 			yield(zero, optErr)
 			return
 		}
-		vk, colMask, flagMask, approxArgs := computeBrandFacetKey(p)
-		_ = colMask
+		padLimit := genrt.PadListLimit
+		vk, colMask, flagMask, approxArgs := computeBrandFacetKey(p, padLimit)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
-		if err := expandBrandFacetParams(argBuf, sqlDialect, p); err != nil {
+		if err := expandBrandFacetParams(argBuf, sqlDialect, p, padLimit); err != nil {
 			yield(zero, err)
 			return
 		}
+		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+			padLimit = 0
+			vk, _, _, _ = computeBrandFacetKey(p, padLimit)
+			*argBuf = (*argBuf)[:0]
+			_ = expandBrandFacetParams(argBuf, sqlDialect, p, padLimit)
+		}
+		_ = colMask
 		var sliceLensBuf [1]int
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Scope
 		if p.blocks&(1<<0) != 0 {
-			sliceLensBuf[0] = len(p.SelectedSlugs)
+			sliceLensBuf[0] = genrt.PadLen(len(p.SelectedSlugs), padLimit)
 		}
 		in := genrt.RenderInput{
 			ColMask:   colMask,
@@ -8255,17 +8350,24 @@ func (pl *Pipeline) BrandFacet(scope sqlgen.Query, tenantID int64, limit int64, 
 		TenantID: tenantID,
 		Limit:    limit,
 	}, opts)
-	vk, colMask, flagMask, approxArgs := computeBrandFacetKey(p)
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeBrandFacetKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := optErr
 	if expandErr == nil {
-		expandErr = expandBrandFacetParams(argBuf, sqlDialect, p)
+		expandErr = expandBrandFacetParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeBrandFacetKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandBrandFacetParams(argBuf, sqlDialect, p, padLimit)
 	}
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Scope
 	if p.blocks&(1<<0) != 0 {
-		sliceLensBuf[0] = len(p.SelectedSlugs)
+		sliceLensBuf[0] = genrt.PadLen(len(p.SelectedSlugs), padLimit)
 	}
 	in := genrt.RenderInput{
 		ColMask:   colMask,
@@ -8434,13 +8536,13 @@ func (q *Queries) CategoryFacetSeq(ctx context.Context, tenantID int64, parent *
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeCategoryFacetKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandCategoryFacetParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Scope
 		in := genrt.RenderInput{
@@ -8630,13 +8732,13 @@ func (q *Queries) SwatchesSeq(ctx context.Context, scope sqlgen.Query, tenantID 
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeSwatchesKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandSwatchesParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		var subsBuf [1]sqlgen.Query
 		subsBuf[0] = p.Scope
 		in := genrt.RenderInput{
@@ -8828,13 +8930,13 @@ func (q *Queries) ExportProductsSeq(ctx context.Context, tenantID int64, selectC
 			SelectCols: genrt.OrCols(selectCols),
 		}
 		vk, colMask, flagMask, approxArgs := computeExportProductsKey(p)
-		_ = colMask
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
 		if err := expandExportProductsParams(argBuf, sqlDialect, p); err != nil {
 			yield(zero, err)
 			return
 		}
+		_ = colMask
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
@@ -9145,7 +9247,7 @@ var descProductMatches = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	NumSubs:   2,
 })
 
-func expandProductMatchesParams(dst *[]any, dialect genrt.Dialect, p paramsProductMatches) error {
+func expandProductMatchesParams(dst *[]any, dialect genrt.Dialect, p paramsProductMatches, padLimit int) error {
 	_ = dialect
 	_ = p
 	*dst = append(*dst, p.Text)
@@ -9165,6 +9267,7 @@ func expandProductMatchesParams(dst *[]any, dialect genrt.Dialect, p paramsProdu
 		for _, v := range p.BrandSlugs {
 			*dst = append(*dst, v)
 		}
+		genrt.PadArgs(dst, len(p.BrandSlugs), padLimit)
 	}
 	if p.blocks&(1<<3) != 0 {
 		if err := genrt.AppendQueryArgs(&p.Attributes, dst, sqlEngine, "catalogdb.ProductMatches", "Attributes"); err != nil {
@@ -9175,10 +9278,10 @@ func expandProductMatchesParams(dst *[]any, dialect genrt.Dialect, p paramsProdu
 }
 
 func expandProductMatchesArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandProductMatchesParams(dst, dialect, params.(paramsProductMatches))
+	return expandProductMatchesParams(dst, dialect, params.(paramsProductMatches), genrt.PadListLimit)
 }
 
-func computeProductMatchesKey(p paramsProductMatches) (genrt.VariantKey, uint64, uint64, int) {
+func computeProductMatchesKey(p paramsProductMatches, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	flagMask := p.blocks
@@ -9192,8 +9295,8 @@ func computeProductMatchesKey(p paramsProductMatches) (genrt.VariantKey, uint64,
 	}
 	var d1 uint64
 	if p.blocks&(1<<2) != 0 {
-		d1 = uint64(len(p.BrandSlugs))
-		approxArgs += len(p.BrandSlugs)
+		d1 = uint64(genrt.PadLen(len(p.BrandSlugs), padLimit))
+		approxArgs += int(d1)
 	}
 	var d2 uint64
 	if p.blocks&(1<<3) != 0 {
@@ -9212,14 +9315,14 @@ func ProductMatchesQuery(text string, tenantID int64, opts ...ProductMatchesOpti
 	if optErr != nil {
 		return genrt.NewInvalidQuery(optErr)
 	}
-	_, colMask, flagMask, _ := computeProductMatchesKey(p)
+	_, colMask, flagMask, _ := computeProductMatchesKey(p, genrt.PadListLimit)
 	var sliceLensBuf [1]int
 	var subsBuf [2]sqlgen.Query
 	if p.blocks&(1<<1) != 0 {
 		subsBuf[0] = p.Categories
 	}
 	if p.blocks&(1<<2) != 0 {
-		sliceLensBuf[0] = len(p.BrandSlugs)
+		sliceLensBuf[0] = genrt.PadLen(len(p.BrandSlugs), genrt.PadListLimit)
 	}
 	if p.blocks&(1<<3) != 0 {
 		subsBuf[1] = p.Attributes
