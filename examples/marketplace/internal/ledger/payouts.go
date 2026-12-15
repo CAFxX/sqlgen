@@ -101,22 +101,45 @@ func (o Ops) Payout(id platform.PublicID) PayoutReading {
 	return PayoutReading{o.pl.ReadPayout(tenants.Currency(o.tenant), int64(o.tenant), id)}
 }
 
+// PayoutSeen are the conditions on what the provider's answer about a payout means, which
+// ObservePayout locked: see ObservePayout in sqlgen.yaml for each. No two of them hold.
+type PayoutSeen = ledgerdb.ObservePayoutConds
+
+// PayoutObservation is an answer locked beside the payout it is about (ObservePayout): the
+// conditions that decide what it means, and the payout's state under the lock.
+type PayoutObservation struct {
+	PayoutSeen
+	row *sqlgen.RowFuture[string]
+}
+
+// Status is the payout's state before what the answer made of it: sql.ErrNoRows when there is no
+// such payout.
+func (o PayoutObservation) Status() (PayoutStatus, error) {
+	s, err := o.row.Get()
+	return PayoutStatus(s), err
+}
+
+// ObservePayout queues the lock of the payout with the provider's answer to the call that sends its
+// money set beside it, for the conditions that decide what the answer means (PayoutSeen).
+func (o Ops) ObservePayout(id platform.PublicID, answer payments.Report) PayoutObservation {
+	row := o.pl.ObservePayout(string(answer.State), answer.Amount.Minor(),
+		answer.Amount.Currency(), tenants.Currency(o.tenant), int64(o.tenant), id)
+	return PayoutObservation{ledgerdb.ObservePayoutWhere(row), row}
+}
+
 // EndPayout queues the end of a requested payout, as to says (PayoutPaid, which also posts its
-// journal, or PayoutFailed, which posts nothing: journals record money that moved). It fails the
-// pipeline when the payout is not requested (IsStale), and panics for another state (a programming
-// error).
+// journal, or PayoutFailed, which posts nothing: journals record money that moved), where
+// ObservePayout found it requested under the lock: the pipeline fails when it is not. It panics for
+// another state (a programming error).
 func (o Ops) EndPayout(id platform.PublicID, to PayoutStatus) {
 	if !to.Final() {
 		panic(fmt.Sprintf("ledger: a payout does not end %q", to))
 	}
-	o.pl.EndPayout(string(to), int64(o.tenant), id).AssertRows(1).Label(labelStale)
+	o.pl.EndPayout(string(to), int64(o.tenant), id).AssertRows(1)
 	if to == PayoutPaid {
 		o.pl.PostPayout(int64(o.tenant), id).AssertFound().Label(labelPaid)
 	}
 }
-
-// IsStale reports that err is EndPayout's refusal: the payout had ended.
-func IsStale(err error) bool { return platform.AssertionLabel(err) == labelStale }
 
 // Across returns the control-plane view of the payouts on p, for reconciliation, which reads only.
 // The pipeline fails unless its role sees every tenant's rows.

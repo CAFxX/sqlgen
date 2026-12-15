@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[6]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[8]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([6]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([8]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -195,7 +195,6 @@ type RefundRow struct {
 	AmountMinor int64
 	Currency    string
 	Payment     platform.PublicID
-	Suborder    platform.PublicID
 }
 
 // DeliveryRow is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -1872,42 +1871,36 @@ const (
 	ReadRefundColAmountMinor ReadRefundCols = 1 << 2
 	ReadRefundColCurrency    ReadRefundCols = 1 << 3
 	ReadRefundColPayment     ReadRefundCols = 1 << 4
-	ReadRefundColSuborder    ReadRefundCols = 1 << 5
-	ReadRefundColsAll        ReadRefundCols = (1 << 6) - 1
+	ReadRefundColsAll        ReadRefundCols = (1 << 5) - 1
 )
 
 type paramsReadRefund struct {
-	Suborders  sqlgen.Query
 	TenantID   int64
 	Refund     platform.PublicID
 	SelectCols ReadRefundCols
 }
 
 var descReadRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "ReadRefund",
-	Package:  "paymentsdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM payments.refunds r\nJOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id\nJOIN (", ") AS s\n  ON s.tenant_id = r.tenant_id AND s.suborder_id = r.suborder_id\nWHERE r.tenant_id = ", " AND r.public_id = ", "", ""},
+	Name:      "ReadRefund",
+	Package:   "paymentsdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT r.public_id, r.status, r.amount_minor, i.currency, i.public_id AS payment\nFROM payments.refunds r\nJOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id\nWHERE r.tenant_id = $1 AND r.public_id = $2",
+	Segments:  []string{"SELECT ", "\n", "FROM payments.refunds r\nJOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id\nWHERE r.tenant_id = ", " AND r.public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"r.public_id", "r.status", "r.amount_minor", "i.currency", "i.public_id AS payment", "s.public_id AS suborder"},
-	ResultCols:     []string{"public_id", "status", "amount_minor", "currency", "payment", "suborder"},
-	NumSubs:        1,
+	SelectColExprs: []string{"r.public_id", "r.status", "r.amount_minor", "i.currency", "i.public_id AS payment"},
+	ResultCols:     []string{"public_id", "status", "amount_minor", "currency", "payment"},
 })
 
 func expandReadRefundParams(dst *[]any, dialect genrt.Dialect, p paramsReadRefund) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("paymentsdb.ReadRefund", uint64(p.SelectCols), uint64(ReadRefundColsAll)); err != nil {
-		return err
-	}
-	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "paymentsdb.ReadRefund", "Suborders"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
@@ -1930,28 +1923,22 @@ func computeReadRefundKey(p paramsReadRefund) (genrt.VariantKey, uint64, uint64,
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 7
-	var d0 uint64
-	d0 = genrt.QueryShapeTag(p.Suborders)
-	vk := genrt.MakeVariantKey(descReadRefund.StmtID, colMask, flagMask, orderKey, d0)
+	approxArgs := 6
+	vk := genrt.MakeVariantKey(descReadRefund.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // ReadRefundQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func ReadRefundQuery(suborders sqlgen.Query, tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) sqlgen.Query {
+func ReadRefundQuery(tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) sqlgen.Query {
 	p := paramsReadRefund{
-		Suborders:  suborders,
 		TenantID:   tenantID,
 		Refund:     refund,
 		SelectCols: genrt.OrCols(selectCols),
 	}
 	_, colMask, flagMask, _ := computeReadRefundKey(p)
-	var subsBuf [1]sqlgen.Query
-	subsBuf[0] = p.Suborders
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
-		Subs:     subsBuf[:],
 	}
 	return genrt.NewQuery(descReadRefund, in, p, expandReadRefundArgs)
 }
@@ -1959,7 +1946,7 @@ func ReadRefundQuery(suborders sqlgen.Query, tenantID int64, refund platform.Pub
 func scanReadRefundRow(scanner interface{ Scan(...any) error }, dst *RefundRow, colMask uint64) error {
 	_ = colMask
 	var item RefundRow
-	var scanBuf [6]any
+	var scanBuf [5]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -1985,10 +1972,6 @@ func scanReadRefundRow(scanner interface{ Scan(...any) error }, dst *RefundRow, 
 		scanBuf[scanCount] = &item.Payment
 		scanCount++
 	}
-	if (effMask & (1 << 5)) != 0 {
-		scanBuf[scanCount] = &item.Suborder
-		scanCount++
-	}
 	scanSlice := scanBuf[:scanCount]
 	if err := scanner.Scan(scanSlice...); err != nil {
 		return err
@@ -1997,10 +1980,9 @@ func scanReadRefundRow(scanner interface{ Scan(...any) error }, dst *RefundRow, 
 	return nil
 }
 
-func (q *Queries) ReadRefund(ctx context.Context, suborders sqlgen.Query, tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) (RefundRow, error) {
+func (q *Queries) ReadRefund(ctx context.Context, tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) (RefundRow, error) {
 	var zero RefundRow
 	p := paramsReadRefund{
-		Suborders:  suborders,
 		TenantID:   tenantID,
 		Refund:     refund,
 		SelectCols: genrt.OrCols(selectCols),
@@ -2012,15 +1994,12 @@ func (q *Queries) ReadRefund(ctx context.Context, suborders sqlgen.Query, tenant
 	if err := expandReadRefundParams(argBuf, sqlDialect, p); err != nil {
 		return zero, err
 	}
-	var subsBuf [1]sqlgen.Query
-	subsBuf[0] = p.Suborders
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
-		Subs:     subsBuf[:],
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReadRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descReadRefund, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReadRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[2]), sqlDialect, descReadRefund, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2032,9 +2011,8 @@ func (q *Queries) ReadRefund(ctx context.Context, suborders sqlgen.Query, tenant
 	return item, nil
 }
 
-func (pl *Pipeline) ReadRefund(suborders sqlgen.Query, tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) *sqlgen.RowFuture[RefundRow] {
+func (pl *Pipeline) ReadRefund(tenantID int64, refund platform.PublicID, selectCols ...ReadRefundCols) *sqlgen.RowFuture[RefundRow] {
 	p := paramsReadRefund{
-		Suborders:  suborders,
 		TenantID:   tenantID,
 		Refund:     refund,
 		SelectCols: genrt.OrCols(selectCols),
@@ -2042,17 +2020,216 @@ func (pl *Pipeline) ReadRefund(suborders sqlgen.Query, tenantID int64, refund pl
 	vk, colMask, flagMask, approxArgs := computeReadRefundKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandReadRefundParams(argBuf, sqlDialect, p)
-	var subsBuf [1]sqlgen.Query
-	subsBuf[0] = p.Suborders
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
-		Subs:     subsBuf[:],
 	}
-	fut := genrt.QueueRow(pl.p, descReadRefund.StmtID, descReadRefund, in, vk, nil, argBuf, expandErr,
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[2]
+	}
+	fut := genrt.QueueRow(pl.p, descReadRefund.StmtID, descReadRefund, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *RefundRow) error { return scanReadRefundRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.RowFuture[RefundRow])(fut)
+}
+
+type paramsObserveRefund struct {
+	Reported         string
+	ReportedMinor    int64
+	ReportedCurrency string
+	TenantID         int64
+	Refund           platform.PublicID
+}
+
+var descObserveRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "ObserveRefund",
+	Package:   "paymentsdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "WITH a AS (\n  SELECT CAST($1 AS text) AS reported,\n         CAST($2 AS bigint) AS reported_minor,\n         CAST($3 AS text) AS reported_currency\n), r AS (\n  SELECT x.status,\n         x.amount_minor = a.reported_minor AND i.currency = a.reported_currency\n           AS confirms\n  FROM payments.refunds x\n  JOIN payments.intents i ON i.tenant_id = x.tenant_id AND i.id = x.intent_id\n  CROSS JOIN a\n  WHERE x.tenant_id = $4 AND x.public_id = $5\n  FOR UPDATE OF x\n)\nSELECT r.status FROM r CROSS JOIN a",
+	Segments:  []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS reported,\n         CAST(", " AS bigint) AS reported_minor,\n         CAST(", " AS text) AS reported_currency\n), r AS (\n  SELECT x.status,\n         x.amount_minor = a.reported_minor AND i.currency = a.reported_currency\n           AS confirms\n  FROM payments.refunds x\n  JOIN payments.intents i ON i.tenant_id = x.tenant_id AND i.id = x.intent_id\n  CROSS JOIN a\n  WHERE x.tenant_id = ", " AND x.public_id = ", "\n  FOR UPDATE OF x\n)\nSELECT r.status ", "FROM r CROSS JOIN a", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"status"},
+	ResultExpr: "r.status",
+})
+
+func expandObserveRefundParams(dst *[]any, dialect genrt.Dialect, p paramsObserveRefund) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Reported)
+	*dst = append(*dst, p.ReportedMinor)
+	*dst = append(*dst, p.ReportedCurrency)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Refund)
+	return nil
+}
+
+func expandObserveRefundArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandObserveRefundParams(dst, dialect, params.(paramsObserveRefund))
+}
+
+func computeObserveRefundKey(p paramsObserveRefund) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 9
+	vk := genrt.MakeVariantKey(descObserveRefund.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ObserveRefundQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ObserveRefundQuery(reported string, reportedMinor int64, reportedCurrency string, tenantID int64, refund platform.PublicID) sqlgen.Query {
+	p := paramsObserveRefund{
+		Reported:         reported,
+		ReportedMinor:    reportedMinor,
+		ReportedCurrency: reportedCurrency,
+		TenantID:         tenantID,
+		Refund:           refund,
+	}
+	_, colMask, flagMask, _ := computeObserveRefundKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descObserveRefund, in, p, expandObserveRefundArgs)
+}
+
+func scanObserveRefundRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) ObserveRefund(ctx context.Context, reported string, reportedMinor int64, reportedCurrency string, tenantID int64, refund platform.PublicID) (string, error) {
+	var zero string
+	p := paramsObserveRefund{
+		Reported:         reported,
+		ReportedMinor:    reportedMinor,
+		ReportedCurrency: reportedCurrency,
+		TenantID:         tenantID,
+		Refund:           refund,
+	}
+	vk, colMask, flagMask, approxArgs := computeObserveRefundKey(p)
+	_ = colMask
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandObserveRefundParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descObserveRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descObserveRefund, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanObserveRefundRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) ObserveRefund(reported string, reportedMinor int64, reportedCurrency string, tenantID int64, refund platform.PublicID) *sqlgen.RowFuture[string] {
+	p := paramsObserveRefund{
+		Reported:         reported,
+		ReportedMinor:    reportedMinor,
+		ReportedCurrency: reportedCurrency,
+		TenantID:         tenantID,
+		Refund:           refund,
+	}
+	vk, colMask, flagMask, approxArgs := computeObserveRefundKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandObserveRefundParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[3]
+	}
+	fut := genrt.QueueRow(pl.p, descObserveRefund.StmtID, descObserveRefund, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanObserveRefundRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[string])(fut)
+}
+
+// ObserveRefundConds are the conditions that sqlgen.yaml declares on ObserveRefund (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type ObserveRefundConds struct{ f *genrt.RowFuture[string] }
+
+// ObserveRefundWhere returns the conditions of ObserveRefund for f, the future of a ObserveRefund operation. A condition applied to
+// the future of another statement fails the pipeline with sqlgen.ErrInvalidArgument before anything is sent.
+func ObserveRefundWhere(f *sqlgen.RowFuture[string]) ObserveRefundConds {
+	return ObserveRefundConds{(*genrt.RowFuture[string])(f)}
+}
+
+// Ended is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The refund ended before this answer was recorded, so it is no news: an answer given before the end (pending), or one that says how it ended. One that says it ended otherwise (money returned of a refund recorded declined) is none of these: someone has to look.
+//
+// SQL:
+//
+//	r.status <> 'requested' AND a.reported IN ('pending', r.status) AND r.confirms
+func (fut ObserveRefundConds) Ended() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserveRefund, "r.status <> 'requested' AND a.reported IN ('pending', r.status) AND r.confirms"))
+}
+
+// Returns is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider returned the refund's money.
+//
+// SQL:
+//
+//	r.status = 'requested' AND a.reported = 'refunded' AND r.confirms
+func (fut ObserveRefundConds) Returns() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserveRefund, "r.status = 'requested' AND a.reported = 'refunded' AND r.confirms"))
+}
+
+// Declines is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider refused to return the refund's money.
+//
+// SQL:
+//
+//	r.status = 'requested' AND a.reported = 'declined' AND r.confirms
+func (fut ObserveRefundConds) Declines() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserveRefund, "r.status = 'requested' AND a.reported = 'declined' AND r.confirms"))
+}
+
+// Waits is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The provider has not decided yet.
+//
+// SQL:
+//
+//	r.status = 'requested' AND a.reported = 'pending' AND r.confirms
+func (fut ObserveRefundConds) Waits() sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descObserveRefund, "r.status = 'requested' AND a.reported = 'pending' AND r.confirms"))
 }
 
 type paramsEndRefund struct {
@@ -2111,7 +2288,7 @@ func (q *Queries) EndRefund(ctx context.Context, status string, tenantID int64, 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descEndRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descEndRefund, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descEndRefund.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descEndRefund, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) EndRefund(status string, tenantID int64, refund platform.PublicID) *sqlgen.ExecFuture {
@@ -2129,7 +2306,7 @@ func (pl *Pipeline) EndRefund(status string, tenantID int64, refund platform.Pub
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := pl.p.QueueExec(descEndRefund.StmtID, descEndRefund, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2314,7 +2491,7 @@ func (q *Queries) Classify(ctx context.Context, tenantID int64, provider string,
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descClassify.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descClassify, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descClassify.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descClassify, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) Classify(tenantID int64, provider string, event string) *sqlgen.ExecFuture {
@@ -2332,7 +2509,7 @@ func (pl *Pipeline) Classify(tenantID int64, provider string, event string) *sql
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[5]
 	}
 	fut := pl.p.QueueExec(descClassify.StmtID, descClassify, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2398,7 +2575,7 @@ func (q *Queries) Wake(ctx context.Context, tenantID int64, provider string, eve
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descWake.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descWake, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descWake.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descWake, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) Wake(tenantID int64, provider string, event string, topic string) *sqlgen.ExecFuture {
@@ -2417,7 +2594,7 @@ func (pl *Pipeline) Wake(tenantID int64, provider string, event string, topic st
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[4]
+		slot = &pl.q.fastSlots[6]
 	}
 	fut := pl.p.QueueExec(descWake.StmtID, descWake, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -2552,7 +2729,7 @@ func (q *Queries) DeliveryOf(ctx context.Context, tenantID int64, provider strin
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descDeliveryOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descDeliveryOf, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descDeliveryOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[7]), sqlDialect, descDeliveryOf, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2580,7 +2757,7 @@ func (pl *Pipeline) DeliveryOf(tenantID int64, provider string, event string, se
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[5]
+		slot = &pl.q.fastSlots[7]
 	}
 	fut := genrt.QueueRow(pl.p, descDeliveryOf.StmtID, descDeliveryOf, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *DeliveryRow) error { return scanDeliveryOfRow(rs, dst, colMask) },

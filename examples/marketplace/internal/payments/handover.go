@@ -120,39 +120,92 @@ func (k ItemKey) Seal(w WorkItem) (WorkItem, error) {
 		return WorkItem{}, ErrNoItemKey
 	}
 	w.Key = k.version
-	w.Seal = k.mac(w)
+	w.Seal = k.mac(w.fields())
 	return w, nil
 }
 
 // Verify is nil for an item the key sealed, as it was sealed, and ErrForged for any other.
 func (k ItemKey) Verify(w WorkItem) error {
-	if k.IsZero() || w.Key != k.version || w.Version != WorkItemVersion ||
-		!hmac.Equal(w.Seal, k.mac(w)) {
+	if !k.sealed(w.Version, w.Key, w.Seal, w.fields()) {
 		return fmt.Errorf("%w: item of payment %v of tenant %d, key %d", ErrForged, w.Payment,
 			w.Tenant, w.Key)
 	}
 	return nil
 }
 
-// mac is the HMAC-SHA256 of every field of the item but its seal, in a fixed order (a JSON array,
-// which leaves no two items the same text).
-func (k ItemKey) mac(w WorkItem) []byte {
-	fields, err := json.Marshal([]any{w.Version, w.Key, w.Tenant, w.Payment, w.Seq, w.Status,
-		w.Call, w.AmountMinor, w.Currency, w.LeftUs, w.At.UnixNano()})
+// SealRefund is Seal of the work item of a refund.
+func (k ItemKey) SealRefund(r RefundItem) (RefundItem, error) {
+	if k.IsZero() {
+		return RefundItem{}, ErrNoItemKey
+	}
+	r.Key = k.version
+	r.Seal = k.mac(r.fields())
+	return r, nil
+}
+
+// VerifyRefund is Verify of the work item of a refund.
+func (k ItemKey) VerifyRefund(r RefundItem) error {
+	if !k.sealed(r.Version, r.Key, r.Seal, r.fields()) {
+		return fmt.Errorf("%w: item of refund %v of tenant %d, key %d", ErrForged, r.Refund,
+			r.Tenant, r.Key)
+	}
+	return nil
+}
+
+// SealPayout is Seal of the work item of a payout.
+func (k ItemKey) SealPayout(p PayoutItem) (PayoutItem, error) {
+	if k.IsZero() {
+		return PayoutItem{}, ErrNoItemKey
+	}
+	p.Key = k.version
+	p.Seal = k.mac(p.fields())
+	return p, nil
+}
+
+// VerifyPayout is Verify of the work item of a payout.
+func (k ItemKey) VerifyPayout(p PayoutItem) error {
+	if !k.sealed(p.Version, p.Key, p.Seal, p.fields()) {
+		return fmt.Errorf("%w: item of payout %v of tenant %d, key %d", ErrForged, p.Payout,
+			p.Tenant, p.Key)
+	}
+	return nil
+}
+
+// sealed reports that the key sealed the item of those fields, of that version, key and seal.
+func (k ItemKey) sealed(version, key int, seal []byte, fields []any) bool {
+	return !k.IsZero() && key == k.version && version == WorkItemVersion &&
+		hmac.Equal(seal, k.mac(fields))
+}
+
+// mac is the HMAC-SHA256 of the fields of an item (all of them but its seal), in a fixed order: a
+// JSON array, which leaves no two items the same text. Those of a refund's and a payout's begin
+// with the kind of item, and a payment's with its version (a number), so that no item verifies as
+// one of another kind.
+func (k ItemKey) mac(fields []any) []byte {
+	text, err := json.Marshal(fields)
 	if err != nil {
 		panic(err) // of fields that all marshal
 	}
 	h := hmac.New(sha256.New, *k.secret)
-	h.Write(fields)
+	h.Write(text)
 	return h.Sum(nil)
+}
+
+func (w WorkItem) fields() []any {
+	return []any{w.Version, w.Key, w.Tenant, w.Payment, w.Seq, w.Status, w.Call, w.AmountMinor,
+		w.Currency, w.LeftUs, w.At.UnixNano()}
 }
 
 // Amount is the payment's money, or an error for an item that carries none a payment can have.
 func (w WorkItem) Amount() (orders.Money, error) {
-	m, err := orders.NewMoney(w.AmountMinor, w.Currency)
+	return itemAmount(w.AmountMinor, w.Currency, "payment", w.Payment)
+}
+
+// itemAmount is the money of an item, or an error for an item that carries none.
+func itemAmount(minor int64, currency, of string, id platform.PublicID) (orders.Money, error) {
+	m, err := orders.NewMoney(minor, currency)
 	if err != nil {
-		return orders.Money{}, fmt.Errorf("payments: the work item of payment %v: %w", w.Payment,
-			err)
+		return orders.Money{}, fmt.Errorf("payments: the work item of %s %v: %w", of, id, err)
 	}
 	return m, nil
 }
@@ -178,6 +231,72 @@ func (w WorkItem) CallAt(now time.Time) Call {
 
 // RefundWorkflowName is the workflow of a refund, on the same queue: Ops.OpenRefund enqueues it.
 const RefundWorkflowName = "marketplace.refund"
+
+// RefundItem is the work item of a refund's workflow: all its attempts ask the provider (to return
+// the refund's money of the payment, once under the refund's key however often it is asked),
+// without reading the refund first. The workflow's first step reads it (app.Payments.BeginRefund);
+// it is sealed and judged as a payment's WorkItem is, for the same reasons, and nothing about the
+// buyer or the order goes in it. As a payment's, it may be replayed after the refund ended, so
+// the provider must answer a repeat under the refund's key as it answered first for as long.
+type RefundItem struct {
+	Version     int               `json:"v"` // WorkItemVersion
+	Tenant      platform.TenantID `json:"tenant"`
+	Refund      platform.PublicID `json:"refund"`
+	Payment     platform.PublicID `json:"payment"` // whose money goes back
+	AmountMinor int64             `json:"amount_minor"`
+	Currency    string            `json:"currency"`
+	Key         int               `json:"key"`
+	Seal        []byte            `json:"seal"`
+}
+
+// RefundItemOf is the work item of the refund as read, not sealed.
+func RefundItemOf(tenant platform.TenantID, r Refund) RefundItem {
+	return RefundItem{Version: WorkItemVersion, Tenant: tenant, Refund: r.ID, Payment: r.Payment,
+		AmountMinor: r.Amount.Minor(), Currency: r.Amount.Currency()}
+}
+
+func (r RefundItem) fields() []any {
+	return []any{"refund", r.Version, r.Key, r.Tenant, r.Refund, r.Payment, r.AmountMinor,
+		r.Currency}
+}
+
+// Amount is the refund's money, or an error for an item that carries none.
+func (r RefundItem) Amount() (orders.Money, error) {
+	return itemAmount(r.AmountMinor, r.Currency, "refund", r.Refund)
+}
+
+// PayoutItem is the work item of a payout's workflow (ledger.PayoutWorkflowInput), as RefundItem
+// is of a refund's: all its attempts ask the provider, to send the payout's money to the seller.
+type PayoutItem struct {
+	Version     int               `json:"v"` // WorkItemVersion
+	Tenant      platform.TenantID `json:"tenant"`
+	Payout      platform.PublicID `json:"payout"`
+	Seller      int64             `json:"seller"`
+	AmountMinor int64             `json:"amount_minor"`
+	Currency    string            `json:"currency"`
+	Key         int               `json:"key"`
+	Seal        []byte            `json:"seal"`
+}
+
+// PayoutItemOf is the work item of the payout of amount to the seller, as read, not sealed.
+func PayoutItemOf(tenant platform.TenantID, payout platform.PublicID, seller int64,
+	amount orders.Money) PayoutItem {
+	return PayoutItem{Version: WorkItemVersion, Tenant: tenant, Payout: payout, Seller: seller,
+		AmountMinor: amount.Minor(), Currency: amount.Currency()}
+}
+
+func (p PayoutItem) fields() []any {
+	return []any{"payout", p.Version, p.Key, p.Tenant, p.Payout, p.Seller, p.AmountMinor,
+		p.Currency}
+}
+
+// Amount is the payout's money, or an error for an item that carries none.
+func (p PayoutItem) Amount() (orders.Money, error) {
+	return itemAmount(p.AmountMinor, p.Currency, "payout", p.Payout)
+}
+
+// Payee is whom the payout's money goes to.
+func (p PayoutItem) Payee() Payee { return Payee{Tenant: p.Tenant, Seller: p.Seller} }
 
 // RefundWorkflowInput is all the workflow of a refund is told, as WorkflowInput.
 type RefundWorkflowInput struct {

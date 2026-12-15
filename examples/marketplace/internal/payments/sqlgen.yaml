@@ -270,13 +270,53 @@ statements:
     result_type: RefundRow
     sql: |
       SELECT r.public_id:platform.PublicID, r.status:string, r.amount_minor:int64,
-             i.currency:string, i.public_id AS payment:platform.PublicID,
-             s.public_id AS suborder:platform.PublicID
+             i.currency:string, i.public_id AS payment:platform.PublicID
       FROM payments.refunds r
       JOIN payments.intents i ON i.tenant_id = r.tenant_id AND i.id = r.intent_id
-      JOIN (:suborders:sqlgen.Query) AS s
-        ON s.tenant_id = r.tenant_id AND s.suborder_id = r.suborder_id
       WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :refund:platform.PublicID
+
+  # Locks the refund and sets beside it the provider's answer to the call that returns its money
+  # (:reported, of :reported_minor in :reported_currency). The conditions are what the answer means
+  # where the refund stands now, by the row as the lock left it: no two of them hold, and none
+  # holding is an answer that confirms nothing (other money, or a state a refund does not reach).
+  # The application queues every outcome (app.Payments.AttemptRefund), so that the answer is sent
+  # once and SQL alone decides. Concurrent answers take turns on the row, and the one that waited
+  # finds it ended. No row when there is no such refund.
+  - name: ObserveRefund
+    kind: one
+    sql: |
+      WITH a AS (
+        SELECT CAST(:reported:string AS text) AS reported,
+               CAST(:reported_minor:int64 AS bigint) AS reported_minor,
+               CAST(:reported_currency:string AS text) AS reported_currency
+      ), r AS (
+        SELECT x.status,
+               x.amount_minor = a.reported_minor AND i.currency = a.reported_currency
+                 AS confirms
+        FROM payments.refunds x
+        JOIN payments.intents i ON i.tenant_id = x.tenant_id AND i.id = x.intent_id
+        CROSS JOIN a
+        WHERE x.tenant_id = :tenant_id:int64 AND x.public_id = :refund:platform.PublicID
+        FOR UPDATE OF x
+      )
+      SELECT r.status:string FROM r CROSS JOIN a
+    conds:
+      - name: Ended
+        doc: >-
+          The refund ended before this answer was recorded, so it is no news: an answer given
+          before the end (pending), or one that says how it ended. One that says it ended
+          otherwise (money returned of a refund recorded declined) is none of these: someone has
+          to look.
+        sql: r.status <> 'requested' AND a.reported IN ('pending', r.status) AND r.confirms
+      - name: Returns
+        doc: The provider returned the refund's money.
+        sql: r.status = 'requested' AND a.reported = 'refunded' AND r.confirms
+      - name: Declines
+        doc: The provider refused to return the refund's money.
+        sql: r.status = 'requested' AND a.reported = 'declined' AND r.confirms
+      - name: Waits
+        doc: The provider has not decided yet.
+        sql: r.status = 'requested' AND a.reported = 'pending' AND r.confirms
 
   # The one end of a requested refund: it is refunded or declined, the intent takes back what it
   # reserved for a declined one, and the event says which, in one statement. Concurrent ends take

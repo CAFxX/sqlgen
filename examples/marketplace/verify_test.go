@@ -75,10 +75,11 @@ var composed = map[string]map[string]string{
 		"Restocked":      "composes orders.Suborders and Lines (app tests)",
 	},
 	"ledger": {
-		"PostCapture":  "composes payments.CaptureOf and orders.Suborders (ledger tests)",
-		"PostRefund":   "composes payments.RefundedOf (app tests)",
-		"PostReleases": "composes orders.Suborders (app tests)",
-		"ReadPayout":   "composes tenants.Currency (app tests)",
+		"PostCapture":   "composes payments.CaptureOf and orders.Suborders (ledger tests)",
+		"PostRefund":    "composes payments.RefundedOf (app tests)",
+		"PostReleases":  "composes orders.Suborders (app tests)",
+		"ReadPayout":    "composes tenants.Currency (app tests)",
+		"ObservePayout": "composes tenants.Currency (app tests)",
 	},
 	"orders": {
 		"CartOffers": "composes pricing.PricedOffers and catalog.SellableVariants (app tests)",
@@ -91,7 +92,6 @@ var composed = map[string]map[string]string{
 	"payments": {
 		"Open":       "composes orders.PlacedOrder (app tests)",
 		"OpenRefund": "composes orders.SuborderNamed (app tests)",
-		"ReadRefund": "composes orders.Suborders (app tests)",
 	},
 	"pricing": {
 		"EndOpenPrices":   "composes the asking prices of sellers.PriceHistory (pricing tests)",

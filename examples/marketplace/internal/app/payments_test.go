@@ -1329,6 +1329,22 @@ func TestTheKeyOfTheWorkItemsIsRequiredAndNotShown(t *testing.T) {
 		payments.ErrForged) {
 		t.Errorf("verified with the zero key: %v", err)
 	}
+	if _, err := (payments.ItemKey{}).SealRefund(payments.RefundItem{}); !errors.Is(err,
+		payments.ErrNoItemKey) {
+		t.Errorf("sealed a refund with the zero key: %v", err)
+	}
+	if _, err := (payments.ItemKey{}).SealPayout(payments.PayoutItem{}); !errors.Is(err,
+		payments.ErrNoItemKey) {
+		t.Errorf("sealed a payout with the zero key: %v", err)
+	}
+	if err := (payments.ItemKey{}).VerifyRefund(payments.RefundItem{}); !errors.Is(err,
+		payments.ErrForged) {
+		t.Errorf("verified a refund with the zero key: %v", err)
+	}
+	if err := (payments.ItemKey{}).VerifyPayout(payments.PayoutItem{}); !errors.Is(err,
+		payments.ErrForged) {
+		t.Errorf("verified a payout with the zero key: %v", err)
+	}
 	for _, bad := range []struct {
 		version int
 		secret  string

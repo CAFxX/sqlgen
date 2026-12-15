@@ -135,18 +135,24 @@ var budgets = map[string]trips{
 	"Begin: unknown payment":           {app: 1},
 	"Begin":                            {app: 1},
 	"Attempt: moved meanwhile":         {app: 2},
-	"AdvanceRefund: refunded":          {app: 2},
-	"AdvanceRefund: declined":          {app: 2},
-	"AdvanceRefund: pending":           {app: 1},
-	"AdvanceRefund: no answer":         {app: 1},
-	"AdvanceRefund: final":             {app: 1},
-	"AdvanceRefund: unknown":           {app: 1},
-	"AdvancePayout: paid":              {app: 2},
-	"AdvancePayout: declined":          {app: 2},
-	"AdvancePayout: pending":           {app: 1},
-	"AdvancePayout: no answer":         {app: 1},
-	"AdvancePayout: final":             {app: 1},
-	"AdvancePayout: unknown":           {app: 1},
+	"BeginRefund":                      {app: 1},
+	"BeginRefund: ended":               {app: 1},
+	"BeginRefund: unknown":             {app: 1},
+	"AttemptRefund: refunded":          {app: 1},
+	"AttemptRefund: declined":          {app: 1},
+	"AttemptRefund: pending":           {app: 1},
+	"AttemptRefund: no answer":         {},
+	"AttemptRefund: ended meanwhile":   {app: 1},
+	"AttemptRefund: forged item":       {},
+	"BeginPayout":                      {app: 1},
+	"BeginPayout: ended":               {app: 1},
+	"BeginPayout: unknown":             {app: 1},
+	"AttemptPayout: paid":              {app: 1},
+	"AttemptPayout: declined":          {app: 1},
+	"AttemptPayout: pending":           {app: 1},
+	"AttemptPayout: no answer":         {},
+	"AttemptPayout: ended meanwhile":   {app: 1},
+	"AttemptPayout: forged item":       {},
 	"Notify: applied":                  {app: 1},
 	"Notify: captured":                 {app: 1},
 	"Notify: declined":                 {app: 1},
@@ -743,27 +749,49 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 	_, more := m.both(t)
 	refunds := []platform.PublicID{m.canceled(t, parts[0]), m.canceled(t, parts[1]),
 		m.canceled(t, more[0])}
-	refund := func(row string, id platform.PublicID, want payments.RefundStatus, fault error) {
+	// a refund's and a payout's workflows begin with a read of them (Begin), and then attempt
+	// from the item it read, which they carry from step to step
+	beginRefund := func(id platform.PublicID) payments.RefundItem {
+		item, _, err := m.pay.BeginRefund(ctx, m.Tenant, id)
+		return get(item, err)(t)
+	}
+	refund := func(row string, item payments.RefundItem, want payments.RefundStatus,
+		fault error) {
 		t.Helper()
 		m.fails(t, row, fault, func() error {
-			got, err := m.pay.AdvanceRefund(ctx, m.Tenant, id)
-			if got.Status != want {
-				t.Errorf("%s: %s, want %s", row, got.Status, want)
+			got, err := m.pay.AttemptRefund(ctx, item)
+			if got != want {
+				t.Errorf("%s: %s, want %s", row, got, want)
 			}
 			return err
 		})
 	}
+	var first payments.RefundItem
+	m.succeeds(t, "BeginRefund", func() (err error) {
+		first, _, err = m.pay.BeginRefund(ctx, m.Tenant, refunds[0])
+		return err
+	})
 	m.met(fakepay.Refund, fakepay.Unreachable)
-	refund("AdvanceRefund: no answer", refunds[0], payments.RefundRequested, fakepay.ErrNoAnswer)
+	refund("AttemptRefund: no answer", first, payments.RefundRequested, fakepay.ErrNoAnswer)
 	m.fake.Script(nil)
-	refund("AdvanceRefund: refunded", refunds[0], payments.RefundDone, nil)
-	refund("AdvanceRefund: final", refunds[0], payments.RefundDone, nil)
+	refund("AttemptRefund: refunded", first, payments.RefundDone, nil)
+	refund("AttemptRefund: ended meanwhile", first, payments.RefundDone, nil)
+	m.succeeds(t, "BeginRefund: ended", func() error {
+		_, status, err := m.pay.BeginRefund(ctx, m.Tenant, refunds[0])
+		if status != payments.RefundDone {
+			t.Errorf("BeginRefund: ended: %s", status)
+		}
+		return err
+	})
 	m.met(fakepay.Refund, fakepay.Pend)
-	refund("AdvanceRefund: pending", refunds[1], payments.RefundRequested, nil)
+	refund("AttemptRefund: pending", beginRefund(refunds[1]), payments.RefundRequested, nil)
 	m.refusing(fakepay.Refund)
-	refund("AdvanceRefund: declined", refunds[2], payments.RefundDeclined, nil)
-	m.fails(t, "AdvanceRefund: unknown", app.ErrNotFound, func() error {
-		_, err := m.pay.AdvanceRefund(ctx, m.Tenant, unknown)
+	refund("AttemptRefund: declined", beginRefund(refunds[2]), payments.RefundDeclined, nil)
+	forgedRefund := first
+	forgedRefund.AmountMinor++
+	refund("AttemptRefund: forged item", forgedRefund, "", payments.ErrForged)
+	m.fails(t, "BeginRefund: unknown", app.ErrNotFound, func() error {
+		_, _, err := m.pay.BeginRefund(ctx, m.Tenant, unknown)
 		return err
 	})
 
@@ -772,28 +800,47 @@ func TestBudgetsOfAWorkersSteps(t *testing.T) {
 	}
 	m.payOut(t, 100)
 	rows := m.payoutRows(t)
-	payout := func(row string, i int, want ledger.PayoutStatus, fault error) {
+	beginPayout := func(i int) payments.PayoutItem {
+		item, _, err := m.pay.BeginPayout(ctx, m.Tenant, rows[i].id)
+		return get(item, err)(t)
+	}
+	payout := func(row string, item payments.PayoutItem, want ledger.PayoutStatus, fault error) {
 		t.Helper()
 		m.fails(t, row, fault, func() error {
-			got, err := m.pay.AdvancePayout(ctx, m.Tenant, rows[i].id)
-			if got.Status != want {
-				t.Errorf("%s: %s, want %s", row, got.Status, want)
+			got, err := m.pay.AttemptPayout(ctx, item)
+			if got != want {
+				t.Errorf("%s: %s, want %s", row, got, want)
 			}
 			return err
 		})
 	}
 	// (the cancellations above released nothing: the run paid what is owed here)
+	var paid payments.PayoutItem
+	m.succeeds(t, "BeginPayout", func() (err error) {
+		paid, _, err = m.pay.BeginPayout(ctx, m.Tenant, rows[0].id)
+		return err
+	})
 	m.met(fakepay.Payout, fakepay.Unreachable)
-	payout("AdvancePayout: no answer", 0, ledger.PayoutRequested, fakepay.ErrNoAnswer)
+	payout("AttemptPayout: no answer", paid, ledger.PayoutRequested, fakepay.ErrNoAnswer)
 	m.fake.Script(nil)
-	payout("AdvancePayout: paid", 0, ledger.PayoutPaid, nil)
-	payout("AdvancePayout: final", 0, ledger.PayoutPaid, nil)
+	payout("AttemptPayout: paid", paid, ledger.PayoutPaid, nil)
+	payout("AttemptPayout: ended meanwhile", paid, ledger.PayoutPaid, nil)
+	m.succeeds(t, "BeginPayout: ended", func() error {
+		_, status, err := m.pay.BeginPayout(ctx, m.Tenant, rows[0].id)
+		if status != ledger.PayoutPaid {
+			t.Errorf("BeginPayout: ended: %s", status)
+		}
+		return err
+	})
 	m.met(fakepay.Payout, fakepay.Pend)
-	payout("AdvancePayout: pending", 1, ledger.PayoutRequested, nil)
+	payout("AttemptPayout: pending", beginPayout(1), ledger.PayoutRequested, nil)
 	m.refusing(fakepay.Payout)
-	payout("AdvancePayout: declined", 2, ledger.PayoutFailed, nil)
-	m.fails(t, "AdvancePayout: unknown", app.ErrNotFound, func() error {
-		_, err := m.pay.AdvancePayout(ctx, m.Tenant, unknown)
+	payout("AttemptPayout: declined", beginPayout(2), ledger.PayoutFailed, nil)
+	forgedPayout := paid
+	forgedPayout.Seller++
+	payout("AttemptPayout: forged item", forgedPayout, "", payments.ErrForged)
+	m.fails(t, "BeginPayout: unknown", app.ErrNotFound, func() error {
+		_, _, err := m.pay.BeginPayout(ctx, m.Tenant, unknown)
 		return err
 	})
 }

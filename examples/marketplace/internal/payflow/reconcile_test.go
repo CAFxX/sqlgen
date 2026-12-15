@@ -242,6 +242,29 @@ func TestAWorkerPaysSellers(t *testing.T) {
 	}
 }
 
+// A payout refused before its workflow's first step (reconciliation, or another worker, recorded
+// the answer) is logged by the workflow all the same, which finds it so.
+func TestAPayoutRefusedBeforeItsWorkflowIsLogged(t *testing.T) {
+	t.Parallel()
+	m := newMarket(t)
+	seller := m.owed(t, 1, 700)[0]
+	get(m.pay.PayOut(ctx, m.Tenant, 10, time.Minute))(t) // its workflow waits for a worker
+	id := m.payoutOf(t, seller)
+	m.calls(fakepay.Payout, fakepay.Decline)
+	item, _, err := m.pay.BeginPayout(ctx, m.Tenant, id)
+	if got := get(m.pay.AttemptPayout(ctx, get(item, err)(t)))(t); got != ledger.PayoutFailed {
+		t.Fatalf("the payout is %s", got)
+	}
+	w := m.start(t, nil) // no control plane: the workflow alone can say it
+	if got, err := endedAs[ledger.PayoutStatus](w, ledger.PayoutWorkflowID(m.Tenant,
+		id)); err != nil || got != ledger.PayoutFailed {
+		t.Fatalf("the workflow ended %s, %v", got, err)
+	}
+	if got := m.logs.matching("ERROR payflow: a payout failed"); len(got) != 1 {
+		t.Errorf("logged %q", got)
+	}
+}
+
 // A worker with a control plane cancels what a seller did not ship in time and returns the money,
 // and takes on the refund of a workflow that gave up.
 func TestAWorkerSweepsAndRefunds(t *testing.T) {

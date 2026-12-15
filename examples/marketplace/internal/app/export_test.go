@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
@@ -41,4 +42,18 @@ func (s *Payments) Advance(ctx context.Context, tenant platform.TenantID,
 		return in, err
 	}
 	return after, err
+}
+
+// AdvanceRefund is one step of the refund, read first, as reconciliation takes it: AttemptRefund
+// from the work item of the refund as it is now (BeginRefund), unless it has ended. The tests drive
+// refunds by their id; the worker carries their work items.
+func (s *Payments) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (payments.RefundStatus, error) {
+	return s.advanceRefund(ctx, tenant, id)
+}
+
+// AdvancePayout is AdvanceRefund of a payout.
+func (s *Payments) AdvancePayout(ctx context.Context, tenant platform.TenantID,
+	id platform.PublicID) (ledger.PayoutStatus, error) {
+	return s.advancePayout(ctx, tenant, id)
 }
