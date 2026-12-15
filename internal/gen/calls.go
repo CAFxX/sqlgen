@@ -307,7 +307,7 @@ func (w *callCheck) selectList() (lo, hi int, ok bool) {
 			if w.keyword(i, "select") {
 				lo = i + 1
 			}
-		case w.keyword(i, "where") || w.keyword(i, "from") && !w.word(i-1, "distinct"):
+		case w.keyword(i, "where") || w.keyword(i, "from"):
 			return lo, i, true
 		}
 	}
@@ -496,7 +496,7 @@ func (w *callCheck) fromWord(lo, hi int) int {
 	for i := lo; i < hi; i++ {
 		if w.toks[i].kind == dtOpen {
 			i = w.match[i]
-		} else if w.keyword(i, "from") && !w.word(i-1, "distinct") {
+		} else if w.keyword(i, "from") {
 			return i
 		}
 	}
@@ -726,7 +726,7 @@ func checkChunking(cs *compiledStmt, declared []string) error {
 			why = w.walk(lo, hi, -1)
 		}
 		if why != "" {
-			cs.Decomposable, cs.NotDecomposableWhy, cs.RefusedCall = false, why, true
+			cs.Decomposable, cs.NotDecomposableWhy = false, why
 		} else {
 			cs.ChunkCalls = w.calls
 		}

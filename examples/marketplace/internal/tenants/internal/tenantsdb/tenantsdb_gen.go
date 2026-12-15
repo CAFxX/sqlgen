@@ -1475,7 +1475,13 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 		return nil, genrt.EmptySliceError("tenantsdb.GrantPermissions", "Grants")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 2) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "GrantPermissions",
+			Package:   "tenantsdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 2),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+		}
 	}
 	p := paramsGrantPermissions{
 		TenantID: tenantID,
@@ -1526,7 +1532,13 @@ func (pl *Pipeline) GrantPermissions(tenantID int64, grants []RoleGrant) *sqlgen
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandGrantPermissionsParams(argBuf, sqlDialect, p)
 	if len(p.Grants) > genrt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "GrantPermissions", Package: "tenantsdb", Items: len(p.Grants), Limit: genrt.MaxRowsPerStatement(sqlDialect, 2, 2), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "GrantPermissions",
+			Package:   "tenantsdb",
+			Items:     len(p.Grants),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 2),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Grants)

@@ -736,7 +736,13 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 		return nil, genrt.EmptySliceError("paymentsdb.Move", "From")
 	}
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 8, 1) {
-		return nil, &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: totalRows, Limit: q.cache.MaxRowsPerBatch(sqlDialect, 8, 1)}
+		return nil, &sqlgen.CollectionTooLargeError{
+			Statement: "Move",
+			Package:   "paymentsdb",
+			Items:     totalRows,
+			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 8, 1),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+		}
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 8, 1)
 	_, colMask, flagMask, _ := computeMoveKey(p, maxRows)
@@ -786,7 +792,13 @@ func (pl *Pipeline) Move(p MoveParams) *sqlgen.ExecFuture {
 		expandErr = expandMoveParams(argBuf, sqlDialect, p, padLimit)
 	}
 	if len(p.From) > genrt.MaxRowsPerStatement(sqlDialect, 8, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "Move", Package: "paymentsdb", Items: len(p.From), Limit: genrt.MaxRowsPerStatement(sqlDialect, 8, 1), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "Move",
+			Package:   "paymentsdb",
+			Items:     len(p.From),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 8, 1),
+			Pipeline:  true,
+		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.From), padLimit)

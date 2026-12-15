@@ -80,6 +80,28 @@ func exactIDs(t *testing.T, db *sql.DB, query string, before, list []any) []int6
 	return out
 }
 
+// tablePoints returns batch_users.points in id order.
+func tablePoints(t *testing.T, db *sql.DB) []int64 {
+	t.Helper()
+	rows, err := db.Query("SELECT points FROM batch_users ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var n int64
+		if err := rows.Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func TestPaddedListsMatchExactLists(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -107,6 +129,7 @@ func TestPaddedListsMatchExactLists(t *testing.T) {
 			q := New(db, opts...)
 			t.Cleanup(func() { _ = q.Close() })
 			rng := rand.New(rand.NewPCG(uint64(budget), 17))
+			var points [40]int64 // batch_users.points of ids 1..40
 			for range iterations {
 				n := 1 + rng.IntN(maxLen)
 				ids := make([]int64, n)
@@ -114,22 +137,13 @@ func TestPaddedListsMatchExactLists(t *testing.T) {
 				args := make([]any, n)
 				nullArgs := make([]any, n)
 				for i := range ids {
-					ids[i] = int64(rng.IntN(48) - 3) // duplicates, and ids with no row
-					if budget > 0 {
-						// Distinct: a duplicate in two chunks is updated, and returned, by each of them
-						// (the chunking's doing, not padding's).
-						ids[i] = int64(i - 3)
-					}
+					// Duplicates, and ids with no row. A chunked call drops the repeats first, so that a chunk
+					// does not update, or return, a row an earlier chunk did (H10).
+					ids[i] = int64(rng.IntN(48) - 3)
 					args[i] = ids[i]
 					if rng.IntN(5) > 0 {
 						nullable[i] = &ids[i]
 						nullArgs[i] = ids[i]
-					}
-				}
-				if budget > 0 {
-					rng.Shuffle(n, func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
-					for i := range ids {
-						args[i] = ids[i]
 					}
 				}
 				check := func(name string, got []int64, err error, query string, before, args []any) {
@@ -148,6 +162,14 @@ func TestPaddedListsMatchExactLists(t *testing.T) {
 				affected, _ := res.RowsAffected()
 				check("BumpUsersByIDs", []int64{affected}, nil,
 					"SELECT COUNT(*) FROM batch_users WHERE id IN (%s)", nil, args)
+				for id := range points { // each row the list names gains 1, once
+					if slices.Contains(ids, int64(id+1)) {
+						points[id]++
+					}
+				}
+				if got := tablePoints(t, db); !slices.Equal(got, points[:]) {
+					t.Fatalf("BumpUsersByIDs(%v): points %v, want %v", ids, got, points)
+				}
 				score := int64(rng.IntN(42))
 				got, err := q.UserIDsNearScore(ctx, score, ids)
 				slices.Sort(got)

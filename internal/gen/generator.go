@@ -588,7 +588,7 @@ var reservedParamNames = func() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range strings.Fields(`
 		_ selectCols sqlDialect sqlEngine approxArgs argBuf padLimit autoTx batchRes bufPtr chunk chunkBytes chunkCap chunkP chunkRows chunkSize colMask cp d0 d1
-		dst eFn effMask err expandErr firstChunk flagMask flushChunk hasSeek i idx idxBuf in item j k maxRows call
+		dst eFn effMask elems err expandErr firstChunk flagMask flushChunk hasSeek i idx idxBuf in item j k maxRows call
 		offset orderKey orderSpec out p r res row rs run scan scanBuf scanCount scanDest scanSlice shapeLens shapeTag
 		sliceLensBuf sortedIdx sqlRow sqlRows sub subsBuf tFn targetQ tc totalRows tupleLensBuf txQ v vk
 		yield zero
@@ -752,8 +752,6 @@ type compiledStmt struct {
 	// of the per-chunk results (see decomposable). A non-decomposable one never chunks: a collection that
 	// does not fit one statement is sqlgen.ErrCollectionTooLarge, and it has no Stream form.
 	Decomposable bool
-	// RefusedCall: NotDecomposableWhy is a call of the select list, which the generated method says.
-	RefusedCall bool
 	// ChunkCalls are the function calls of a decomposable SELECT's select list, for sqlgen-verify.
 	ChunkCalls []plan.Call
 	dialect    string // the dialect: key
@@ -1334,15 +1332,50 @@ func stmtScopedParamName(stmt, rawName string) string {
 	return n
 }
 
-// paramKey is what makes two references name one parameter: its words, whatever their case and separators.
-// (The Go name may carry a suffix, which must not make :opts and :opts_param one.)
+// paramKey is what makes two names one Go parameter: their words, whatever their case and separators (:userId
+// and :user_id are both userID, so a statement may use only one of them: declaredParam). (The Go name may carry a
+// suffix, which must not make :opts and :opts_param one.)
 func paramKey(rawName string) string {
 	return strings.ToLower(strings.Join(splitIdentWords(rawName), ""))
 }
 
+// nameStart returns where the name that ends at span[end] starts: the run of identifier and non-ASCII bytes.
+func nameStart(span string, end int) int {
+	for end > 0 && (span[end-1] >= utf8.RuneSelf || isIdentContByte(span[end-1])) {
+		end--
+	}
+	return end
+}
+
+// nonASCIINameErr refuses the annotated name span[start:end], which has a non-ASCII letter: a parameter when a
+// colon precedes it, else an output column (of type typ).
+func (p *stmtParser) nonASCIINameErr(span string, start, end int, typ string) error {
+	const rule = "a name with a type annotation must be an ASCII identifier (letters, digits and _)"
+	if start > 0 && span[start-1] == ':' {
+		return fmt.Errorf("statement %s: parameter %q: %s; rename it", p.spec.Name, span[start-1:end], rule)
+	}
+	return fmt.Errorf("statement %s: output column %q: %s; write an ASCII alias (AS name:%s)", p.spec.Name, span[start:end], rule, typ)
+}
+
+// declaredParam returns the parameter rawName refers to, if it is declared. Two spellings of one key (:userId and
+// :user_id) would be one Go parameter, so one value bound to what reads as two: refused.
+func (p *stmtParser) declaredParam(rawName string) (idx int, exists bool, err error) {
+	idx, exists = p.paramsByCanon[paramKey(rawName)]
+	if !exists {
+		return 0, false, nil
+	}
+	if first := p.cs.Params[idx]; first.RawName != rawName {
+		return 0, false, fmt.Errorf("statement %s: :%s and :%s are two spellings of the parameter %s; spell it the same way at every use, or give two values two names", p.spec.Name, first.RawName, rawName, first.ParamName)
+	}
+	return idx, true, nil
+}
+
 func (p *stmtParser) addOrGetParam(rawName string, kind paramKind, goType, elemGoType string, tuple *tupleStructDef, hasSort, desc, isArg bool) (int, error) {
-	canonKey := paramKey(rawName)
-	if idx, exists := p.paramsByCanon[canonKey]; exists {
+	idx, exists, err := p.declaredParam(rawName)
+	if err != nil {
+		return -1, err
+	}
+	if exists {
 		existing := &p.cs.Params[idx]
 		if existing.Kind != kind || existing.GoType != goType {
 			return -1, fmt.Errorf("statement %s: parameter %q redeclared with conflicting types (%s vs %s)", p.spec.Name, rawName, existing.GoType, goType)
@@ -1374,7 +1407,7 @@ func (p *stmtParser) addOrGetParam(rawName string, kind paramKind, goType, elemG
 	for slices.ContainsFunc(p.cs.Params, func(other paramDef) bool { return other.ParamName == paramName }) {
 		paramName += "Param"
 	}
-	idx := len(p.cs.Params)
+	idx = len(p.cs.Params)
 	p.cs.Params = append(p.cs.Params, paramDef{
 		RawName:    rawName,
 		FieldName:  fieldName,
@@ -1392,7 +1425,7 @@ func (p *stmtParser) addOrGetParam(rawName string, kind paramKind, goType, elemG
 	if p.inOptBlock {
 		p.cs.Params[idx].blockSet = 1 << p.currentBit
 	}
-	p.paramsByCanon[canonKey] = idx
+	p.paramsByCanon[paramKey(rawName)] = idx
 	return idx, nil
 }
 
@@ -1524,6 +1557,7 @@ func extractCurrentItemExpr(segments []string, curSeg string, itemSegIdx, itemBy
 func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) error {
 	var seg []byte
 	i := 0
+	lastQuoted := [2]int{-1, -1} // the bounds of the last quoted identifier read
 
 	emitSlot := func(s slotRef) {
 		if p.inProjection && !p.inOptBlock && s.Kind != genrt.SlotOptBlock && !p.projHasOptBlock {
@@ -1621,6 +1655,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		if end, kind, err := p.lx.token(span, i); err != nil {
 			return fmt.Errorf("statement %s: %w", p.spec.Name, err)
 		} else if kind != tokNone {
+			if kind == tokQuotedIdent {
+				lastQuoted = [2]int{i, end}
+			}
 			if kind == tokComment && p.lx.fam == lexMySQL && span[i] == '/' {
 				// An executable comment is SQL to the server: one statement there too, and SQL the gates' placement
 				// does not read (/*!80000 LIMIT 1 */, /*! AS new */). An optimizer hint (/*+ ... */) is not.
@@ -1789,6 +1826,26 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			continue
 		}
 
+		// Names in annotations are ASCII identifiers. Any other name before a colon is refused for what it is,
+		// never read as a shorter name (ñame:int64 as the column ame) or as the parameter after the colon
+		// (été:int64, :ñ:int64, "abc":int64 as :int64).
+		if ch == ':' && i > 0 && i+1 < len(span) && (isIdentStartByte(span[i+1]) || span[i+1] == '*' || span[i+1] == '[') &&
+			p.bracketDepth == 0 {
+			typ, next := "int64", i+1
+			if gt, n, ok := scanGoType(span, i+1); ok {
+				typ, next = gt, n
+			}
+			switch {
+			case span[i-1] >= utf8.RuneSelf:
+				return p.nonASCIINameErr(span, nameStart(span, i), i, typ)
+			case lastQuoted[1] != i:
+			case p.inProjection && p.parenDepth == 0 && p.bracketDepth == 0 && isEndOfProjectionItem(p.lx, span, next):
+				return fmt.Errorf("statement %s: output column %q: a quoted name cannot carry a type annotation; write an unquoted ASCII alias (AS name:%s)", p.spec.Name, span[lastQuoted[0]:i], typ)
+			default:
+				return fmt.Errorf("statement %s: %q:%s is not an output column (\"col:Type\" declares one only at the end of a top-level SELECT/RETURNING item, after an unquoted ASCII name)", p.spec.Name, span[lastQuoted[0]:i], typ)
+			}
+		}
+
 		// An annotated token is a parameter (":name:Type", or ":name" to repeat one) or an output column
 		// ("col:Type"). A plain word is copied through.
 		hasLeadingColon := false
@@ -1817,12 +1874,32 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			hasTypeColon := afterIdent < len(span) && span[afterIdent] == ':' &&
 				(afterIdent+1 >= len(span) || (span[afterIdent+1] != ':' && span[afterIdent+1] != '=')) &&
 				(hasLeadingColon || p.bracketDepth == 0)
+			switch {
+			case hasLeadingColon && afterIdent < len(span) && span[afterIdent] >= utf8.RuneSelf:
+				// :naïve: the parameter's name goes on past its ASCII part.
+				end := afterIdent
+				for end < len(span) && (span[end] >= utf8.RuneSelf || isIdentContByte(span[end])) {
+					end++
+				}
+				return p.nonASCIINameErr(span, identStart, end, "int64")
+			case !hasLeadingColon && hasTypeColon && i > 0 && span[i-1] >= utf8.RuneSelf:
+				// ñame:int64: the column's name starts before its ASCII part.
+				typ := "int64"
+				if gt, _, ok := scanGoType(span, afterIdent+1); ok {
+					typ = gt
+				}
+				return p.nonASCIINameErr(span, nameStart(span, i), afterIdent, typ)
+			}
 
 			if !hasTypeColon {
 				if hasLeadingColon {
 					// Repeat reference ":name" (optionally ":name ASC|DESC" for a slice) to a parameter
 					// declared earlier in the statement.
-					if existingIdx, exists := p.paramsByCanon[paramKey(ident)]; exists {
+					existingIdx, exists, err := p.declaredParam(ident)
+					if err != nil {
+						return err
+					}
+					if exists {
 						ep := p.cs.Params[existingIdx]
 						if ep.Kind != paramScalar && ep.Kind != paramSlice {
 							return fmt.Errorf("statement %s: parameter %q cannot be referenced again as :%s; only scalar and slice parameters can", p.spec.Name, ident, ident)
@@ -4941,7 +5018,20 @@ func emitPipelineTooLargeGuard(b *bytes.Buffer, cs *compiledStmt) {
 	coll := "len(p." + cs.Params[cs.BatchParamIdx].FieldName + ")"
 	limit := fmt.Sprintf("genrt.MaxRowsPerStatement(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\tif %s > %s && expandErr == nil {\n", coll, limit)
-	fmt.Fprintf(b, "\t\texpandErr = &sqlgen.CollectionTooLargeError{Statement: %q, Package: %q, Items: %s, Limit: %s, Pipeline: true}\n\t}\n", cs.Name, cs.Pkg, coll, limit)
+	fmt.Fprintf(b, "\t\texpandErr = %s\n\t}\n", tooLargeErr(cs, "\t\t", coll, limit, true))
+}
+
+// tooLargeErr is the literal of the *sqlgen.CollectionTooLargeError of cs, a field per line (indent is the
+// line's own).
+func tooLargeErr(cs *compiledStmt, indent, items, limit string, pipeline bool) string {
+	lit := fmt.Sprintf("&sqlgen.CollectionTooLargeError{\n%[1]s\tStatement: %[2]q,\n%[1]s\tPackage: %[3]q,\n%[1]s\tItems: %[4]s,\n%[1]s\tLimit: %[5]s,\n",
+		indent, cs.Name, cs.Pkg, items, limit)
+	if pipeline {
+		lit += indent + "\tPipeline: true,\n"
+	} else if cs.NotDecomposableWhy != "" {
+		lit += fmt.Sprintf("%s\tReason: %q,\n", indent, cs.NotDecomposableWhy)
+	}
+	return lit + indent + "}"
 }
 
 // emitTooLargeGuard emits, for a non-decomposable statement (which never chunks), the check that its
@@ -4951,13 +5041,9 @@ func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	if cs.Decomposable {
 		return
 	}
-	if cs.RefusedCall {
-		// One line: a quoted name may hold anything, and nothing of it may leave the comment.
-		fmt.Fprintf(b, "%s// Never split into chunks: %s.\n", indent, strings.Join(strings.Fields(cs.NotDecomposableWhy), " "))
-	}
 	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)
-	err := fmt.Sprintf("&sqlgen.CollectionTooLargeError{Statement: %q, Package: %q, Items: totalRows, Limit: %s}", cs.Name, cs.Pkg, limit)
+	err := tooLargeErr(cs, indent+"\t", "totalRows", limit, false)
 	if strings.HasPrefix(ret, "yield") {
 		fmt.Fprintf(b, "%s\t%s%s)\n%s\treturn\n", indent, ret, err, indent)
 	} else {
@@ -5009,6 +5095,25 @@ func emitSelectChunkedCollect(
 	b.WriteString("\treturn out, nil\n")
 }
 
+// emitChunkElems emits maxRows, the most elements of the collection one statement takes, and returns the expression
+// of the elements to split into chunks. A repeated element of an IN list or of the rows a VALUES list joins into an
+// UPDATE / DELETE changes nothing within one statement, but each chunk it lands in would match it again (an
+// increment applied twice, a row returned twice): so a collection that does not fit one statement loses its repeats
+// first (genrt.DistinctElems), and its chunks do what the one statement would. The rows of an INSERT are all inserted.
+func emitChunkElems(b *bytes.Buffer, cs *compiledStmt, indent string) string {
+	fmt.Fprintf(b, "%smaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", indent, cs.ScalarParamCnt, cs.BatchArity)
+	coll := cs.batchAccess()
+	if !cs.Decomposable || cs.batchIsValues() {
+		return coll
+	}
+	fmt.Fprintf(b, "%selems := %s\n", indent, coll)
+	fmt.Fprintf(b, "%sif totalRows > maxRows {\n", indent)
+	fmt.Fprintf(b, "%s\telems = genrt.DistinctElems(elems)\n", indent)
+	fmt.Fprintf(b, "%s\ttotalRows = len(elems)\n", indent)
+	fmt.Fprintf(b, "%s}\n", indent)
+	return "elems"
+}
+
 // emitChunkedRun emits what runs the chunks of a statement whose single collection parameter is split into
 // wire-safe chunks: global presort, chunk planning, a genrt.ChunkRun (all or nothing when there is more than one
 // chunk, in one network turn per group on a wire pool), and the loop over the chunks. emitChunkCall writes the call
@@ -5030,8 +5135,8 @@ func emitChunkedRun(
 	emitTooLargeGuard(b, cs, "\t", "return nil, ")
 	emitArgsInit(b, cs, "\t", paramsStructName)
 	emitChunkedMaskCheck(b, cs, "\t", "return nil, err")
+	collAccess = emitChunkElems(b, cs, "\t")
 	emitBatchGlobalPresortSetup(b, cs, "\t", collAccess)
-	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p%s)\n", cs.Name, cs.padArg("maxRows"))
 	b.WriteString("\tshapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)\n")
 	fmt.Fprintf(b, "\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)
@@ -5183,6 +5288,10 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	emitArgsInit(b, cs, "\t", paramsStructName)
 	emitChunkedMaskCheck(b, cs, "\t", "return nil, err") // before a transaction is begun
 	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
+	if cs.Decomposable && !cs.batchIsValues() {
+		// The rows the Seq below chunks: without the repeats it drops (emitChunkElems), which may fit one statement.
+		fmt.Fprintf(b, "\tif totalRows > maxRows {\n\t\ttotalRows = len(genrt.DistinctElems(%s))\n\t}\n", collAccess)
+	}
 	fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p%s)\n", cs.Name, cs.padArg("maxRows"))
 	// isFirstChunk false: this call only decides whether an implicit transaction is needed (the size does not
 	// depend on it); the iterator collected below plans and counts the first chunk, so the size is counted once.
@@ -5237,8 +5346,8 @@ func emitManyChunkedSeq(
 	emitTooLargeGuard(b, cs, "\t\t", "yield(zero, ")
 	emitArgsInit(b, cs, "\t\t", paramsStructName)
 	emitChunkedMaskCheck(b, cs, "\t\t", "yield(zero, err)\n\t\t\treturn")
+	collAccess = emitChunkElems(b, cs, "\t\t")
 	emitBatchGlobalPresortSetup(b, cs, "\t\t", collAccess)
-	fmt.Fprintf(b, "\t\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "\t\t_, colMask, flagMask, _ := compute%sKey(p%s)\n", cs.Name, cs.padArg("maxRows"))
 	b.WriteString("\t\tshapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)\n")
 	fmt.Fprintf(b, "\t\tfirstChunk := q.cache.PlanBatchChunk(desc%s.StmtID, colMask, flagMask, totalRows, maxRows, true)\n", cs.Name)

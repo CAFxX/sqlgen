@@ -478,7 +478,13 @@ func (pl *Pipeline) TmInsRows(rows []TmRow) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsRowsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "TmInsRows", Package: "typq", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "TmInsRows",
+			Package:   "typq",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 23),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -660,7 +666,13 @@ func (pl *Pipeline) TmInsRowsAll(rows []TmRowAll) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsRowsAllParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "TmInsRowsAll", Package: "typq", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 23), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "TmInsRowsAll",
+			Package:   "typq",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 23),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -3615,7 +3627,13 @@ func (pl *Pipeline) FrIns(rows []FrRow) *sqlgen.ExecFuture {
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFrInsParams(argBuf, sqlDialect, p)
 	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{Statement: "FrIns", Package: "typq", Items: len(p.Rows), Limit: genrt.MaxRowsPerStatement(sqlDialect, 0, 2), Pipeline: true}
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "FrIns",
+			Package:   "typq",
+			Items:     len(p.Rows),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
+			Pipeline:  true,
+		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)

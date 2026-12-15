@@ -268,6 +268,7 @@ func DBPipelineTx(ctx context.Context, d *DB, opts []TxOption, build func(*Pipel
 func DBStats(d *DB) CacheStats
 func DefaultRetryPolicy() TxRetryPolicy
 func Desc(colIdx uint8) uint8
+func DistinctElems[T any](s []T) []T
 func EmptySliceError(stmt, field string) error
 func EncodeOrderKey(orderSpec Order, hasSeek bool) uint64
 func EvalCond(c *PipelineCond) bool
@@ -392,6 +393,7 @@ type CollectionTooLargeError struct {
 	Statement	string
 	Package		string
 	Items, Limit	int
+	Reason		string
 	Pipeline	bool
 }
 type CommitError struct{ Err error }
