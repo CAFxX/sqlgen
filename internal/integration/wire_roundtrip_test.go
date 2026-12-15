@@ -103,10 +103,10 @@ func countingDBWithRTT(t testing.TB, dsn string, wire bool, rtt time.Duration, s
 // the two a call may hold at once (its transaction's, and the one a statement is prepared on), counting what the
 // test holds already, so that no measurement includes connection establishment (startup, authentication).
 //
-// It then takes those connections again without using them: when the statement's write was slow (a stalled CPU),
-// pgx left its background reader blocked on the socket, and pgxwire's check of a reused connection pings to end it
-// (pgconn.SyncConn, liveness.go). That check returns only once the reader stopped, so the ping, which belongs to
-// the warm-up, is paid here rather than by fn.
+// It then takes those connections again without using them, until that costs no turn: when the last write was slow
+// (a stalled CPU), pgx left its background reader blocked on the socket, and pgxwire's check of a reused connection
+// pings to end it (pgconn.SyncConn, liveness.go). That check returns only once the reader stopped, so the ping, which
+// belongs to whatever wrote last, is paid here rather than by fn.
 func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -138,7 +138,15 @@ func measure(t testing.TB, db *sql.DB, turns *atomic.Int64, fn func()) int64 {
 			t.Fatal(err)
 		}
 	})
-	cycle(func(*sql.Conn) {})
+	for settled := 0; ; settled++ { // until a cycle costs nothing: the ping that ends a reader may be slow too
+		if settled == 4 {
+			t.Fatal("measure: every hand-out of the warmed connections costs a turn")
+		}
+		before := turns.Load()
+		if cycle(func(*sql.Conn) {}); turns.Load() == before {
+			break
+		}
+	}
 	if db.Stats().MaxIdleClosed != st.MaxIdleClosed {
 		t.Fatal("measure: the pool does not keep the connections it warmed: SetMaxIdleConns(2)")
 	}

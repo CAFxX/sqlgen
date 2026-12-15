@@ -35,8 +35,8 @@ func (k *kv) run(ctx context.Context, db *sql.DB, tc *genrt.TxStmtCache, build f
 	return p.Flush()
 }
 
-// The network turns of a transaction per shape, counted as the writes on the connection: the BEGIN costs none of its
-// own, and a transaction that sends nothing costs nothing, its COMMIT or ROLLBACK included.
+// The network turns of a transaction per shape, counted as the writes on the settled connection (settle): the BEGIN
+// costs none of its own, and a transaction that sends nothing costs nothing, its COMMIT or ROLLBACK included.
 func TestTransactionTurns(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
@@ -120,6 +120,7 @@ func TestTransactionTurns(t *testing.T) {
 		for _, s := range shapes {
 			var got [2]int64
 			for i := range got { // first-seen and warm alike
+				n.settle(t, ctx, db)
 				before := n.all.Load()
 				if err := s.call(); !errors.Is(err, s.err) || (s.err == nil) != (err == nil) {
 					t.Fatalf("%s: %v, want %v", s.name, err, s.err)
@@ -131,6 +132,47 @@ func TestTransactionTurns(t *testing.T) {
 			}
 		}
 		poolIdle(t, db)
+	})
+}
+
+// A COMMIT whose write pgx found slow leaves pgx's background reader blocked on the socket, and the next hand-out's
+// check pings to end it (liveness.go): one turn, which is not the next transaction's. settle pays it, so a
+// measurement after it counts only its call (TestTransactionTurns once saw [3 2] for a first-seen InTx{Run}).
+func TestSettlePaysTheSyncAfterASlowCommit(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e testEngine, shared, _ *sql.DB) {
+		ctx := ctxT(t)
+		db, n := onePool(t, e, 0)
+		k := hotKV(t, shared, 256)
+		write := func(stallCommit bool) error {
+			return inTx(ctx, db, nil, func(tc *genrt.TxStmtCache) error {
+				if err := k.seqUpd(ctx, db, tc, 1, 2); err != nil {
+					return err
+				}
+				if stallCommit {
+					n.stallNextWrite()
+				}
+				return nil
+			})
+		}
+		if err := write(true); err != nil {
+			t.Fatal(err)
+		}
+		if !n.stalled() {
+			t.Fatal("the COMMIT was not held until pgx's background reader blocked")
+		}
+		before := n.all.Load()
+		n.settle(t, ctx, db)
+		if paid := n.all.Load() - before; paid != 1 {
+			t.Fatalf("settling after a slow COMMIT: %d turns, want 1 (the ping)", paid)
+		}
+		before = n.all.Load()
+		if err := write(false); err != nil {
+			t.Fatal(err)
+		}
+		if got := n.all.Load() - before; got != 2 {
+			t.Fatalf("InTx{write} after a slow COMMIT: %d turns, want 2", got)
+		}
 	})
 }
 
@@ -461,6 +503,7 @@ func TestContextEndsBeforeTheFirstStatement(t *testing.T) {
 		ctx := ctxT(t)
 		db, n := onePool(t, e, 0)
 		k := hotKV(t, shared, 256)
+		n.settle(t, ctx, db)
 		before := n.all.Load()
 		short, cancel := context.WithCancel(ctx)
 		err := inTx(short, db, nil, func(tc *genrt.TxStmtCache) error {
