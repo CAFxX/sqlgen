@@ -34,7 +34,7 @@
 4 genrt/one_rows_test.go
 11 genrt/order_max_test.go
 3 genrt/own_errors_test.go
-15 genrt/param_types_test.go
+12 genrt/param_types_test.go
 6 genrt/pipeline_noop_test.go
 5 genrt/retry_never_test.go
 19 genrt/rows_read_test.go
@@ -108,7 +108,7 @@
 5 internal/integration/fuzz_more_test.go
 1 internal/integration/fuzz_oracle_test.go
 12 internal/integration/fuzz_test.go
-8 internal/integration/handle_test.go
+7 internal/integration/handle_test.go
 2 internal/integration/keyset_join_test.go
 3 internal/integration/keyset_ksmd_test.go
 3 internal/integration/keyset_ksmy_test.go

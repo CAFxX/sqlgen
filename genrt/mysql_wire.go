@@ -401,8 +401,6 @@ type mysqlCursor struct {
 	// scope is the condition under which the operation runs as far as the Try blocks around it say
 	// (mysqlScope), "" outside every block.
 	scope string
-	// gated: writeGates wrote the gates into the statement.
-	gated bool
 	// keepResultSet: the statement is a DELETE ... RETURNING. MariaDB answers one whose WHERE is constantly
 	// false ("Impossible WHERE": a closed gate is a constant, @sqlgen_c1=1) with a bare OK packet and no
 	// (empty) result set, which would shift every later result set of the batch. A gate that the
@@ -431,7 +429,6 @@ func (m *mysqlCursor) writeArg(b *strings.Builder, idx int) {
 }
 
 func (m *mysqlCursor) writeGates(b *strings.Builder, gates []BranchGate, numBuf []byte) {
-	m.gated = true
 	if m.keepResultSet && (m.failGate || m.scope != "" || len(gates) > 0) {
 		b.WriteByte('(')
 		defer b.WriteString(" OR RAND()<0)")

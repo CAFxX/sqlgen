@@ -26,7 +26,8 @@ var (
 	modelOne = &QueryDescriptor{Name: "One", StmtID: 202, StmtVerb: VerbSelect,
 		Segments: []string{"SELECT id ", "FROM t WHERE id = ", ""}, Slots: []Slot{{Kind: SlotColPreds}, {Kind: SlotScalar}}}
 	modelExec = &QueryDescriptor{Name: "Exec", StmtID: 203, StmtVerb: VerbUpdate,
-		Segments: []string{"UPDATE t SET a = ", ""}, Slots: []Slot{{Kind: SlotScalar}}}
+		Segments: []string{"UPDATE t SET a = ", "", ""},
+		Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotBranchGuardWhere}}}
 )
 
 // modelCond is a condition as the test built it, next to the PipelineCond the runtime was given.

@@ -167,13 +167,11 @@ func TestRealEngineTryBlocks(t *testing.T) {
 			if !wire {
 				continue
 			}
-			// pgxwire: every run of every use (tryProgram, then refusedInABlock). mysqlwire: none: it runs blocks
-			// sequentially in a transaction the caller began (FallbackTry), and in one of its own the fixture's
-			// hand-written statements have no place for the gates its blocks need (FallbackStatement; the generated
-			// ones do: the differential fuzz and the turn counts run them).
+			// pgxwire: every run of every use (tryProgram, then refusedInABlock). mysqlwire: the runs in a transaction
+			// of its own; it runs blocks sequentially in a transaction the caller began (FallbackTry).
 			runs, tried := uint64(2*len(tryUses)), st.FallbackReasons[sqlgen.FallbackTry]
-			if e.isPG() && (st.WirePipelines != runs || tried != 0) || !e.isPG() && (st.WirePipelines != 0 ||
-				tried == 0 || tried+st.FallbackReasons[sqlgen.FallbackStatement] != runs) {
+			if e.isPG() && (st.WirePipelines != runs || tried != 0) || !e.isPG() && (st.WirePipelines == 0 ||
+				tried == 0 || tried+st.WirePipelines != runs) {
 				t.Errorf("wire: %d pipelines with blocks took the wire path, %d fell back for them (%v)", st.WirePipelines, tried, st.FallbackReasons)
 			}
 			f.tryRoundTrips(t, e, admin, db, turns, 5000)
@@ -222,12 +220,11 @@ func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// sequentially: BEGIN, insert, SAVEPOINT, insert, SAVEPOINT, insert, ROLLBACK TO, COMMIT (no RELEASE is sent,
-	// the COMMIT covers them); mysqlwire runs these sequentially too, its blocks needing gates the fixture's
-	// statements have no place for (wire_my_roundtrip_test.go counts its blocks' round trips)
-	want := int64(8)
-	if e.isPG() {
-		want = 1
+	// one batch; on MySQL (not MariaDB or TiDB) mysqlwire takes a second turn for the block that ends in
+	// Abort(nil) (bug-hunt backlog H12)
+	want := int64(1)
+	if e.family == famMySQL {
+		want = 2
 	}
 	if cost != want {
 		t.Errorf("a pipeline with two blocks: %d network round trips, want %d", cost, want)
@@ -235,16 +232,10 @@ func (f nestedFixture) tryRoundTrips(t *testing.T, e engine, admin, db *sql.DB, 
 	required := sqlgen.Open(db, sqlgen.WithWire(sqlgen.WireRequired))
 	t.Cleanup(func() { _ = required.Close() })
 	cost = measure(t, db, turns, func() { err = required.Pipeline(ctx, program(base+20)) })
-	rows := []int{base, base + 1, base + 10, base + 11}
-	switch {
-	case e.isPG():
-		if err != nil || cost != 1 {
-			t.Errorf("WireRequired: %v after %d round trips", err, cost)
-		}
-		rows = append(rows, base+20, base+21)
-	case !errors.Is(err, sqlgen.ErrWireNotApplicable) || cost != 0:
+	if err != nil || cost != want {
 		t.Errorf("WireRequired: %v after %d round trips", err, cost)
 	}
+	rows := []int{base, base + 1, base + 10, base + 11, base + 20, base + 21}
 	if got := f.ids(t, admin, base, base+29); !slices.Equal(got, rows) {
 		t.Errorf("rows %v, want %v", got, rows)
 	}

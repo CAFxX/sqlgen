@@ -917,6 +917,7 @@ var descTmInsSelect = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Package:   "typq",
 	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "INSERT INTO sg_tm SELECT $1, ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src",
+	Ungatable: genrt.UngatableInsertRows,
 	Segments:  []string{"INSERT INTO sg_tm SELECT ", ", ts, tstz, d, u, n, i2, i4, i8, f4, f8, t, vc, c, b, j, jb, bo, e, dm, ia, ta, iv FROM sg_tm_src"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -981,12 +982,12 @@ type paramsTmInsDefault struct {
 }
 
 var descTmInsDefault = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:            "TmInsDefault",
-	Package:         "typq",
-	StmtVerb:        genrt.VerbInsert,
-	StaticSQL:       "INSERT INTO sg_tm (k, ts) VALUES ($1, DEFAULT)",
-	UngatableValues: true,
-	Segments:        []string{"INSERT INTO sg_tm (k, ts) ", "", ", DEFAULT", ""},
+	Name:      "TmInsDefault",
+	Package:   "typq",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_tm (k, ts) VALUES ($1, DEFAULT)",
+	Ungatable: genrt.UngatableInsertValue,
+	Segments:  []string{"INSERT INTO sg_tm (k, ts) ", "", ", DEFAULT", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertValuesOpen},
 		{Kind: genrt.SlotScalar},
@@ -4332,6 +4333,7 @@ var descScSetTimeout = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	Name:      "ScSetTimeout",
 	Package:   "typq",
 	StaticSQL: "SET statement_timeout = 60000",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"SET statement_timeout = 60000"},
 })
 
@@ -4390,6 +4392,7 @@ var descScSetLocal = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScSetLocal",
 	Package:   "typq",
 	StaticSQL: "SET LOCAL application_name = 'sg_sc'",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"SET LOCAL application_name = 'sg_sc'"},
 })
 
@@ -4563,6 +4566,7 @@ var descScLock = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScLock",
 	Package:   "typq",
 	StaticSQL: "LOCK TABLE sg_sc IN ROW EXCLUSIVE MODE",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"LOCK TABLE sg_sc IN ROW EXCLUSIVE MODE"},
 })
 
@@ -4621,6 +4625,7 @@ var descScTruncate = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScTruncate",
 	Package:   "typq",
 	StaticSQL: "TRUNCATE sg_sc",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"TRUNCATE sg_sc"},
 })
 
@@ -4679,6 +4684,7 @@ var descScNotify = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScNotify",
 	Package:   "typq",
 	StaticSQL: "NOTIFY sg_sc_chan",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"NOTIFY sg_sc_chan"},
 })
 
@@ -4737,6 +4743,7 @@ var descScSetConstraints = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescr
 	Name:      "ScSetConstraints",
 	Package:   "typq",
 	StaticSQL: "SET CONSTRAINTS ALL DEFERRED",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"SET CONSTRAINTS ALL DEFERRED"},
 })
 
@@ -4795,6 +4802,7 @@ var descScAnalyze = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScAnalyze",
 	Package:   "typq",
 	StaticSQL: "ANALYZE sg_sc",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"ANALYZE sg_sc"},
 })
 
@@ -4853,6 +4861,7 @@ var descScComment = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScComment",
 	Package:   "typq",
 	StaticSQL: "COMMENT ON TABLE sg_sc IS 'x'",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"COMMENT ON TABLE sg_sc IS 'x'"},
 })
 
@@ -4911,6 +4920,7 @@ var descScCreateIndex = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	Name:      "ScCreateIndex",
 	Package:   "typq",
 	StaticSQL: "CREATE INDEX IF NOT EXISTS sg_sc_v ON sg_sc (v)",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"CREATE INDEX IF NOT EXISTS sg_sc_v ON sg_sc (v)"},
 })
 
@@ -4968,13 +4978,9 @@ type paramsScCreate struct {
 var descScCreate = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScCreate",
 	Package:   "typq",
-	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v",
-	Segments:  []string{"CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v", "", ""},
-	Slots: []genrt.Slot{
-		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotSelectGuardHaving},
-	},
+	Ungatable: genrt.UngatableStatement,
+	Segments:  []string{"CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v"},
 })
 
 func expandScCreateParams(dst *[]any, dialect genrt.Dialect, p paramsScCreate) error {
@@ -5031,13 +5037,9 @@ type paramsScCommentedCreate struct {
 var descScCommentedCreate = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScCommentedCreate",
 	Package:   "typq",
-	StmtVerb:  genrt.VerbSelect,
 	StaticSQL: "/* a comment */ CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v",
-	Segments:  []string{"/* a comment */ CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v", "", ""},
-	Slots: []genrt.Slot{
-		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotSelectGuardHaving},
-	},
+	Ungatable: genrt.UngatableStatement,
+	Segments:  []string{"/* a comment */ CREATE TEMP TABLE sg_sc ON COMMIT DROP AS SELECT 1::int8 AS id, 0.5::float8 AS v"},
 })
 
 func expandScCommentedCreateParams(dst *[]any, dialect genrt.Dialect, p paramsScCommentedCreate) error {
@@ -5098,6 +5100,7 @@ var descScInsCte = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:   "typq",
 	StmtVerb:  genrt.VerbInsert,
 	StaticSQL: "WITH s AS (SELECT 1) INSERT INTO sg_sc (id, v) SELECT $1, $2",
+	Ungatable: genrt.UngatableInsertRows,
 	Segments:  []string{"WITH s AS (SELECT 1) INSERT INTO sg_sc (id, v) SELECT ", ", ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -5556,6 +5559,7 @@ var descScSetLocalSearchPath = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryD
 	Name:      "ScSetLocalSearchPath",
 	Package:   "typq",
 	StaticSQL: "SET LOCAL search_path TO sg_other, public",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"SET LOCAL search_path TO sg_other, public"},
 })
 
@@ -5614,6 +5618,7 @@ var descScSetLocalEscaped = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDesc
 	Name:      "ScSetLocalEscaped",
 	Package:   "typq",
 	StaticSQL: "SET LOCAL U&\"search\\005fpath\" TO sg_other, public",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"SET LOCAL U&\"search\\005fpath\" TO sg_other, public"},
 })
 
@@ -5672,6 +5677,7 @@ var descScSetLocalFormFeed = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDes
 	Name:      "ScSetLocalFormFeed",
 	Package:   "typq",
 	StaticSQL: "SET LOCAL\fsearch_path TO sg_other, public",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"SET LOCAL\fsearch_path TO sg_other, public"},
 })
 
@@ -5730,6 +5736,7 @@ var descScCommit = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "ScCommit",
 	Package:   "typq",
 	StaticSQL: "COMMIT",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"COMMIT"},
 })
 
@@ -5788,6 +5795,7 @@ var descScSavepoint = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Name:      "ScSavepoint",
 	Package:   "typq",
 	StaticSQL: "SAVEPOINT sg_sp",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"SAVEPOINT sg_sp"},
 })
 
@@ -5846,6 +5854,7 @@ var descScRollbackTo = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	Name:      "ScRollbackTo",
 	Package:   "typq",
 	StaticSQL: "ROLLBACK TO SAVEPOINT sg_sp",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"ROLLBACK TO SAVEPOINT sg_sp"},
 })
 
@@ -5904,6 +5913,7 @@ var descScCreateTemp = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	Name:      "ScCreateTemp",
 	Package:   "typq",
 	StaticSQL: "CREATE TEMP TABLE sg_sc (id int8, v real) ON COMMIT DROP",
+	Ungatable: genrt.UngatableStatement,
 	Segments:  []string{"CREATE TEMP TABLE sg_sc (id int8, v real) ON COMMIT DROP"},
 })
 

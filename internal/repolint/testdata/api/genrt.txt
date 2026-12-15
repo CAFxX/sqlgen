@@ -29,6 +29,17 @@ const (
 	NumFallbackReasons
 )
 const (
+	GateOK	Ungatable	= iota
+	UngatableStatement
+	UngatableInsertRows
+	UngatableInsertValue
+	UngatableInsertTail
+	UngatableClauseInBlock
+	UngatableDataModCTE
+	UngatableExecutableComment
+	UngatableSelectInto
+)
+const (
 	MaxChunksPerRoundTrip	= 16
 	MaxBatchBytes		= 4 << 20
 	StreamBatchRows		= 4096
@@ -233,6 +244,7 @@ func (t *Try[P]) RolledBack() PipelineCond
 func (t *TurnCounter) Conn(c net.Conn) net.Conn
 func (tc *TxStmtCache) Close() error
 func (tc *TxStmtCache) Tx() *sql.Tx
+func (u Ungatable) String() string
 func AcquireArgsCap(minCap int) *[]any
 func AcquireIndices(n int) *[]int
 func AddResult(r *BatchExecResult, res sql.Result)
@@ -474,7 +486,7 @@ type QueryDescriptor struct {
 	StmtID				uint32
 	StmtVerb			StmtVerb
 	StaticSQL			string
-	UngatableValues			bool
+	Ungatable			Ungatable
 	Segments			[]string
 	Slots				[]Slot
 	SelectColExprs			[]string
@@ -581,6 +593,7 @@ type TxRetryPolicy struct {
 	MaxDelay	time.Duration
 }
 type TxStmtCache struct{}
+type Ungatable uint8
 type ValRec struct {
 	ID		int
 	Col, Expr	string

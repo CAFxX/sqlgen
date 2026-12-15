@@ -11,11 +11,12 @@ import (
 // (PostgreSQL accepts such a WITH only at the top level of a statement): the wrapper hoists the statement's
 // CTE list, and a statement that cannot be hoisted or gated runs sequentially instead.
 
-// withDesc builds a statement "WITH ins AS (INSERT INTO a (id) VALUES (<arg>) RETURNING id)<sep><main>".
+// withDesc builds a statement "WITH ins AS (INSERT INTO a (id) VALUES (<arg>) RETURNING id)<sep><main>", classified
+// as the generator classifies it.
 func withDesc(verb StmtVerb, main string, returning bool) *QueryDescriptor {
 	cteTail := ") RETURNING id)"
 	return &QueryDescriptor{
-		StmtVerb: verb, HasReturning: returning, DataModCTE: true,
+		StmtVerb: verb, HasReturning: returning, DataModCTE: true, Ungatable: UngatableDataModCTE,
 		HoistWith: true, WithSeg: 1, WithEnd: len(cteTail), WithMain: len(cteTail) + 1,
 		Segments: []string{"WITH ins AS (INSERT INTO a (id) VALUES (", cteTail + "\n" + main},
 		Slots:    []Slot{{Kind: SlotScalar}},
@@ -90,7 +91,7 @@ func TestDataModifyingWithThatCannotBeHoistedOrGatedRunsSequentially(t *testing.
 	}
 	// a read-only WITH keeps its nested form, gated or not
 	ro := withDesc(VerbSelect, "SELECT id FROM ins", false)
-	ro.DataModCTE, ro.HoistWith = false, false
+	ro.DataModCTE, ro.HoistWith, ro.Ungatable = false, false, GateOK
 	if sql := renderPipelineOp(t, DialectDollar, ro, RenderInput{}, OpDecorators{AssertRows: two}); !strings.Contains(sql, "WITH _sqlgen_op AS (WITH ins AS (") {
 		t.Errorf("a read-only WITH changed shape:\n%s", sql)
 	}

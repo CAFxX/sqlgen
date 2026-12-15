@@ -26,8 +26,9 @@ var (
 		Segments: []string{"INSERT INTO lines (order_id, sku, qty) ", "", ", ", ", ", "", ""},
 		Slots:    []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}}}
 	fwdUpdate = &QueryDescriptor{Name: "Touch", StmtID: 106, StmtVerb: VerbUpdate,
-		Segments: []string{"UPDATE orders SET a = ", ", b = ", " WHERE id = ", ""},
-		Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotScalar}}}
+		Segments: []string{"UPDATE orders SET a = ", ", b = ", " WHERE ", "id = ", "", ""},
+		Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotBranchGuardOpen}, {Kind: SlotScalar},
+			{Kind: SlotBranchGuardClose}}}
 )
 
 func fwdPipeline(d Engine) *Pipeline {

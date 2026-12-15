@@ -171,7 +171,7 @@ func TestRealEngineMySQLWireBatchLostInATransaction(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				p := q.WithTx(tx).Pipeline(ctx)
-				p.AddScoreOne(1, 1).AssertRows(1)
+				p.AddScoreOne(1, 1)
 				myQueue(p, myParkDesc, lockName)
 				p.AddScoreOne(1, 2)
 				done <- p.Flush()

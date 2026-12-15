@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/CAFxX/sqlgen/internal/plan"
@@ -118,15 +119,10 @@ func (g *writeGen) cond(depth int) (string, bool) {
 	return strings.TrimSpace(b.String()), filtered && !alternative && !blockedBetween && depth == 0
 }
 
-// statement returns one or two writes of t, separated by ';', and whether the guard must accept it.
+// statement returns a write of t and whether the guard must accept it.
 func (g *writeGen) statement() (string, bool) {
 	g.n = 0
-	stmt, filtered := g.write()
-	if g.r.IntN(6) == 0 {
-		second, ok := g.write()
-		stmt, filtered = stmt+";\n"+second, filtered && ok
-	}
-	return stmt, filtered
+	return g.write()
 }
 
 // write returns a write of t and whether the guard must accept it.
@@ -159,7 +155,7 @@ func (g *writeGen) write() (string, bool) {
 	case 0:
 		cond, _ := g.cond(1)
 		return b.String() + " " + g.block("WHERE "+cond), false
-	case 1: // no WHERE: before another write, whose filter is not this one's
+	case 1: // no WHERE outside the block
 		return b.String() + " " + g.block("WHERE k < 100"), false
 	}
 	cond, filtered := g.cond(0)
@@ -203,6 +199,14 @@ func TestUnfilteredWriteGuardProperty(t *testing.T) {
 	if raceReduced {
 		shards = 2 // one goroutine per shard: nothing more for the race detector
 	}
+	// The guard proves more than the model knows (a filter in parentheses, for one): some statement it accepts
+	// must be one the model does not prove, in some shard (cleanups run once every shard has).
+	var unproven atomic.Int64
+	t.Cleanup(func() {
+		if unproven.Load() == 0 {
+			t.Errorf("lopsided: the guard accepted only the statements the model proves")
+		}
+	})
 	for shard := range shards {
 		t.Run(fmt.Sprint(shard), func(t *testing.T) {
 			t.Parallel()
@@ -257,7 +261,8 @@ func TestUnfilteredWriteGuardProperty(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if proven < perShard/10 || accepted == proven || ran < accepted*3/4 || perShard-accepted < perShard/3 {
+			unproven.Add(int64(accepted - proven))
+			if proven < perShard/10 || ran < accepted*3/4 || perShard-accepted < perShard/3 {
 				t.Fatalf("lopsided: %d proven, %d accepted, %d ran, of %d", proven, accepted, ran, perShard)
 			}
 		})

@@ -7315,10 +7315,11 @@ func newParamsImportFwdOrders(p paramsImportFwdOrders, opts []ImportFwdOrdersOpt
 }
 
 var descImportFwdOrders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "ImportFwdOrders",
-	Package:  "gen_test",
-	StmtVerb: genrt.VerbInsert,
-	Segments: []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\n", ""},
+	Name:      "ImportFwdOrders",
+	Package:   "gen_test",
+	StmtVerb:  genrt.VerbInsert,
+	Ungatable: genrt.UngatableInsertTail,
+	Segments:  []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\n", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertTupleValuesOpen},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
@@ -7519,6 +7520,7 @@ var descImportFwdOrderIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDesc
 	Package:      "gen_test",
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
+	Ungatable:    genrt.UngatableInsertTail,
 	Segments:     []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\n", "\nRETURNING id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertTupleValuesOpen},
@@ -7832,6 +7834,7 @@ var descImportFwdOrderPairs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDe
 	Package:      "gen_test",
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
+	Ungatable:    genrt.UngatableInsertTail,
 	Segments:     []string{"INSERT INTO fwd_orders (customer, total) ", "", "", "\n", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertTupleValuesOpen},
@@ -8322,6 +8325,7 @@ var descImportFwdOrdersKeeping = genrt.RegisterDescriptor(sqlEngine, &genrt.Quer
 	Package:      "gen_test",
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
+	Ungatable:    genrt.UngatableInsertTail,
 	Segments:     []string{"INSERT INTO fwd_orders (id, customer, total) ", "", "", "\n", "\nRETURNING id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertTupleValuesOpen},
