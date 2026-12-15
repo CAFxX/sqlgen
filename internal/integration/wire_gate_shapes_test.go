@@ -3,17 +3,19 @@ package integration
 // Write shapes inside an If arm (taken and not) and after a failed assertion: the single-round-trip path must
 // give the outcome of the sequential one (error, table, futures), and a write whose gate is false must change
 // nothing. A shape whose gates have a sound place in the statement runs gated in the batch; any other runs
-// sequentially, counted as FallbackStatement (gatemy / gatepg sqlgen.yaml list the shapes).
+// sequentially, counted as FallbackStatement (gatemy / gatepg sqlgen.yaml list the shapes and which they are).
 
 import (
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/integration/gatemy"
 	"github.com/CAFxX/sqlgen/internal/integration/gatepg"
 )
@@ -45,74 +47,85 @@ var gateModes = []gateMode{
 	{name: "after failed assertion in caller tx", assert: true, inTx: true, unchange: true},
 }
 
-func execReport(f *sqlgen.ExecFuture) func() string {
-	return func() string { n, err := f.RowsAffected(); return fmt.Sprintf("%d|%v", n, err != nil) }
-}
-
-func sliceReport[T any](f *sqlgen.SliceFuture[T]) func() string {
-	return func() string { v, err := f.Get(); return fmt.Sprintf("%v|%v", v, err != nil) }
-}
-
-func rowReport[T any](f *sqlgen.RowFuture[T]) func() string {
-	return func() string { v, err := f.Get(); return fmt.Sprintf("%v|%v", v, err != nil) }
-}
-
 func my(p *sqlgen.Pipeline) *gatemy.Pipeline { return gatemy.WrapPipeline(p) }
 func pg(p *sqlgen.Pipeline) *gatepg.Pipeline { return gatepg.WrapPipeline(p) }
 
-var gateShapesMy = []gateShape{
-	{"insert values", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).InsValues(4)) }},
-	{"insert ignore", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).InsIgnore(1)) }},
-	{"insert rows", false, func(p *sqlgen.Pipeline) func() string {
-		return execReport(my(p).InsRows([]gatemy.GateRow{{ID: 4, N: 1}, {ID: 5, N: 2}}))
-	}},
-	{"upsert", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).UpsertPlain(1)) }},
-	{"upsert VALUES()", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).UpsertValuesFn(1)) }},
-	{"upsert row alias", true, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).UpsertRowAlias(1)) }},
-	{"upsert rows", false, func(p *sqlgen.Pipeline) func() string {
-		return execReport(my(p).UpsertRows([]gatemy.GateRow{{ID: 1, N: 1}, {ID: 5, N: 2}}))
-	}},
-	{"insert select", true, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).InsSelect(1)) }},
-	{"insert set", true, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).InsSet(4)) }},
-	{"replace values", true, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).RepValues(1)) }},
-	{"replace set", true, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).RepSet(1)) }},
-	{"replace select", true, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).RepSelect(1)) }},
-	{"update where", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).UpdWhere(1)) }},
-	{"update all", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).UpdAll()) }},
-	{"update limit", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).UpdLimit()) }},
-	{"update where order limit", false, func(p *sqlgen.Pipeline) func() string {
-		return execReport(my(p).UpdWhereOrderLimit(2))
-	}},
-	{"delete order limit", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).DelOrderLimit()) }},
-	{"delete where limit", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).DelWhereLimit(2)) }},
-	{"update join", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).UpdJoin(1)) }},
-	{"delete join", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).DelJoin(2)) }},
-	{"update with cte", false, func(p *sqlgen.Pipeline) func() string { return execReport(my(p).UpdCTE(2)) }},
+// gateCorpus reads the shapes of a corpus (gatemy / gatepg sqlgen.yaml): every statement but GetN, queued through
+// its generated method on wrap(p), an int64 parameter given arg and a []GateRow the rows {arg, 1}, {5, 2}. Its doc
+// says "gated" or "sequential" (fallback), and "arg=N" (default 1).
+func gateCorpus(t *testing.T, file string, wrap func(*sqlgen.Pipeline) any) []gateShape {
+	t.Helper()
+	var shapes []gateShape
+	for _, st := range parseConfig(t, file).Statements {
+		if st.Name == "GetN" {
+			continue
+		}
+		words := strings.Fields(st.Doc)
+		if len(words) == 0 || words[0] != "gated" && words[0] != "sequential" {
+			t.Fatalf("%s: %s: doc %q does not start with gated or sequential", file, st.Name, st.Doc)
+		}
+		arg := int64(1)
+		for _, w := range words[1:] {
+			if _, err := fmt.Sscanf(w, "arg=%d", &arg); err != nil {
+				t.Fatalf("%s: %s: doc %q: %v", file, st.Name, st.Doc, err)
+			}
+		}
+		name := st.Name
+		shapes = append(shapes, gateShape{name, words[0] == "sequential", func(p *sqlgen.Pipeline) func() string {
+			m := reflect.ValueOf(wrap(p)).MethodByName(name)
+			nIn := m.Type().NumIn()
+			if m.Type().IsVariadic() {
+				nIn-- // the optional columns of a RETURNING: all of them
+			}
+			in := make([]reflect.Value, nIn)
+			for i := range in {
+				switch typ := m.Type().In(i); typ.Kind() {
+				case reflect.Int64:
+					in[i] = reflect.ValueOf(arg)
+				case reflect.Slice:
+					in[i] = reflect.MakeSlice(typ, 2, 2)
+					for j, row := range [][2]int64{{arg, 1}, {5, 2}} {
+						in[i].Index(j).FieldByName("ID").SetInt(row[0])
+						in[i].Index(j).FieldByName("N").SetInt(row[1])
+					}
+				default:
+					panic(fmt.Sprintf("%s: parameter of type %v", name, typ))
+				}
+			}
+			future := m.Call(in)[0]
+			return func() string {
+				get := future.MethodByName("RowsAffected")
+				if !get.IsValid() {
+					get = future.MethodByName("Get")
+				}
+				out := get.Call(nil)
+				return fmt.Sprintf("%v|%v", out[0].Interface(), !out[1].IsNil())
+			}
+		}})
+	}
+	return shapes
 }
 
-var gateShapesPg = []gateShape{
-	{"insert values", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).InsValues(4)) }},
-	{"insert rows", false, func(p *sqlgen.Pipeline) func() string {
-		return execReport(pg(p).InsRows([]gatepg.GateRow{{ID: 4, N: 1}, {ID: 5, N: 2}}))
-	}},
-	{"upsert update", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpsertUpdate(1)) }},
-	{"upsert update where", false, func(p *sqlgen.Pipeline) func() string {
-		return execReport(pg(p).UpsertUpdateWhere(1))
-	}},
-	{"upsert nothing", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpsertNothing(1)) }},
-	{"upsert rows", false, func(p *sqlgen.Pipeline) func() string {
-		return execReport(pg(p).UpsertRows([]gatepg.GateRow{{ID: 1, N: 1}, {ID: 5, N: 2}}))
-	}},
-	{"insert returning", false, func(p *sqlgen.Pipeline) func() string { return rowReport(pg(p).InsReturning(4)) }},
-	{"insert select", true, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).InsSelect(1)) }},
-	{"update where", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpdWhere(1)) }},
-	{"update all", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpdAll()) }},
-	{"update returning", false, func(p *sqlgen.Pipeline) func() string { return sliceReport(pg(p).UpdReturning(2)) }},
-	{"update from", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpdFrom(1)) }},
-	{"delete using", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).DelUsing(2)) }},
-	{"update with cte", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpdCTE(2)) }},
-	{"data-modifying cte", true, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).DataModCTE(1)) }},
-	{"merge", true, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).Mrg(1)) }},
+// gateUnslotted is a hand-written UPDATE whose descriptor has no place for gates but is not classified so (the
+// generator never builds one): the renderer's backstop must send it sequentially rather than ungated.
+func gateUnslotted(e engine) gateShape {
+	kind, ph := genrt.EnginePostgres, "$1"
+	if e.isMySQL() {
+		kind, ph = genrt.EngineMySQL, "?"
+	}
+	before := "UPDATE sg_gate SET n = n + 1 WHERE id = "
+	desc := genrt.RegisterDescriptor(kind, &genrt.QueryDescriptor{
+		Name: "Unslotted", StmtVerb: genrt.VerbUpdate, StaticSQL: before + ph,
+		Segments: []string{before, ""}, Slots: []genrt.Slot{{Kind: genrt.SlotScalar}},
+	})
+	return gateShape{"hand-written without gate slots", true, func(h *sqlgen.Pipeline) func() string {
+		p := (*genrt.Pipeline)(h)
+		args := genrt.AcquireArgsCap(1)
+		*args = append(*args, int64(1))
+		f := p.QueueExec(desc.StmtID, desc, genrt.RenderInput{}, genrt.MakeVariantKey(desc.StmtID, 0, 0, 0),
+			p.Slot(desc.StmtID), args, nil)
+		return func() string { n, err := f.RowsAffected(); return fmt.Sprintf("%d|%v", n, err != nil) }
+	}}
 }
 
 const gateTableInit = "1:0,2:0,3:0,"
@@ -173,13 +186,18 @@ func newGateQueries(e engine, db *sql.DB) gateQueries {
 func TestRealEngineGatedWriteShapes(t *testing.T) {
 	t.Parallel()
 	forEachServer(t, func(t *testing.T, e engine) {
-		shapes, errOf := gateShapesPg, errKind
+		var shapes []gateShape
+		errOf := errKind
 		switch {
 		case e.isMySQL():
-			shapes, errOf = gateShapesMy, myErrKind
-		case !e.isPG():
+			shapes = gateCorpus(t, "gatemy/sqlgen.yaml", func(p *sqlgen.Pipeline) any { return my(p) })
+			errOf = myErrKind
+		case e.isPG():
+			shapes = gateCorpus(t, "gatepg/sqlgen.yaml", func(p *sqlgen.Pipeline) any { return pg(p) })
+		default:
 			t.Skip("no single-round-trip path")
 		}
+		shapes = append(shapes, gateUnslotted(e))
 		type job struct {
 			sh   gateShape
 			mode gateMode

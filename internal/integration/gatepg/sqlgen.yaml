@@ -1,7 +1,8 @@
-# The write shapes of TestRealEngineGatedWriteShapes (wire_gate_shapes_test.go) for the $N dialect (PostgreSQL,
-# CockroachDB, YugabyteDB): each one queued in an If arm, taken and not, and after a failed assertion, on the
-# sequential and the single-round-trip path. A shape whose gates have a sound place runs gated in the batch; any
-# other runs sequentially (FallbackStatement). Table: sg_gate (id, n), rows (1, 0), (2, 0), (3, 0).
+# The shapes of TestRealEngineGatedWriteShapes (wire_gate_shapes_test.go) for the $N dialect (PostgreSQL, CockroachDB, YugabyteDB: a shape a server refuses is skipped there): each one queued in an
+# If arm, taken and not, and after a failed assertion, on the sequential and the single-round-trip path, through its
+# generated method (an int64 parameter takes arg, a []GateRow the rows {arg, 1}, {5, 2}). doc: "gated" when its gates
+# have a sound place (it runs gated in the batch), "sequential" when not (gated, it runs sequentially: FallbackStatement);
+# "arg=N" (default 1). Table: sg_gate (id, n), rows (1, 0), (2, 0), (3, 0). GetN gives the arms their condition.
 package: gatepg
 out: gatepg_gen.go
 dialect: postgres
@@ -14,82 +15,189 @@ statements:
 
   - name: InsValues
     kind: exec
+    doc: gated arg=4
     sql: |
       INSERT INTO sg_gate (id, n) VALUES (:id:int64, 7)
 
   - name: InsRows
     kind: exec
+    doc: gated arg=4
     sql: |
       INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRow(ID:int64, N:int64)
 
   - name: UpsertUpdate
     kind: exec
+    doc: gated
     sql: |
       INSERT INTO sg_gate (id, n) VALUES (:id:int64, 5) ON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n + sg_gate.n + 1
 
   - name: UpsertUpdateWhere
     kind: exec
+    doc: gated
     sql: |
-      INSERT INTO sg_gate AS g (id, n) VALUES (:id:int64, 5) ON CONFLICT (id) DO UPDATE SET n = g.n + 10 WHERE g.n < 100
+      INSERT INTO sg_gate AS g (id, n) VALUES (:id:int64, 5)
+      ON CONFLICT (id) WHERE n >= 0 DO UPDATE SET n = g.n + 1 WHERE g.n < 100
 
   - name: UpsertNothing
     kind: exec
+    doc: gated arg=4
     sql: |
-      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 6) ON CONFLICT DO NOTHING
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 5) ON CONFLICT DO NOTHING
 
   - name: UpsertRows
     kind: exec
+    doc: gated
     sql: |
       INSERT INTO sg_gate (id, n) VALUES :rows:[]GateRow(ID:int64, N:int64) ON CONFLICT (id) DO UPDATE SET n = EXCLUDED.n + 100
 
   - name: InsReturning
     kind: one
+    doc: gated arg=4
     sql: |
-      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 9) RETURNING n:int64
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64, 1) RETURNING id:int64, n:int64
+
+  - name: InsOverriding
+    kind: exec
+    doc: gated arg=4
+    sql: |
+      INSERT INTO sg_gate (id, n) OVERRIDING USER VALUE VALUES (:id:int64, 9)
 
   - name: InsSelect
     kind: exec
+    doc: sequential
     sql: |
       INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = :id:int64
 
+  - name: InsParenUnionValues
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) (SELECT id + 10, n FROM sg_gate WHERE id = :id:int64) UNION ALL VALUES (:id + 20, 9)
+
+  - name: InsSelectUnionValues
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = :id:int64 UNION ALL VALUES (:id + 20, 9)
+
+  - name: InsValuesUnionSelect
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES (:id:int64 + 20, 9) UNION ALL SELECT id + 10, n FROM sg_gate WHERE id = :id
+
+  - name: InsSelectExcept
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = :id:int64 EXCEPT VALUES (0, 0)
+
+  - name: InsSelectIntersect
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) (SELECT id + 10, n FROM sg_gate) INTERSECT (SELECT :id:int64 + 10, 0)
+
+  - name: InsParenValues
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) (VALUES (:id:int64 + 20, 9))
+
+  - name: InsNestedParen
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) (( /* a comment */ (SELECT id + 10, n FROM sg_gate WHERE id = :id:int64)))
+
+  - name: InsWithSelect
+    kind: exec
+    doc: sequential
+    sql: |
+      INSERT INTO sg_gate (id, n) WITH s AS (SELECT :id:int64 + 20 AS v) SELECT v, 9 FROM s
+
+  - name: InsValuesSubqueryUnion
+    kind: exec
+    doc: gated
+    sql: |
+      INSERT INTO sg_gate (id, n) VALUES ((SELECT max(id) FROM (SELECT id FROM sg_gate UNION ALL SELECT :id:int64) AS u) + 20, 9)
+
+  - name: InsCTEValues
+    kind: exec
+    doc: gated
+    sql: |
+      WITH x AS (SELECT :id:int64 + 20 AS v) INSERT INTO sg_gate (id, n) VALUES ((SELECT v FROM x), 9)
+
   - name: UpdWhere
     kind: exec
+    doc: gated
     sql: |
       UPDATE sg_gate SET n = n + 1 WHERE id = :id:int64
 
   - name: UpdAll
     kind: exec
+    doc: gated
     sql: |
       UPDATE sg_gate SET n = n + 2
 
   - name: UpdReturning
     kind: many
+    doc: gated arg=2
     sql: |
-      UPDATE sg_gate SET n = n + 3 WHERE id >= :id:int64 RETURNING id:int64
+      UPDATE sg_gate SET n = n + 1 WHERE id >= :id:int64 RETURNING id:int64
 
   - name: UpdFrom
     kind: exec
+    doc: gated
     sql: |
-      UPDATE sg_gate SET n = s.id + 20 FROM sg_gate s WHERE s.id = sg_gate.id + 1 AND sg_gate.id = :id:int64
+      UPDATE sg_gate SET n = s.n + 40 FROM sg_gate AS s WHERE s.id = sg_gate.id + 1 AND sg_gate.id = :id:int64
+
+  - name: UpdFromValues
+    kind: exec
+    doc: gated
+    sql: |
+      UPDATE sg_gate SET n = v.n FROM (VALUES (:id:int64::bigint, 50)) AS v (id, n) WHERE sg_gate.id = v.id
+
+  - name: UpdLiteralsComments
+    kind: exec
+    doc: gated
+    sql: |
+      UPDATE sg_gate SET n = n + length('; LIMIT 1 WHERE') + length($$ RETURNING $$) -- a comment
+      WHERE id = :id:int64 /* ORDER BY */
 
   - name: DelUsing
     kind: exec
+    doc: gated arg=2
     sql: |
-      DELETE FROM sg_gate USING sg_gate s WHERE s.id = sg_gate.id + 1 AND s.id = :id:int64
+      DELETE FROM sg_gate USING sg_gate AS s WHERE s.id = sg_gate.id + 1 AND s.id = :id:int64
 
   - name: UpdCTE
     kind: exec
+    doc: gated arg=2
     sql: |
-      WITH x AS (SELECT CAST(:id:int64 AS BIGINT) AS id) UPDATE sg_gate SET n = n + 30 WHERE id IN (SELECT id FROM x)
+      WITH x AS (SELECT :id:int64::bigint AS id) UPDATE sg_gate SET n = n + 30 WHERE id IN (SELECT id FROM x)
+
+  - name: UpdCTERecursive
+    kind: exec
+    doc: gated arg=2
+    sql: |
+      WITH RECURSIVE r (k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM r WHERE k < :id:int64)
+      UPDATE sg_gate SET n = n + 1 WHERE id IN (SELECT k FROM r)
 
   - name: DataModCTE
     kind: exec
+    doc: sequential
     sql: |
-      WITH d AS (DELETE FROM sg_gate WHERE id = :id:int64 RETURNING id) UPDATE sg_gate SET n = n + 40 WHERE id IN (SELECT id + 1 FROM d)
+      WITH d AS (DELETE FROM sg_gate WHERE id = :id:int64 RETURNING id) UPDATE sg_gate SET n = n + 1 WHERE id IN (SELECT id + 1 FROM d)
 
   - name: Mrg
     kind: exec
+    doc: sequential
     sql: |
-      MERGE INTO sg_gate USING (SELECT CAST(:id:int64 AS BIGINT) AS id) s ON sg_gate.id = s.id
-      WHEN MATCHED THEN UPDATE SET n = sg_gate.n + 3 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 3)
+      MERGE INTO sg_gate USING (SELECT :id:int64::bigint AS id) s ON sg_gate.id = s.id WHEN MATCHED THEN UPDATE SET n = 77
 
+  - name: UpdDollarName
+    kind: exec
+    doc: gated
+    sql: |
+      UPDATE sg_gate AS a$order SET n = a$order.n + 1 WHERE a$order.id = :id:int64

@@ -180,6 +180,17 @@ func TestWriteGatePlacement(t *testing.T) {
 		{my, "CREATE TABLE x AS SELECT id FROM t WHERE id = :A:int64", genrt.UngatableStatement, ""},
 		{my, "GRANT UPDATE ON t TO u", genrt.UngatableStatement, ""},
 		{my, "WITH c AS (SELECT 1) REPLACE INTO t SELECT * FROM c", genrt.UngatableStatement, ""},
+		// MySQL's VALUE spells the row list too; VALUES ROW(...) is not one the runtime gates
+		{my, "INSERT INTO t (id, n) VALUE (:A:int64, 6) ON DUPLICATE KEY UPDATE n = VALUES(n)", ok,
+			"INSERT INTO t (id, n) SELECT 7, 6" + dual + "@sqlgen_c1=1 ON DUPLICATE KEY UPDATE n = VALUES(n);"},
+		{my, "INSERT INTO t (id, n) VALUES ROW(:A:int64, 6)", genrt.UngatableInsertRows, ""},
+		// an executable comment hides SQL from the placement; an optimizer hint does not
+		{my, "UPDATE t SET n = 1 WHERE id >= :A:int64 /*!80000 LIMIT 1 */", genrt.UngatableExecutableComment, ""},
+		{my, "INSERT INTO t (id, n) VALUES (:A:int64, 5) /*!80019 AS new */ ON DUPLICATE KEY UPDATE n = n + 1",
+			genrt.UngatableExecutableComment, ""},
+		{my, "UPDATE /*+ NO_INDEX_MERGE(t) */ t SET n = 1 WHERE id = :A:int64", ok,
+			"WHERE (@sqlgen_c1=1) AND (id = 7);"},
+		{my, "SELECT n INTO @v FROM t WHERE id = :A:int64", genrt.UngatableSelectInto, ""},
 		{my, "REPLACE INTO t (id, n) VALUES (:A:int64, 99)", genrt.UngatableStatement, ""},
 		{my, "/* first */ REPLACE t SET id = :A:int64", genrt.UngatableStatement, ""},
 		{my, "REPLACE INTO t (id, n) SELECT id, n FROM u WHERE id = :A:int64", genrt.UngatableStatement, ""},
@@ -200,6 +211,9 @@ func TestWriteGatePlacement(t *testing.T) {
 		{pg, "UPSERT INTO t (id) VALUES (:A:int64)", genrt.UngatableStatement, ""},
 		{pg, "TRUNCATE t", genrt.UngatableStatement, ""},
 		{pg, "INSERT INTO t DEFAULT VALUES", genrt.UngatableInsertRows, ""},
+		{pg, "SELECT id INTO TEMP x FROM t WHERE id = :A:int64", genrt.UngatableSelectInto, ""},
+		{pg, "INSERT INTO t (id, n) OVERRIDING USER VALUE VALUES (:A:int64, 9)", ok,
+			"INSERT INTO t (id, n) OVERRIDING USER VALUE SELECT $1, 9" + dual + pgc},
 		{pg, "INSERT INTO t (id) SELECT id FROM u UNION ALL VALUES (:A:int64)", genrt.UngatableInsertRows, ""},
 		{pg, "INSERT INTO t (id) TABLE u", genrt.UngatableInsertRows, ""},
 		{pg, "CREATE TABLE x AS SELECT id FROM t WHERE id = :A:int64", genrt.UngatableStatement, ""},
@@ -208,6 +222,34 @@ func TestWriteGatePlacement(t *testing.T) {
 			"WHERE (" + pgc + ") AND (t.id = r.n)"},
 		{pg, "WITH d AS (DELETE FROM t WHERE id = :A:int64 RETURNING id) SELECT id:int64 FROM d",
 			genrt.UngatableDataModCTE, ""},
+	}
+	// An INSERT is gated only when its rows are exactly one VALUES list: any query as the row source (a set
+	// operator, parentheses, WITH, TABLE) is not, on every dialect; a set operator inside a value's subquery is.
+	for _, d := range []string{my, pg} {
+		for _, sql := range []string{
+			"INSERT INTO t (id, n) (SELECT id + 10, n FROM u WHERE id = :A:int64) UNION ALL VALUES (:A + 20, 9)",
+			"INSERT INTO t (id, n) SELECT id, n FROM u WHERE id = :A:int64 UNION ALL VALUES (:A + 20, 9)",
+			"INSERT INTO t (id, n) SELECT id, n FROM u WHERE id = :A:int64 INTERSECT SELECT 1, 2",
+			"INSERT INTO t (id, n) SELECT id, n FROM u WHERE id = :A:int64 EXCEPT VALUES (1, 2)",
+			"INSERT INTO t (id, n) (VALUES (:A:int64, 9))",
+			"INSERT INTO t (id, n) (( /* c */ (SELECT id, n FROM u WHERE id = :A:int64)))",
+			"INSERT INTO t (id, n) (WITH s AS (SELECT 1 AS v) SELECT v + :A:int64, 9 FROM s)",
+			"INSERT INTO t (id, n) WITH s AS (SELECT :A:int64 AS v) SELECT v, 9 FROM s",
+			"INSERT INTO t (id, n) (TABLE u) UNION ALL VALUES (:A:int64, 9)",
+			"INSERT INTO t (id, n) (SELECT id, n FROM u) ON DUPLICATE KEY UPDATE n = VALUES(n) + :A:int64",
+		} {
+			cases = append(cases, struct {
+				dialect, sql string
+				shape        genrt.Ungatable
+				want         string
+			}{d, sql, genrt.UngatableInsertRows, ""})
+		}
+		cases = append(cases, struct {
+			dialect, sql string
+			shape        genrt.Ungatable
+			want         string
+		}{d, "INSERT INTO t (id, n) VALUES ((SELECT max(id) FROM " +
+			"(SELECT id FROM u UNION ALL SELECT :A:int64) AS x), 9)", ok, ""})
 	}
 	gates := []genrt.BranchGate{{CondID: 1, WantTrue: true}}
 	mysqlFlavor := genrt.MySQLRenderOptions{Flavor: &genrt.MySQLFlavor{}}
@@ -277,5 +319,19 @@ func TestWriteGatePlacement(t *testing.T) {
 		if !strings.Contains(sql, c.want) {
 			t.Errorf("%s:\n got %s\nwant it to contain %q", c.sql, sql, c.want)
 		}
+	}
+}
+
+// Every gate shape has the name the generated code writes it with: a shape left out would be written as GateOK.
+func TestUngatableNamesAreComplete(t *testing.T) {
+	t.Parallel()
+	n := 0
+	for u := genrt.GateOK + 1; !strings.HasPrefix(u.String(), "ungatable("); u++ {
+		if n++; !strings.HasPrefix(ungatableNames[u], "genrt.Ungatable") {
+			t.Errorf("shape %d (%s): name %q", u, u, ungatableNames[u])
+		}
+	}
+	if n != len(ungatableNames) {
+		t.Errorf("%d shapes, %d names", n, len(ungatableNames))
 	}
 }

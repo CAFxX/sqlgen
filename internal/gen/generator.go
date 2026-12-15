@@ -1256,6 +1256,31 @@ func (p *stmtParser) checkInsertTail(span string, pos int) {
 	}
 }
 
+// insertRowSourceWords start, at an INSERT's top level, rows that are not one VALUES list (a query, MySQL's SET,
+// DEFAULT VALUES): a VALUES after one of them is not the row list.
+var insertRowSourceWords = map[string]bool{
+	"select": true, "with": true, "table": true, "union": true, "intersect": true, "except": true, "set": true,
+	"default": true,
+}
+
+// startsQuery reports whether the text at pos (inside a parenthesis), after white space, comments and further
+// opening parentheses, starts a query: SELECT, WITH, VALUES or TABLE.
+func startsQuery(lx sqlLexer, span string, pos int) bool {
+	for {
+		pos = lx.skipBlank(span, pos)
+		if pos >= len(span) || span[pos] != '(' {
+			break
+		}
+		pos++
+	}
+	for _, w := range [...]string{"select", "with", "values", "table"} {
+		if followedBy(span, pos, w) {
+			return true
+		}
+	}
+	return false
+}
+
 // followedBy reports whether the text at pos, after white space, is word (a keyword, matched without case and
 // not as the prefix of a longer name) or, for "(", that parenthesis.
 func followedBy(span string, pos int, word string) bool {
@@ -1585,9 +1610,15 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 			return fmt.Errorf("statement %s: %w", p.spec.Name, err)
 		} else if kind != tokNone {
 			if kind == tokComment && p.lx.fam == lexMySQL && span[i] == '/' {
-				// an executable comment is SQL to the server: one statement there too
-				if body, runs := mysqlExecutableBody(span[i+2 : end-2]); runs && strings.IndexByte(body, ';') >= 0 {
-					return fmt.Errorf("statement %s: ';' is not allowed, in an executable comment either: a statement is one SQL statement", p.spec.Name)
+				// An executable comment is SQL to the server: one statement there too, and SQL the gates' placement
+				// does not read (/*!80000 LIMIT 1 */, /*! AS new */). An optimizer hint (/*+ ... */) is not.
+				if body, runs := mysqlExecutableBody(span[i+2 : end-2]); runs {
+					if strings.IndexByte(body, ';') >= 0 {
+						return fmt.Errorf("statement %s: ';' is not allowed, in an executable comment either: a statement is one SQL statement", p.spec.Name)
+					}
+					if span[i+2] != '+' && p.cs.ungatable == genrt.GateOK {
+						p.cs.ungatable = genrt.UngatableExecutableComment
+					}
 				}
 			}
 			seg = append(seg, span[i:end]...)
@@ -1646,6 +1677,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 
 		// Parenthesis depth tracking
 		if ch == '(' {
+			if p.parenDepth == 0 && p.bracketDepth == 0 && p.cs.StmtVerb == genrt.VerbInsert && !p.pastRowList &&
+				startsQuery(p.lx, span, i+1) {
+				// INSERT INTO t (cols) (SELECT ...) ...: rows from a query, not a VALUES list
+				p.pastRowList = true
+			}
 			p.parenDepth++
 			seg = append(seg, ch)
 			i++
@@ -1849,9 +1885,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						(low == "where" || low == "order" || low == "limit" || low == "returning") && p.cs.ungatable == genrt.GateOK {
 						p.cs.ungatable = genrt.UngatableClauseInBlock
 					}
-					if p.cs.StmtVerb == genrt.VerbInsert && !qualified &&
-						(low == "select" || low == "set" || low == "table" || low == "default") {
+					if p.cs.StmtVerb == genrt.VerbInsert && !qualified && insertRowSourceWords[low] {
 						p.pastRowList = true
+					}
+					if p.cs.StmtVerb == genrt.VerbSelect && low == "into" && !qualified && p.cs.ungatable == genrt.GateOK {
+						p.cs.ungatable = genrt.UngatableSelectInto
 					}
 
 					if low == "union" || low == "intersect" || low == "except" {
@@ -1974,8 +2012,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						}
 						emitSlot(slotRef{Kind: genrt.SlotBranchGuardOpen, ParamIdx: -1})
 						continue
-					} else if isTopLevel && !p.inOptBlock && low == "values" && p.cs.StmtVerb == genrt.VerbInsert && !p.pastRowList && !qualified {
-						// The INSERT's row list; a later VALUES is the function of ON DUPLICATE KEY UPDATE (VALUES(n)).
+					} else if isTopLevel && !p.inOptBlock && (low == "values" || low == "value" && followedBy(span, identEnd, "(")) &&
+						p.cs.StmtVerb == genrt.VerbInsert && !p.pastRowList && !qualified {
+						// The INSERT's row list (MySQL also spells it VALUE); a later VALUES is the function of ON
+						// DUPLICATE KEY UPDATE (VALUES(n)). Any other form (VALUES ROW(...), several rows) is not one
+						// list the runtime can gate.
 						p.pastRowList = true
 						p.inProjection = false
 						j := identEnd
@@ -3340,12 +3381,14 @@ func (cs *compiledStmt) gateShape() genrt.Ungatable {
 
 // ungatableNames spells each statement shape as the generated code writes it (GateOK, the zero value, omitted).
 var ungatableNames = map[genrt.Ungatable]string{
-	genrt.UngatableStatement:     "genrt.UngatableStatement",
-	genrt.UngatableInsertRows:    "genrt.UngatableInsertRows",
-	genrt.UngatableInsertValue:   "genrt.UngatableInsertValue",
-	genrt.UngatableInsertTail:    "genrt.UngatableInsertTail",
-	genrt.UngatableClauseInBlock: "genrt.UngatableClauseInBlock",
-	genrt.UngatableDataModCTE:    "genrt.UngatableDataModCTE",
+	genrt.UngatableStatement:         "genrt.UngatableStatement",
+	genrt.UngatableInsertRows:        "genrt.UngatableInsertRows",
+	genrt.UngatableInsertValue:       "genrt.UngatableInsertValue",
+	genrt.UngatableInsertTail:        "genrt.UngatableInsertTail",
+	genrt.UngatableClauseInBlock:     "genrt.UngatableClauseInBlock",
+	genrt.UngatableDataModCTE:        "genrt.UngatableDataModCTE",
+	genrt.UngatableExecutableComment: "genrt.UngatableExecutableComment",
+	genrt.UngatableSelectInto:        "genrt.UngatableSelectInto",
 }
 
 // slotKindNames spells each slot kind as the generated code writes it.
@@ -3407,7 +3450,12 @@ func emitBlockLiteral(b *bytes.Buffer, d *genrt.QueryDescriptor, isRoot bool) {
 		if d.StaticSQL != "" {
 			fmt.Fprintf(b, "\tStaticSQL: %s,\n", strconv.Quote(d.StaticSQL))
 		}
-		if v, ok := ungatableNames[d.Ungatable]; ok {
+		if d.Ungatable != genrt.GateOK {
+			v, ok := ungatableNames[d.Ungatable]
+			if !ok {
+				// a shape left out would be written as GateOK, and gated without a place for its gates
+				panic(fmt.Sprintf("sqlgen: statement %s: no name for its gate shape %d", d.Name, d.Ungatable))
+			}
 			b.WriteString("\tUngatable: " + v + ",\n")
 		}
 	}

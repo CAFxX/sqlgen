@@ -80,13 +80,15 @@ const (
 type Ungatable uint8
 
 const (
-	GateOK                 Ungatable = iota // the gates have a sound place: a SELECT, an INSERT ... VALUES, an UPDATE, a DELETE
-	UngatableStatement                      // not a SELECT, INSERT, UPDATE or DELETE: REPLACE, MERGE, UPSERT, CALL, ...
-	UngatableInsertRows                     // an INSERT without one VALUES list of rows: INSERT ... SELECT / SET / DEFAULT VALUES, several literal rows
-	UngatableInsertValue                    // DEFAULT, or (DialectDollar) an untyped literal among the rows of a multi-row INSERT
-	UngatableInsertTail                     // the VALUES list is followed by what INSERT ... SELECT cannot carry: a row alias (AS new)
-	UngatableClauseInBlock                  // an UPDATE / DELETE whose WHERE, ORDER BY, LIMIT or RETURNING is in an optional block
-	UngatableDataModCTE                     // a data-modifying WITH (DialectDollar), whose CTEs run whatever the statement's gates say
+	GateOK                     Ungatable = iota // the gates have a sound place: a SELECT, an INSERT ... VALUES, an UPDATE, a DELETE
+	UngatableStatement                          // not a SELECT, INSERT, UPDATE or DELETE: REPLACE, MERGE, UPSERT, CALL, ...
+	UngatableInsertRows                         // an INSERT whose rows are not exactly one VALUES list: a query (SELECT, (SELECT ...), UNION, WITH, TABLE), SET, DEFAULT VALUES, several literal rows
+	UngatableInsertValue                        // DEFAULT, or (DialectDollar) an untyped literal among the rows of a multi-row INSERT
+	UngatableInsertTail                         // the VALUES list is followed by what INSERT ... SELECT cannot carry: a row alias (AS new)
+	UngatableClauseInBlock                      // an UPDATE / DELETE whose WHERE, ORDER BY, LIMIT or RETURNING is in an optional block
+	UngatableDataModCTE                         // a data-modifying WITH (DialectDollar), whose CTEs run whatever the statement's gates say
+	UngatableExecutableComment                  // a MySQL executable comment (/*! ... */): SQL the generator does not read
+	UngatableSelectInto                         // SELECT ... INTO: its gated form (wrapped, or a HAVING after INTO) is not valid
 )
 
 // String says why a statement of shape u cannot be gated ("" for GateOK).
@@ -97,7 +99,7 @@ func (u Ungatable) String() string {
 	case UngatableStatement:
 		return "a statement that is not a SELECT, INSERT, UPDATE or DELETE (REPLACE, MERGE, UPSERT, CALL, CREATE, EXPLAIN, ...) has no place for gates"
 	case UngatableInsertRows:
-		return "an INSERT whose rows are not one VALUES list the runtime can gate (INSERT ... SELECT, INSERT ... SET, DEFAULT VALUES, several literal rows)"
+		return "an INSERT whose rows are not exactly one VALUES list the runtime can gate (a query: INSERT ... SELECT, (SELECT ...), UNION, WITH, TABLE; INSERT ... SET, DEFAULT VALUES, several literal rows)"
 	case UngatableInsertValue:
 		return "an INSERT with a DEFAULT value or an untyped literal among its rows, which its gated form (INSERT ... SELECT) would change"
 	case UngatableInsertTail:
@@ -106,6 +108,10 @@ func (u Ungatable) String() string {
 		return "an UPDATE or DELETE with its WHERE, ORDER BY, LIMIT or RETURNING in an optional block, which the gates cannot precede"
 	case UngatableDataModCTE:
 		return "a statement with a data-modifying WITH, whose CTEs run whether or not the gates hold"
+	case UngatableExecutableComment:
+		return "a statement with a MySQL executable comment (/*! ... */), SQL the generator does not read and the gates could not be placed around"
+	case UngatableSelectInto:
+		return "a SELECT ... INTO, which has no gated form (a derived table cannot hold it, and nothing may follow its INTO)"
 	}
 	return "ungatable(" + strconv.Itoa(int(u)) + ")"
 }

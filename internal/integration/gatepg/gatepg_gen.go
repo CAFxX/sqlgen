@@ -24,7 +24,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[15]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[30]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -34,7 +34,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([15]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([30]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -163,6 +163,13 @@ var gateRowChunkPool = sync.Pool{
 		s := make([]GateRow, 0, 256)
 		return &s
 	},
+}
+
+// InsReturningRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type InsReturningRow struct {
+	ID int64
+	N  int64
 }
 
 type paramsGetN struct {
@@ -316,6 +323,7 @@ func computeInsValuesKey(p paramsInsValues) (genrt.VariantKey, uint64, uint64, i
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated arg=4
 func (q *Queries) InsValues(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsInsValues{
 		ID: id,
@@ -331,6 +339,7 @@ func (q *Queries) InsValues(ctx context.Context, id int64) (sql.Result, error) {
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descInsValues, &in, (*argBuf)...)
 }
 
+// gated arg=4
 func (pl *Pipeline) InsValues(id int64) *sqlgen.ExecFuture {
 	p := paramsInsValues{
 		ID: id,
@@ -395,6 +404,7 @@ func computeInsRowsKey(p paramsInsRows) (genrt.VariantKey, uint64, uint64, int) 
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated arg=4
 func (q *Queries) InsRows(ctx context.Context, rows []GateRow) (sql.Result, error) {
 	if len(rows) == 0 {
 		return genrt.BatchExecResult{}, nil
@@ -439,6 +449,7 @@ func (q *Queries) InsRows(ctx context.Context, rows []GateRow) (sql.Result, erro
 	return run.Finish()
 }
 
+// gated arg=4
 func (pl *Pipeline) InsRows(rows []GateRow) *sqlgen.ExecFuture {
 	if len(rows) == 0 {
 		return (*sqlgen.ExecFuture)(pl.p.QueueExecNoop())
@@ -466,6 +477,8 @@ func (pl *Pipeline) InsRows(rows []GateRow) *sqlgen.ExecFuture {
 // InsRowsStream runs InsRows over the rows rows pulled from seq, in chunks, and sums the results.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
+//
+// gated arg=4
 func (q *Queries) InsRowsStream(ctx context.Context, seq iter.Seq2[GateRow, error]) (sql.Result, error) {
 	if seq == nil {
 		return nil, sqlgen.ErrNilArgument
@@ -547,6 +560,7 @@ func computeUpsertUpdateKey(p paramsUpsertUpdate) (genrt.VariantKey, uint64, uin
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated
 func (q *Queries) UpsertUpdate(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsUpsertUpdate{
 		ID: id,
@@ -562,6 +576,7 @@ func (q *Queries) UpsertUpdate(ctx context.Context, id int64) (sql.Result, error
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpsertUpdate.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descUpsertUpdate, &in, (*argBuf)...)
 }
 
+// gated
 func (pl *Pipeline) UpsertUpdate(id int64) *sqlgen.ExecFuture {
 	p := paramsUpsertUpdate{
 		ID: id,
@@ -589,8 +604,8 @@ var descUpsertUpdateWhere = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDesc
 	Name:      "UpsertUpdateWhere",
 	Package:   "gatepg",
 	StmtVerb:  genrt.VerbInsert,
-	StaticSQL: "INSERT INTO sg_gate AS g (id, n) VALUES ($1, 5) ON CONFLICT (id) DO UPDATE SET n = g.n + 10 WHERE g.n < 100",
-	Segments:  []string{"INSERT INTO sg_gate AS g (id, n) ", "", ", 5", " ON CONFLICT (id) DO UPDATE SET n = g.n + 10 WHERE g.n < 100"},
+	StaticSQL: "INSERT INTO sg_gate AS g (id, n) VALUES ($1, 5)\nON CONFLICT (id) WHERE n >= 0 DO UPDATE SET n = g.n + 1 WHERE g.n < 100",
+	Segments:  []string{"INSERT INTO sg_gate AS g (id, n) ", "", ", 5", "\nON CONFLICT (id) WHERE n >= 0 DO UPDATE SET n = g.n + 1 WHERE g.n < 100"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertValuesOpen},
 		{Kind: genrt.SlotScalar},
@@ -617,6 +632,7 @@ func computeUpsertUpdateWhereKey(p paramsUpsertUpdateWhere) (genrt.VariantKey, u
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated
 func (q *Queries) UpsertUpdateWhere(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsUpsertUpdateWhere{
 		ID: id,
@@ -632,6 +648,7 @@ func (q *Queries) UpsertUpdateWhere(ctx context.Context, id int64) (sql.Result, 
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpsertUpdateWhere.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descUpsertUpdateWhere, &in, (*argBuf)...)
 }
 
+// gated
 func (pl *Pipeline) UpsertUpdateWhere(id int64) *sqlgen.ExecFuture {
 	p := paramsUpsertUpdateWhere{
 		ID: id,
@@ -659,8 +676,8 @@ var descUpsertNothing = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	Name:      "UpsertNothing",
 	Package:   "gatepg",
 	StmtVerb:  genrt.VerbInsert,
-	StaticSQL: "INSERT INTO sg_gate (id, n) VALUES ($1, 6) ON CONFLICT DO NOTHING",
-	Segments:  []string{"INSERT INTO sg_gate (id, n) ", "", ", 6", " ON CONFLICT DO NOTHING"},
+	StaticSQL: "INSERT INTO sg_gate (id, n) VALUES ($1, 5) ON CONFLICT DO NOTHING",
+	Segments:  []string{"INSERT INTO sg_gate (id, n) ", "", ", 5", " ON CONFLICT DO NOTHING"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertValuesOpen},
 		{Kind: genrt.SlotScalar},
@@ -687,6 +704,7 @@ func computeUpsertNothingKey(p paramsUpsertNothing) (genrt.VariantKey, uint64, u
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated arg=4
 func (q *Queries) UpsertNothing(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsUpsertNothing{
 		ID: id,
@@ -702,6 +720,7 @@ func (q *Queries) UpsertNothing(ctx context.Context, id int64) (sql.Result, erro
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpsertNothing.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[4], sqlDialect, descUpsertNothing, &in, (*argBuf)...)
 }
 
+// gated arg=4
 func (pl *Pipeline) UpsertNothing(id int64) *sqlgen.ExecFuture {
 	p := paramsUpsertNothing{
 		ID: id,
@@ -766,6 +785,7 @@ func computeUpsertRowsKey(p paramsUpsertRows) (genrt.VariantKey, uint64, uint64,
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated
 func (q *Queries) UpsertRows(ctx context.Context, rows []GateRow) (sql.Result, error) {
 	if len(rows) == 0 {
 		return genrt.BatchExecResult{}, nil
@@ -810,6 +830,7 @@ func (q *Queries) UpsertRows(ctx context.Context, rows []GateRow) (sql.Result, e
 	return run.Finish()
 }
 
+// gated
 func (pl *Pipeline) UpsertRows(rows []GateRow) *sqlgen.ExecFuture {
 	if len(rows) == 0 {
 		return (*sqlgen.ExecFuture)(pl.p.QueueExecNoop())
@@ -837,6 +858,8 @@ func (pl *Pipeline) UpsertRows(rows []GateRow) *sqlgen.ExecFuture {
 // UpsertRowsStream runs UpsertRows over the rows rows pulled from seq, in chunks, and sums the results.
 // seq provides the rows of the collection parameter.
 // An empty seq inserts nothing (a successful no-op).
+//
+// gated
 func (q *Queries) UpsertRowsStream(ctx context.Context, seq iter.Seq2[GateRow, error]) (sql.Result, error) {
 	if seq == nil {
 		return nil, sqlgen.ErrNilArgument
@@ -882,8 +905,20 @@ func (q *Queries) UpsertRowsStream(ctx context.Context, seq iter.Seq2[GateRow, e
 	return batchRes, nil
 }
 
+// InsReturningCols selects output columns of InsReturning: OR the InsReturningCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type InsReturningCols uint64
+
+const (
+	InsReturningColID   InsReturningCols = 1 << 0
+	InsReturningColN    InsReturningCols = 1 << 1
+	InsReturningColsAll InsReturningCols = (1 << 2) - 1
+)
+
 type paramsInsReturning struct {
-	ID int64
+	ID         int64
+	SelectCols InsReturningCols
 }
 
 var descInsReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
@@ -891,21 +926,25 @@ var descInsReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	Package:      "gatepg",
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
-	StaticSQL:    "INSERT INTO sg_gate (id, n) VALUES ($1, 9) RETURNING n",
-	Segments:     []string{"INSERT INTO sg_gate (id, n) ", "", ", 9", " RETURNING n", ""},
+	StaticSQL:    "INSERT INTO sg_gate (id, n) VALUES ($1, 1) RETURNING id, n",
+	Segments:     []string{"INSERT INTO sg_gate (id, n) ", "", ", 1", " RETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertValuesOpen},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
 	},
-	ResultCols: []string{"n"},
-	ResultExpr: "n",
+	SelectColExprs: []string{"id", "n"},
+	ResultCols:     []string{"id", "n"},
 })
 
 func expandInsReturningParams(dst *[]any, dialect genrt.Dialect, p paramsInsReturning) error {
 	_ = dialect
 	_ = p
+	if err := genrt.CheckCols("gatepg.InsReturning", uint64(p.SelectCols), uint64(InsReturningColsAll)); err != nil {
+		return err
+	}
 	*dst = append(*dst, p.ID)
 	return nil
 }
@@ -917,6 +956,10 @@ func expandInsReturningArgs(dst *[]any, dialect genrt.Dialect, params any) error
 func computeInsReturningKey(p paramsInsReturning) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
+	colMask = uint64(p.SelectCols & InsReturningColsAll)
+	if colMask == uint64(InsReturningColsAll) {
+		colMask = 0
+	}
 	var flagMask uint64
 	var orderSpec genrt.Order
 	var hasSeek bool
@@ -926,11 +969,24 @@ func computeInsReturningKey(p paramsInsReturning) (genrt.VariantKey, uint64, uin
 	return vk, colMask, flagMask, approxArgs
 }
 
-func scanInsReturningRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+func scanInsReturningRow(scanner interface{ Scan(...any) error }, dst *InsReturningRow, colMask uint64) error {
 	_ = colMask
-	var item int64
-	scanDest := [1]any{&item}
-	scanSlice := scanDest[:1]
+	var item InsReturningRow
+	var scanBuf [2]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(InsReturningColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.N
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
 	if err := scanner.Scan(scanSlice...); err != nil {
 		return err
 	}
@@ -938,26 +994,30 @@ func scanInsReturningRow(scanner interface{ Scan(...any) error }, dst *int64, co
 	return nil
 }
 
-func (q *Queries) InsReturning(ctx context.Context, id int64) (int64, error) {
-	var zero int64
+// gated arg=4
+func (q *Queries) InsReturning(ctx context.Context, id int64, selectCols ...InsReturningCols) (InsReturningRow, error) {
+	var zero InsReturningRow
 	p := paramsInsReturning{
-		ID: id,
+		ID:         id,
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeInsReturningKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
-	_ = expandInsReturningParams(argBuf, sqlDialect, p)
+	if err := expandInsReturningParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
 	_ = colMask
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsReturning.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[5], sqlDialect, descInsReturning, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descInsReturning.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[5]), sqlDialect, descInsReturning, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
-	var item int64
+	var item InsReturningRow
 	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanInsReturningRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
@@ -965,9 +1025,11 @@ func (q *Queries) InsReturning(ctx context.Context, id int64) (int64, error) {
 	return item, nil
 }
 
-func (pl *Pipeline) InsReturning(id int64) *sqlgen.RowFuture[int64] {
+// gated arg=4
+func (pl *Pipeline) InsReturning(id int64, selectCols ...InsReturningCols) *sqlgen.RowFuture[InsReturningRow] {
 	p := paramsInsReturning{
-		ID: id,
+		ID:         id,
+		SelectCols: genrt.OrCols(selectCols),
 	}
 	vk, colMask, flagMask, approxArgs := computeInsReturningKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
@@ -980,10 +1042,82 @@ func (pl *Pipeline) InsReturning(id int64) *sqlgen.RowFuture[int64] {
 	if pl.q != nil {
 		slot = &pl.q.fastSlots[5]
 	}
-	fut := genrt.QueueRow(pl.p, descInsReturning.StmtID, descInsReturning, in, vk, slot, argBuf, expandErr,
-		func(rs genrt.RowScanner, dst *int64) error { return scanInsReturningRow(rs, dst, colMask) },
+	fut := genrt.QueueRow(pl.p, descInsReturning.StmtID, descInsReturning, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *InsReturningRow) error { return scanInsReturningRow(rs, dst, colMask) },
 	)
-	return (*sqlgen.RowFuture[int64])(fut)
+	return (*sqlgen.RowFuture[InsReturningRow])(fut)
+}
+
+type paramsInsOverriding struct {
+	ID int64
+}
+
+var descInsOverriding = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsOverriding",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) OVERRIDING USER VALUE VALUES ($1, 9)",
+	Segments:  []string{"INSERT INTO sg_gate (id, n) OVERRIDING USER VALUE ", "", ", 9", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+	},
+})
+
+func expandInsOverridingParams(dst *[]any, dialect genrt.Dialect, p paramsInsOverriding) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsOverridingKey(p paramsInsOverriding) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsOverriding.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// gated arg=4
+func (q *Queries) InsOverriding(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsOverriding{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsOverridingKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsOverridingParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsOverriding.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descInsOverriding, &in, (*argBuf)...)
+}
+
+// gated arg=4
+func (pl *Pipeline) InsOverriding(id int64) *sqlgen.ExecFuture {
+	p := paramsInsOverriding{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsOverridingKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsOverridingParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[6]
+	}
+	fut := pl.p.QueueExec(descInsOverriding.StmtID, descInsOverriding, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
 }
 
 type paramsInsSelect struct {
@@ -1021,6 +1155,7 @@ func computeInsSelectKey(p paramsInsSelect) (genrt.VariantKey, uint64, uint64, i
 	return vk, colMask, flagMask, approxArgs
 }
 
+// sequential
 func (q *Queries) InsSelect(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsInsSelect{
 		ID: id,
@@ -1033,9 +1168,10 @@ func (q *Queries) InsSelect(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[6], sqlDialect, descInsSelect, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descInsSelect, &in, (*argBuf)...)
 }
 
+// sequential
 func (pl *Pipeline) InsSelect(id int64) *sqlgen.ExecFuture {
 	p := paramsInsSelect{
 		ID: id,
@@ -1049,9 +1185,729 @@ func (pl *Pipeline) InsSelect(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[6]
+		slot = &pl.q.fastSlots[7]
 	}
 	fut := pl.p.QueueExec(descInsSelect.StmtID, descInsSelect, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsParenUnionValues struct {
+	ID int64
+}
+
+var descInsParenUnionValues = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsParenUnionValues",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) (SELECT id + 10, n FROM sg_gate WHERE id = $1) UNION ALL VALUES ($2 + 20, 9)",
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) (SELECT id + 10, n FROM sg_gate WHERE id = ", ") UNION ALL VALUES (", " + 20, 9)"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandInsParenUnionValuesParams(dst *[]any, dialect genrt.Dialect, p paramsInsParenUnionValues) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsParenUnionValuesKey(p paramsInsParenUnionValues) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsParenUnionValues.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsParenUnionValues(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsParenUnionValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsParenUnionValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsParenUnionValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsParenUnionValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descInsParenUnionValues, &in, (*argBuf)...)
+}
+
+// sequential
+func (pl *Pipeline) InsParenUnionValues(id int64) *sqlgen.ExecFuture {
+	p := paramsInsParenUnionValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsParenUnionValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsParenUnionValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[8]
+	}
+	fut := pl.p.QueueExec(descInsParenUnionValues.StmtID, descInsParenUnionValues, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsSelectUnionValues struct {
+	ID int64
+}
+
+var descInsSelectUnionValues = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsSelectUnionValues",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = $1 UNION ALL VALUES ($2 + 20, 9)",
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = ", " UNION ALL VALUES (", " + 20, 9)"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandInsSelectUnionValuesParams(dst *[]any, dialect genrt.Dialect, p paramsInsSelectUnionValues) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsSelectUnionValuesKey(p paramsInsSelectUnionValues) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsSelectUnionValues.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsSelectUnionValues(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsSelectUnionValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsSelectUnionValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsSelectUnionValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectUnionValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descInsSelectUnionValues, &in, (*argBuf)...)
+}
+
+// sequential
+func (pl *Pipeline) InsSelectUnionValues(id int64) *sqlgen.ExecFuture {
+	p := paramsInsSelectUnionValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsSelectUnionValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsSelectUnionValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[9]
+	}
+	fut := pl.p.QueueExec(descInsSelectUnionValues.StmtID, descInsSelectUnionValues, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsValuesUnionSelect struct {
+	ID int64
+}
+
+var descInsValuesUnionSelect = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsValuesUnionSelect",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) VALUES ($1 + 20, 9) UNION ALL SELECT id + 10, n FROM sg_gate WHERE id = $2",
+	Ungatable: genrt.UngatableInsertTail,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) ", "", " + 20, 9", " UNION ALL SELECT id + 10, n FROM sg_gate WHERE id = ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandInsValuesUnionSelectParams(dst *[]any, dialect genrt.Dialect, p paramsInsValuesUnionSelect) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsValuesUnionSelectKey(p paramsInsValuesUnionSelect) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsValuesUnionSelect.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsValuesUnionSelect(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsValuesUnionSelect{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsValuesUnionSelectKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsValuesUnionSelectParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsValuesUnionSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descInsValuesUnionSelect, &in, (*argBuf)...)
+}
+
+// sequential
+func (pl *Pipeline) InsValuesUnionSelect(id int64) *sqlgen.ExecFuture {
+	p := paramsInsValuesUnionSelect{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsValuesUnionSelectKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsValuesUnionSelectParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[10]
+	}
+	fut := pl.p.QueueExec(descInsValuesUnionSelect.StmtID, descInsValuesUnionSelect, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsSelectExcept struct {
+	ID int64
+}
+
+var descInsSelectExcept = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsSelectExcept",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = $1 EXCEPT VALUES (0, 0)",
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) SELECT id + 10, n FROM sg_gate WHERE id = ", " EXCEPT VALUES (0, 0)"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandInsSelectExceptParams(dst *[]any, dialect genrt.Dialect, p paramsInsSelectExcept) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsSelectExceptKey(p paramsInsSelectExcept) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsSelectExcept.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsSelectExcept(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsSelectExcept{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsSelectExceptKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsSelectExceptParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectExcept.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descInsSelectExcept, &in, (*argBuf)...)
+}
+
+// sequential
+func (pl *Pipeline) InsSelectExcept(id int64) *sqlgen.ExecFuture {
+	p := paramsInsSelectExcept{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsSelectExceptKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsSelectExceptParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[11]
+	}
+	fut := pl.p.QueueExec(descInsSelectExcept.StmtID, descInsSelectExcept, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsSelectIntersect struct {
+	ID int64
+}
+
+var descInsSelectIntersect = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsSelectIntersect",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) (SELECT id + 10, n FROM sg_gate) INTERSECT (SELECT $1 + 10, 0)",
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) (SELECT id + 10, n FROM sg_gate) INTERSECT (SELECT ", " + 10, 0)"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandInsSelectIntersectParams(dst *[]any, dialect genrt.Dialect, p paramsInsSelectIntersect) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsSelectIntersectKey(p paramsInsSelectIntersect) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsSelectIntersect.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsSelectIntersect(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsSelectIntersect{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsSelectIntersectKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsSelectIntersectParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsSelectIntersect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descInsSelectIntersect, &in, (*argBuf)...)
+}
+
+// sequential
+func (pl *Pipeline) InsSelectIntersect(id int64) *sqlgen.ExecFuture {
+	p := paramsInsSelectIntersect{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsSelectIntersectKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsSelectIntersectParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[12]
+	}
+	fut := pl.p.QueueExec(descInsSelectIntersect.StmtID, descInsSelectIntersect, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsParenValues struct {
+	ID int64
+}
+
+var descInsParenValues = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsParenValues",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) (VALUES ($1 + 20, 9))",
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) (VALUES (", " + 20, 9))"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandInsParenValuesParams(dst *[]any, dialect genrt.Dialect, p paramsInsParenValues) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsParenValuesKey(p paramsInsParenValues) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsParenValues.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsParenValues(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsParenValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsParenValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsParenValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsParenValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descInsParenValues, &in, (*argBuf)...)
+}
+
+// sequential
+func (pl *Pipeline) InsParenValues(id int64) *sqlgen.ExecFuture {
+	p := paramsInsParenValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsParenValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsParenValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[13]
+	}
+	fut := pl.p.QueueExec(descInsParenValues.StmtID, descInsParenValues, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsNestedParen struct {
+	ID int64
+}
+
+var descInsNestedParen = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsNestedParen",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) (( /* a comment */ (SELECT id + 10, n FROM sg_gate WHERE id = $1)))",
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) (( /* a comment */ (SELECT id + 10, n FROM sg_gate WHERE id = ", ")))"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandInsNestedParenParams(dst *[]any, dialect genrt.Dialect, p paramsInsNestedParen) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsNestedParenKey(p paramsInsNestedParen) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsNestedParen.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsNestedParen(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsNestedParen{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsNestedParenKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsNestedParenParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsNestedParen.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descInsNestedParen, &in, (*argBuf)...)
+}
+
+// sequential
+func (pl *Pipeline) InsNestedParen(id int64) *sqlgen.ExecFuture {
+	p := paramsInsNestedParen{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsNestedParenKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsNestedParenParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[14]
+	}
+	fut := pl.p.QueueExec(descInsNestedParen.StmtID, descInsNestedParen, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsWithSelect struct {
+	ID int64
+}
+
+var descInsWithSelect = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsWithSelect",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) WITH s AS (SELECT $1 + 20 AS v) SELECT v, 9 FROM s",
+	Ungatable: genrt.UngatableInsertRows,
+	Segments:  []string{"INSERT INTO sg_gate (id, n) WITH s AS (SELECT ", " + 20 AS v) SELECT v, 9 FROM s"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+	},
+})
+
+func expandInsWithSelectParams(dst *[]any, dialect genrt.Dialect, p paramsInsWithSelect) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsWithSelectKey(p paramsInsWithSelect) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsWithSelect.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// sequential
+func (q *Queries) InsWithSelect(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsWithSelect{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsWithSelectKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsWithSelectParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsWithSelect.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[15], sqlDialect, descInsWithSelect, &in, (*argBuf)...)
+}
+
+// sequential
+func (pl *Pipeline) InsWithSelect(id int64) *sqlgen.ExecFuture {
+	p := paramsInsWithSelect{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsWithSelectKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsWithSelectParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[15]
+	}
+	fut := pl.p.QueueExec(descInsWithSelect.StmtID, descInsWithSelect, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsValuesSubqueryUnion struct {
+	ID int64
+}
+
+var descInsValuesSubqueryUnion = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsValuesSubqueryUnion",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "INSERT INTO sg_gate (id, n) VALUES ((SELECT max(id) FROM (SELECT id FROM sg_gate UNION ALL SELECT $1) AS u) + 20, 9)",
+	Segments:  []string{"INSERT INTO sg_gate (id, n) ", "(SELECT max(id) FROM (SELECT id FROM sg_gate UNION ALL SELECT ", ") AS u) + 20, 9", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesClose},
+	},
+})
+
+func expandInsValuesSubqueryUnionParams(dst *[]any, dialect genrt.Dialect, p paramsInsValuesSubqueryUnion) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsValuesSubqueryUnionKey(p paramsInsValuesSubqueryUnion) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsValuesSubqueryUnion.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// gated
+func (q *Queries) InsValuesSubqueryUnion(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsValuesSubqueryUnion{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsValuesSubqueryUnionKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsValuesSubqueryUnionParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsValuesSubqueryUnion.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[16], sqlDialect, descInsValuesSubqueryUnion, &in, (*argBuf)...)
+}
+
+// gated
+func (pl *Pipeline) InsValuesSubqueryUnion(id int64) *sqlgen.ExecFuture {
+	p := paramsInsValuesSubqueryUnion{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsValuesSubqueryUnionKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsValuesSubqueryUnionParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[16]
+	}
+	fut := pl.p.QueueExec(descInsValuesSubqueryUnion.StmtID, descInsValuesSubqueryUnion, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsInsCTEValues struct {
+	ID int64
+}
+
+var descInsCTEValues = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "InsCTEValues",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbInsert,
+	StaticSQL: "WITH x AS (SELECT $1 + 20 AS v) INSERT INTO sg_gate (id, n) VALUES ((SELECT v FROM x), 9)",
+	Segments:  []string{"WITH x AS (SELECT ", " + 20 AS v) INSERT INTO sg_gate (id, n) ", "(SELECT v FROM x), 9", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotInsertValuesOpen},
+		{Kind: genrt.SlotInsertValuesClose},
+	},
+})
+
+func expandInsCTEValuesParams(dst *[]any, dialect genrt.Dialect, p paramsInsCTEValues) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeInsCTEValuesKey(p paramsInsCTEValues) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descInsCTEValues.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// gated
+func (q *Queries) InsCTEValues(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsInsCTEValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsCTEValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandInsCTEValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descInsCTEValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[17], sqlDialect, descInsCTEValues, &in, (*argBuf)...)
+}
+
+// gated
+func (pl *Pipeline) InsCTEValues(id int64) *sqlgen.ExecFuture {
+	p := paramsInsCTEValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeInsCTEValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandInsCTEValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[17]
+	}
+	fut := pl.p.QueueExec(descInsCTEValues.StmtID, descInsCTEValues, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
 }
 
@@ -1091,6 +1947,7 @@ func computeUpdWhereKey(p paramsUpdWhere) (genrt.VariantKey, uint64, uint64, int
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated
 func (q *Queries) UpdWhere(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsUpdWhere{
 		ID: id,
@@ -1103,9 +1960,10 @@ func (q *Queries) UpdWhere(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdWhere.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[7], sqlDialect, descUpdWhere, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdWhere.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[18], sqlDialect, descUpdWhere, &in, (*argBuf)...)
 }
 
+// gated
 func (pl *Pipeline) UpdWhere(id int64) *sqlgen.ExecFuture {
 	p := paramsUpdWhere{
 		ID: id,
@@ -1119,7 +1977,7 @@ func (pl *Pipeline) UpdWhere(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[7]
+		slot = &pl.q.fastSlots[18]
 	}
 	fut := pl.p.QueueExec(descUpdWhere.StmtID, descUpdWhere, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1157,6 +2015,7 @@ func computeUpdAllKey(p paramsUpdAll) (genrt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated
 func (q *Queries) UpdAll(ctx context.Context) (sql.Result, error) {
 	p := paramsUpdAll{}
 	vk, colMask, flagMask, approxArgs := computeUpdAllKey(p)
@@ -1167,9 +2026,10 @@ func (q *Queries) UpdAll(ctx context.Context) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdAll.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[8], sqlDialect, descUpdAll, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdAll.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[19], sqlDialect, descUpdAll, &in, (*argBuf)...)
 }
 
+// gated
 func (pl *Pipeline) UpdAll() *sqlgen.ExecFuture {
 	p := paramsUpdAll{}
 	vk, colMask, flagMask, approxArgs := computeUpdAllKey(p)
@@ -1181,7 +2041,7 @@ func (pl *Pipeline) UpdAll() *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[8]
+		slot = &pl.q.fastSlots[19]
 	}
 	fut := pl.p.QueueExec(descUpdAll.StmtID, descUpdAll, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1196,8 +2056,8 @@ var descUpdReturning = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	Package:      "gatepg",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
-	StaticSQL:    "UPDATE sg_gate SET n = n + 3 WHERE id >= $1 RETURNING id",
-	Segments:     []string{"UPDATE sg_gate SET n = n + 3 WHERE ", "id >= ", "", " RETURNING id", ""},
+	StaticSQL:    "UPDATE sg_gate SET n = n + 1 WHERE id >= $1 RETURNING id",
+	Segments:     []string{"UPDATE sg_gate SET n = n + 1 WHERE ", "id >= ", "", " RETURNING id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
@@ -1241,10 +2101,14 @@ func scanUpdReturningRow(scanner interface{ Scan(...any) error }, dst *int64, co
 	return nil
 }
 
+// gated arg=2
 func (q *Queries) UpdReturning(ctx context.Context, id int64) ([]int64, error) {
 	return sqlgen.AppendTo(nil, q.UpdReturningSeq(ctx, id))
 }
 
+// UpdReturningSeq is UpdReturning returning the rows as an iterator.
+//
+// gated arg=2
 func (q *Queries) UpdReturningSeq(ctx context.Context, id int64) iter.Seq2[int64, error] {
 	return func(yield func(int64, error) bool) {
 		var zero int64
@@ -1261,7 +2125,7 @@ func (q *Queries) UpdReturningSeq(ctx context.Context, id int64) iter.Seq2[int64
 			FlagMask: flagMask,
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdReturning.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[9], sqlDialect, descUpdReturning, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdReturning.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[20], sqlDialect, descUpdReturning, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -1287,6 +2151,7 @@ func (q *Queries) UpdReturningSeq(ctx context.Context, id int64) iter.Seq2[int64
 	}
 }
 
+// gated arg=2
 func (pl *Pipeline) UpdReturning(id int64) *sqlgen.SliceFuture[int64] {
 	p := paramsUpdReturning{
 		ID: id,
@@ -1300,7 +2165,7 @@ func (pl *Pipeline) UpdReturning(id int64) *sqlgen.SliceFuture[int64] {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[9]
+		slot = &pl.q.fastSlots[20]
 	}
 	fut := genrt.QueueSlice(pl.p, descUpdReturning.StmtID, descUpdReturning, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int64) error { return scanUpdReturningRow(rs, dst, colMask) },
@@ -1316,8 +2181,8 @@ var descUpdFrom = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "UpdFrom",
 	Package:   "gatepg",
 	StmtVerb:  genrt.VerbUpdate,
-	StaticSQL: "UPDATE sg_gate SET n = s.id + 20 FROM sg_gate s WHERE s.id = sg_gate.id + 1 AND sg_gate.id = $1",
-	Segments:  []string{"UPDATE sg_gate SET n = s.id + 20 FROM sg_gate s WHERE ", "s.id = sg_gate.id + 1 AND sg_gate.id = ", "", ""},
+	StaticSQL: "UPDATE sg_gate SET n = s.n + 40 FROM sg_gate AS s WHERE s.id = sg_gate.id + 1 AND sg_gate.id = $1",
+	Segments:  []string{"UPDATE sg_gate SET n = s.n + 40 FROM sg_gate AS s WHERE ", "s.id = sg_gate.id + 1 AND sg_gate.id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
@@ -1344,6 +2209,7 @@ func computeUpdFromKey(p paramsUpdFrom) (genrt.VariantKey, uint64, uint64, int) 
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated
 func (q *Queries) UpdFrom(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsUpdFrom{
 		ID: id,
@@ -1356,9 +2222,10 @@ func (q *Queries) UpdFrom(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdFrom.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[10], sqlDialect, descUpdFrom, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdFrom.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[21], sqlDialect, descUpdFrom, &in, (*argBuf)...)
 }
 
+// gated
 func (pl *Pipeline) UpdFrom(id int64) *sqlgen.ExecFuture {
 	p := paramsUpdFrom{
 		ID: id,
@@ -1372,9 +2239,153 @@ func (pl *Pipeline) UpdFrom(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[10]
+		slot = &pl.q.fastSlots[21]
 	}
 	fut := pl.p.QueueExec(descUpdFrom.StmtID, descUpdFrom, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsUpdFromValues struct {
+	ID int64
+}
+
+var descUpdFromValues = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "UpdFromValues",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbUpdate,
+	StaticSQL: "UPDATE sg_gate SET n = v.n FROM (VALUES ($1::bigint, 50)) AS v (id, n) WHERE sg_gate.id = v.id",
+	Segments:  []string{"UPDATE sg_gate SET n = v.n FROM (VALUES (", "::bigint, 50)) AS v (id, n) WHERE ", "sg_gate.id = v.id", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotBranchGuardClose},
+	},
+})
+
+func expandUpdFromValuesParams(dst *[]any, dialect genrt.Dialect, p paramsUpdFromValues) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeUpdFromValuesKey(p paramsUpdFromValues) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descUpdFromValues.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// gated
+func (q *Queries) UpdFromValues(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsUpdFromValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeUpdFromValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandUpdFromValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdFromValues.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[22], sqlDialect, descUpdFromValues, &in, (*argBuf)...)
+}
+
+// gated
+func (pl *Pipeline) UpdFromValues(id int64) *sqlgen.ExecFuture {
+	p := paramsUpdFromValues{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeUpdFromValuesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUpdFromValuesParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[22]
+	}
+	fut := pl.p.QueueExec(descUpdFromValues.StmtID, descUpdFromValues, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsUpdLiteralsComments struct {
+	ID int64
+}
+
+var descUpdLiteralsComments = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "UpdLiteralsComments",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbUpdate,
+	StaticSQL: "UPDATE sg_gate SET n = n + length('; LIMIT 1 WHERE') + length($$ RETURNING $$) -- a comment\nWHERE id = $1 /* ORDER BY */",
+	Segments:  []string{"UPDATE sg_gate SET n = n + length('; LIMIT 1 WHERE') + length($$ RETURNING $$) -- a comment\nWHERE ", "id = ", " /* ORDER BY */", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardClose},
+	},
+})
+
+func expandUpdLiteralsCommentsParams(dst *[]any, dialect genrt.Dialect, p paramsUpdLiteralsComments) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeUpdLiteralsCommentsKey(p paramsUpdLiteralsComments) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descUpdLiteralsComments.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// gated
+func (q *Queries) UpdLiteralsComments(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsUpdLiteralsComments{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeUpdLiteralsCommentsKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandUpdLiteralsCommentsParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdLiteralsComments.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[23], sqlDialect, descUpdLiteralsComments, &in, (*argBuf)...)
+}
+
+// gated
+func (pl *Pipeline) UpdLiteralsComments(id int64) *sqlgen.ExecFuture {
+	p := paramsUpdLiteralsComments{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeUpdLiteralsCommentsKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUpdLiteralsCommentsParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[23]
+	}
+	fut := pl.p.QueueExec(descUpdLiteralsComments.StmtID, descUpdLiteralsComments, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
 }
 
@@ -1386,8 +2397,8 @@ var descDelUsing = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "DelUsing",
 	Package:   "gatepg",
 	StmtVerb:  genrt.VerbDelete,
-	StaticSQL: "DELETE FROM sg_gate USING sg_gate s WHERE s.id = sg_gate.id + 1 AND s.id = $1",
-	Segments:  []string{"DELETE FROM sg_gate USING sg_gate s WHERE ", "s.id = sg_gate.id + 1 AND s.id = ", "", ""},
+	StaticSQL: "DELETE FROM sg_gate USING sg_gate AS s WHERE s.id = sg_gate.id + 1 AND s.id = $1",
+	Segments:  []string{"DELETE FROM sg_gate USING sg_gate AS s WHERE ", "s.id = sg_gate.id + 1 AND s.id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
@@ -1414,6 +2425,7 @@ func computeDelUsingKey(p paramsDelUsing) (genrt.VariantKey, uint64, uint64, int
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated arg=2
 func (q *Queries) DelUsing(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsDelUsing{
 		ID: id,
@@ -1426,9 +2438,10 @@ func (q *Queries) DelUsing(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDelUsing.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[11], sqlDialect, descDelUsing, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDelUsing.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[24], sqlDialect, descDelUsing, &in, (*argBuf)...)
 }
 
+// gated arg=2
 func (pl *Pipeline) DelUsing(id int64) *sqlgen.ExecFuture {
 	p := paramsDelUsing{
 		ID: id,
@@ -1442,7 +2455,7 @@ func (pl *Pipeline) DelUsing(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[11]
+		slot = &pl.q.fastSlots[24]
 	}
 	fut := pl.p.QueueExec(descDelUsing.StmtID, descDelUsing, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1456,8 +2469,8 @@ var descUpdCTE = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "UpdCTE",
 	Package:   "gatepg",
 	StmtVerb:  genrt.VerbUpdate,
-	StaticSQL: "WITH x AS (SELECT CAST($1 AS BIGINT) AS id) UPDATE sg_gate SET n = n + 30 WHERE id IN (SELECT id FROM x)",
-	Segments:  []string{"WITH x AS (SELECT CAST(", " AS BIGINT) AS id) UPDATE sg_gate SET n = n + 30 WHERE ", "id IN (SELECT id FROM x)", ""},
+	StaticSQL: "WITH x AS (SELECT $1::bigint AS id) UPDATE sg_gate SET n = n + 30 WHERE id IN (SELECT id FROM x)",
+	Segments:  []string{"WITH x AS (SELECT ", "::bigint AS id) UPDATE sg_gate SET n = n + 30 WHERE ", "id IN (SELECT id FROM x)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotBranchGuardOpen},
@@ -1484,6 +2497,7 @@ func computeUpdCTEKey(p paramsUpdCTE) (genrt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
+// gated arg=2
 func (q *Queries) UpdCTE(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsUpdCTE{
 		ID: id,
@@ -1496,9 +2510,10 @@ func (q *Queries) UpdCTE(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdCTE.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[12], sqlDialect, descUpdCTE, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdCTE.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[25], sqlDialect, descUpdCTE, &in, (*argBuf)...)
 }
 
+// gated arg=2
 func (pl *Pipeline) UpdCTE(id int64) *sqlgen.ExecFuture {
 	p := paramsUpdCTE{
 		ID: id,
@@ -1512,9 +2527,81 @@ func (pl *Pipeline) UpdCTE(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[12]
+		slot = &pl.q.fastSlots[25]
 	}
 	fut := pl.p.QueueExec(descUpdCTE.StmtID, descUpdCTE, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsUpdCTERecursive struct {
+	ID int64
+}
+
+var descUpdCTERecursive = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "UpdCTERecursive",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbUpdate,
+	StaticSQL: "WITH RECURSIVE r (k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM r WHERE k < $1)\nUPDATE sg_gate SET n = n + 1 WHERE id IN (SELECT k FROM r)",
+	Segments:  []string{"WITH RECURSIVE r (k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM r WHERE k < ", ")\nUPDATE sg_gate SET n = n + 1 WHERE ", "id IN (SELECT k FROM r)", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotBranchGuardClose},
+	},
+})
+
+func expandUpdCTERecursiveParams(dst *[]any, dialect genrt.Dialect, p paramsUpdCTERecursive) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeUpdCTERecursiveKey(p paramsUpdCTERecursive) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descUpdCTERecursive.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// gated arg=2
+func (q *Queries) UpdCTERecursive(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsUpdCTERecursive{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeUpdCTERecursiveKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandUpdCTERecursiveParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdCTERecursive.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[26], sqlDialect, descUpdCTERecursive, &in, (*argBuf)...)
+}
+
+// gated arg=2
+func (pl *Pipeline) UpdCTERecursive(id int64) *sqlgen.ExecFuture {
+	p := paramsUpdCTERecursive{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeUpdCTERecursiveKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUpdCTERecursiveParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[26]
+	}
+	fut := pl.p.QueueExec(descUpdCTERecursive.StmtID, descUpdCTERecursive, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
 }
 
@@ -1528,9 +2615,9 @@ var descDataModCTE = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 1, WithEnd: 14, WithMain: 15,
-	StaticSQL: "WITH d AS (DELETE FROM sg_gate WHERE id = $1 RETURNING id) UPDATE sg_gate SET n = n + 40 WHERE id IN (SELECT id + 1 FROM d)",
+	StaticSQL: "WITH d AS (DELETE FROM sg_gate WHERE id = $1 RETURNING id) UPDATE sg_gate SET n = n + 1 WHERE id IN (SELECT id + 1 FROM d)",
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH d AS (DELETE FROM sg_gate WHERE id = ", " RETURNING id) UPDATE sg_gate SET n = n + 40 WHERE ", "id IN (SELECT id + 1 FROM d)", ""},
+	Segments:  []string{"WITH d AS (DELETE FROM sg_gate WHERE id = ", " RETURNING id) UPDATE sg_gate SET n = n + 1 WHERE ", "id IN (SELECT id + 1 FROM d)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotBranchGuardOpen},
@@ -1557,6 +2644,7 @@ func computeDataModCTEKey(p paramsDataModCTE) (genrt.VariantKey, uint64, uint64,
 	return vk, colMask, flagMask, approxArgs
 }
 
+// sequential
 func (q *Queries) DataModCTE(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsDataModCTE{
 		ID: id,
@@ -1569,9 +2657,10 @@ func (q *Queries) DataModCTE(ctx context.Context, id int64) (sql.Result, error) 
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDataModCTE.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[13], sqlDialect, descDataModCTE, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descDataModCTE.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[27], sqlDialect, descDataModCTE, &in, (*argBuf)...)
 }
 
+// sequential
 func (pl *Pipeline) DataModCTE(id int64) *sqlgen.ExecFuture {
 	p := paramsDataModCTE{
 		ID: id,
@@ -1585,7 +2674,7 @@ func (pl *Pipeline) DataModCTE(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[13]
+		slot = &pl.q.fastSlots[27]
 	}
 	fut := pl.p.QueueExec(descDataModCTE.StmtID, descDataModCTE, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1598,9 +2687,9 @@ type paramsMrg struct {
 var descMrg = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "Mrg",
 	Package:   "gatepg",
-	StaticSQL: "MERGE INTO sg_gate USING (SELECT CAST($1 AS BIGINT) AS id) s ON sg_gate.id = s.id\nWHEN MATCHED THEN UPDATE SET n = sg_gate.n + 3 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 3)",
+	StaticSQL: "MERGE INTO sg_gate USING (SELECT $1::bigint AS id) s ON sg_gate.id = s.id WHEN MATCHED THEN UPDATE SET n = 77",
 	Ungatable: genrt.UngatableStatement,
-	Segments:  []string{"MERGE INTO sg_gate USING (SELECT CAST(", " AS BIGINT) AS id) s ON sg_gate.id = s.id\nWHEN MATCHED THEN UPDATE SET n = sg_gate.n + 3 WHEN NOT MATCHED THEN INSERT VALUES (s.id, 3)"},
+	Segments:  []string{"MERGE INTO sg_gate USING (SELECT ", "::bigint AS id) s ON sg_gate.id = s.id WHEN MATCHED THEN UPDATE SET n = 77"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 	},
@@ -1625,6 +2714,7 @@ func computeMrgKey(p paramsMrg) (genrt.VariantKey, uint64, uint64, int) {
 	return vk, colMask, flagMask, approxArgs
 }
 
+// sequential
 func (q *Queries) Mrg(ctx context.Context, id int64) (sql.Result, error) {
 	p := paramsMrg{
 		ID: id,
@@ -1637,9 +2727,10 @@ func (q *Queries) Mrg(ctx context.Context, id int64) (sql.Result, error) {
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descMrg.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[14], sqlDialect, descMrg, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descMrg.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[28], sqlDialect, descMrg, &in, (*argBuf)...)
 }
 
+// sequential
 func (pl *Pipeline) Mrg(id int64) *sqlgen.ExecFuture {
 	p := paramsMrg{
 		ID: id,
@@ -1653,8 +2744,80 @@ func (pl *Pipeline) Mrg(id int64) *sqlgen.ExecFuture {
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[14]
+		slot = &pl.q.fastSlots[28]
 	}
 	fut := pl.p.QueueExec(descMrg.StmtID, descMrg, in, vk, slot, argBuf, expandErr)
+	return (*sqlgen.ExecFuture)(fut)
+}
+
+type paramsUpdDollarName struct {
+	ID int64
+}
+
+var descUpdDollarName = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "UpdDollarName",
+	Package:   "gatepg",
+	StmtVerb:  genrt.VerbUpdate,
+	StaticSQL: "UPDATE sg_gate AS a$order SET n = a$order.n + 1 WHERE a$order.id = $1",
+	Segments:  []string{"UPDATE sg_gate AS a$order SET n = a$order.n + 1 WHERE ", "a$order.id = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotBranchGuardClose},
+	},
+})
+
+func expandUpdDollarNameParams(dst *[]any, dialect genrt.Dialect, p paramsUpdDollarName) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.ID)
+	return nil
+}
+
+func computeUpdDollarNameKey(p paramsUpdDollarName) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descUpdDollarName.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// gated
+func (q *Queries) UpdDollarName(ctx context.Context, id int64) (sql.Result, error) {
+	p := paramsUpdDollarName{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeUpdDollarNameKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandUpdDollarNameParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descUpdDollarName.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[29], sqlDialect, descUpdDollarName, &in, (*argBuf)...)
+}
+
+// gated
+func (pl *Pipeline) UpdDollarName(id int64) *sqlgen.ExecFuture {
+	p := paramsUpdDollarName{
+		ID: id,
+	}
+	vk, colMask, flagMask, approxArgs := computeUpdDollarNameKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandUpdDollarNameParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[29]
+	}
+	fut := pl.p.QueueExec(descUpdDollarName.StmtID, descUpdDollarName, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
 }
