@@ -236,7 +236,7 @@ jobs:
         with:
           flavor: race
       - name: ${{ matrix.suite }} tests (race) against postgres18
-        run: make test-postgres18-${{ matrix.suite }} INTEG_TIMEOUT=15m GOTESTFLAGS="-v -exec='$PWD/scripts/ci-engines.sh wait'"
+        run: make test-postgres18-${{ matrix.suite }} PARALLEL=16 INTEG_TIMEOUT=15m GOTESTFLAGS="-v -exec='$PWD/scripts/ci-engines.sh wait'"
       - name: stop the job clock
         run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
       - name: within the time budget
