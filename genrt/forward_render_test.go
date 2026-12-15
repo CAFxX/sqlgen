@@ -27,7 +27,8 @@ var (
 		Slots:    []Slot{{Kind: SlotInsertValuesOpen}, {Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotInsertValuesClose}}}
 	fwdUpdate = &QueryDescriptor{Name: "Touch", StmtID: 106, StmtVerb: VerbUpdate,
 		Segments: []string{"UPDATE orders SET a = ", ", b = ", " WHERE ", "id = ", "", ""},
-		Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotBranchGuardOpen}, {Kind: SlotScalar}, {Kind: SlotBranchGuardClose}}}
+		Slots: []Slot{{Kind: SlotScalar}, {Kind: SlotScalar}, {Kind: SlotBranchGuardOpen}, {Kind: SlotScalar},
+			{Kind: SlotBranchGuardClose}}}
 )
 
 func fwdPipeline(d Engine) *Pipeline {

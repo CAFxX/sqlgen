@@ -2162,7 +2162,8 @@ statements:
 	// marked returns the statements whose descriptor carries UngatableInsertValue.
 	marked := func(src string) (names []string) {
 		for _, chunk := range strings.Split(src, "var desc")[1:] {
-			if head, _, _ := strings.Cut(chunk, "Segments:"); strings.Contains(head, "Ungatable: genrt.UngatableInsertValue,") {
+			head, _, _ := strings.Cut(chunk, "Segments:")
+			if strings.Contains(head, "Ungatable: genrt.UngatableInsertValue,") {
 				names = append(names, chunk[:strings.Index(chunk, " ")])
 			}
 		}
@@ -2413,11 +2414,13 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 			"MySQL has no RETURNING"},
 		// One statement per text: several cannot run with parameters (a prepared statement holds one), and the
 		// single-round-trip path gates and wraps the one statement.
-		{"two statements (mysql)", "mysql", "  - name: Q\n    kind: exec\n    sql: UPDATE t SET n = 1 WHERE id = :a:int64; UPDATE t SET n = 2 WHERE id = :b:int64\n",
+		{"two statements (mysql)", "mysql",
+			"  - name: Q\n    kind: exec\n    sql: UPDATE t SET n = 1 WHERE id = :a:int64; DELETE FROM t\n",
 			"statement Q: ';' is not allowed"},
 		{"two statements (postgres)", "postgres", one("SELECT id:int64 FROM t; DELETE FROM t"), "';' is not allowed"},
 		{"terminating ';' (sqlite)", "sqlite", one("SELECT id:int64 FROM t;"), "';' is not allowed"},
-		{"';' in an optional block", "postgres", one("SELECT id:int64 FROM t {?F: ; DELETE FROM t}"), "';' is not allowed"},
+		{"';' in an optional block", "postgres", one("SELECT id:int64 FROM t {?F: ; DELETE FROM t}"),
+			"';' is not allowed"},
 		{"';' in parentheses", "mysql", one("SELECT id:int64 FROM (SELECT 1 AS id; ) AS x"), "';' is not allowed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2431,8 +2434,9 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 	// The same shapes that are legitimate must keep generating.
 	for _, tc := range []struct{ name, dialect, stmts string }{
 		{"placeholder-looking text in literals and comments", "postgres", one("SELECT id:int64 FROM t WHERE a = '$1' AND b = \"$2\" -- $3\n      AND c = $$ $4 $$ /* $5 */")},
-		{"';' in literals and comments", "postgres", one("SELECT id:int64 FROM t WHERE a = ';' AND b = \";\" -- ;\n      AND c = $$;$$ /* ; */")},
-		{"? in literals and comments", "mysql",one("SELECT id:int64 FROM t WHERE a = '?' AND b = `?` -- ?\n      AND c = :c:int64 /* ? */")},
+		{"';' in literals and comments", "postgres",
+			one("SELECT id:int64 FROM t WHERE a = ';' AND b = \";\" -- ;\n      AND c = $$;$$ /* ; */")},
+		{"? in literals and comments", "mysql", one("SELECT id:int64 FROM t WHERE a = '?' AND b = `?` -- ?\n      AND c = :c:int64 /* ? */")},
 		{"jsonb ? operator on postgres", "postgres", one("SELECT id:int64 FROM t WHERE data ? 'k' AND data ?| array['a']")},
 		{"$1 text on mysql is not a placeholder", "mysql", one("SELECT id:int64 FROM t WHERE cost = '$1'")},
 		{"conditional block marker", "mysql", one("SELECT id:int64 FROM t WHERE 1=1 {?F: AND x = :x:int64}")},

@@ -95,7 +95,9 @@ var gateShapesPg = []gateShape{
 		return execReport(pg(p).InsRows([]gatepg.GateRow{{ID: 4, N: 1}, {ID: 5, N: 2}}))
 	}},
 	{"upsert update", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpsertUpdate(1)) }},
-	{"upsert update where", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpsertUpdateWhere(1)) }},
+	{"upsert update where", false, func(p *sqlgen.Pipeline) func() string {
+		return execReport(pg(p).UpsertUpdateWhere(1))
+	}},
 	{"upsert nothing", false, func(p *sqlgen.Pipeline) func() string { return execReport(pg(p).UpsertNothing(1)) }},
 	{"upsert rows", false, func(p *sqlgen.Pipeline) func() string {
 		return execReport(pg(p).UpsertRows([]gatepg.GateRow{{ID: 1, N: 1}, {ID: 5, N: 2}}))
@@ -203,7 +205,8 @@ func TestRealEngineGatedWriteShapes(t *testing.T) {
 				before := q.cacheStats()
 				defer func() {
 					after := q.cacheStats()
-					o.wire, o.seq = after.WirePipelines-before.WirePipelines, after.SequentialPipelines-before.SequentialPipelines
+					o.wire = after.WirePipelines - before.WirePipelines
+					o.seq = after.SequentialPipelines - before.SequentialPipelines
 					for i := range o.reasons {
 						o.reasons[i] = after.FallbackReasons[i] - before.FallbackReasons[i]
 					}
@@ -256,14 +259,16 @@ func TestRealEngineGatedWriteShapes(t *testing.T) {
 					if mode.unchange && wire.State != gateTableInit {
 						t.Fatalf("a write whose gate is false changed the table: %s (err %q)", wire.State, wire.Err)
 					}
-					gated := e.isMySQL() || mode.pgGated
-					if gated && sh.fallback {
-						if wire.wire != 0 || wire.seq != 1 || wire.reasons[sqlgen.FallbackStatement] != 1 {
-							t.Fatalf("a gated statement without a sound place for its gates must run sequentially, counted: wire=%d sequential=%d reasons=%v",
-								wire.wire, wire.seq, wire.reasons)
-						}
-					} else if wire.wire != 1 || wire.seq != 0 {
-						t.Fatalf("expected one single-round-trip pipeline: wire=%d sequential=%d reasons=%v", wire.wire, wire.seq, wire.reasons)
+					// A gated statement without a sound place for its gates runs sequentially, counted.
+					wantSeq := (e.isMySQL() || mode.pgGated) && sh.fallback
+					var fallbacks uint64
+					if wantSeq {
+						fallbacks = 1
+					}
+					counted := wire.reasons[sqlgen.FallbackStatement]
+					if wire.seq != fallbacks || wire.wire != 1-fallbacks || counted != fallbacks {
+						t.Fatalf("want %d sequential pipelines (FallbackStatement), got wire=%d sequential=%d "+
+							"reasons=%v", fallbacks, wire.wire, wire.seq, wire.reasons)
 					}
 				})
 			}
