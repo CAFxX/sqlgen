@@ -171,8 +171,8 @@ func TestDecomposabilityClassification(t *testing.T) {
 			ON CONFLICT (a) DO UPDATE SET b = excluded.b + t.b`, true},
 		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
 			ON CONFLICT (a) WHERE b IS DISTINCT FROM 0 DO UPDATE SET b = 1`, true},
-		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64) ON CONFLICT ON CONSTRAINT t_pkey DO NOTHING`,
-			true},
+		{KindExec, `INSERT INTO t (a, b) VALUES :rows:[]R(A:int64, B:int64)
+			ON CONFLICT ON CONSTRAINT t_pkey DO NOTHING`, true},
 		{KindExec, `INSERT INTO t (conflict, b) VALUES :rows:[]R(A:int64, B:int64)
 			ON CONFLICT (conflict) DO UPDATE SET b = excluded.b`, true},
 		{KindExec, `UPDATE t SET n = 0 FROM (VALUES :rows:[]D(OK:int64, NK:int64)) AS v(ok, nk)
@@ -209,7 +209,8 @@ func TestDecomposabilityClassification(t *testing.T) {
 		dialect, sql string
 		want         bool
 	}{
-		{"sqlite", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON CONFLICT (a) DO UPDATE SET a = excluded.a + 1`, true},
+		{"sqlite", `INSERT INTO t (a) VALUES :rows:[]R(A:int64)
+			ON CONFLICT (a) DO UPDATE SET a = excluded.a + 1`, true},
 		{"mysql", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON DUPLICATE KEY UPDATE a = a + 1`, true},
 		{"mariadb", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON DUPLICATE KEY UPDATE a = VALUES(a) + 1`, true},
 		{"cockroachdb", `INSERT INTO t (a) VALUES :rows:[]R(A:int64) ON CONFLICT (a) DO UPDATE SET a = 0`, false},

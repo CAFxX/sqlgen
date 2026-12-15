@@ -726,7 +726,7 @@ func checkChunking(cs *compiledStmt, declared []string) error {
 			why = w.walk(lo, hi, -1)
 		}
 		if why != "" {
-			cs.Decomposable, cs.NotDecomposableWhy, cs.RefusedCall = false, why, true
+			cs.Decomposable, cs.NotDecomposableWhy = false, why
 		} else {
 			cs.ChunkCalls = w.calls
 		}

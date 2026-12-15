@@ -405,6 +405,7 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 			Package:   "inventory",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsGetInventoryBySKUs{
@@ -484,6 +485,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 				Package:   "inventory",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}

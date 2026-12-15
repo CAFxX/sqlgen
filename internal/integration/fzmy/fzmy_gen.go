@@ -6177,6 +6177,9 @@ func (q *Queries) FzDeleteRet(ctx context.Context, ids []int64, opts ...FzDelete
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(ids))
+	}
 	_, colMask, flagMask, _ := computeFzDeleteRetKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q

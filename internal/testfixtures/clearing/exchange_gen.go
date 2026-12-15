@@ -1720,6 +1720,9 @@ func (q *Queries) CancelOrdersByIDs(ctx context.Context, cancelSeq int64, firmID
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(orderIDs))
+	}
 	_, colMask, flagMask, _ := computeCancelOrdersByIDsKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descCancelOrdersByIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -3816,13 +3819,13 @@ func (q *Queries) PositionsByIDs(ctx context.Context, ids []int64, opts ...Posit
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("clearing.PositionsByIDs", "IDs")
 	}
-	// Never split into chunks: an optional block stands in its select list.
 	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "PositionsByIDs",
 			Package:   "clearing",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "an optional block stands in its select list",
 		}
 	}
 	if err := genrt.CheckCols("clearing.PositionsByIDs", uint64(p.SelectCols), uint64(PositionsByIDsColsAll)); err != nil {
@@ -3885,13 +3888,13 @@ func (q *Queries) PositionsByIDsSeq(ctx context.Context, ids []int64, opts ...Po
 			yield(zero, genrt.EmptySliceError("clearing.PositionsByIDs", "IDs"))
 			return
 		}
-		// Never split into chunks: an optional block stands in its select list.
 		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
 			yield(zero, &sqlgen.CollectionTooLargeError{
 				Statement: "PositionsByIDs",
 				Package:   "clearing",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "an optional block stands in its select list",
 			})
 			return
 		}

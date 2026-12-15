@@ -1169,6 +1169,7 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 			Package:   "myq",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsItemsByIDs{
@@ -1248,6 +1249,7 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 				Package:   "myq",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}
@@ -4293,6 +4295,7 @@ func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error)
 			Package:   "myq",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsNamesByIDs{
@@ -4368,6 +4371,7 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 				Package:   "myq",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}

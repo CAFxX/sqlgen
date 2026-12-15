@@ -311,6 +311,7 @@ func (q *Queries) EnsureItems(ctx context.Context, tenantID int64, lines []Recei
 			Package:   "inventorydb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 3),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
 	p := paramsEnsureItems{

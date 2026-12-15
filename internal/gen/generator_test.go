@@ -170,6 +170,12 @@ statements:
     sql: |
       UPDATE batch_users SET points = points + :Bonus:int64 WHERE id IN (:IDs:[]int64 ASC)
 
+  # A chunked write that returns rows: its slice form collects its Seq.
+  - name: BumpRet
+    kind: many
+    sql: |
+      UPDATE batch_users SET points = points + 1 WHERE id IN (:IDs:[]int64) RETURNING id:int64
+
   # A write that reads its own table: never chunked (a later chunk would read the earlier chunks' writes).
   - name: LiftScores
     kind: exec
@@ -2472,6 +2478,13 @@ func TestGeneratorRejectsMisuseAtGenerateTime(t *testing.T) {
 			"output column \"`abc`\": a quoted name cannot carry a type annotation"},
 		{"bracketed column name", "sqlite", one("SELECT id AS [abc]:int64 FROM t"),
 			`output column "[abc]": a quoted name cannot carry a type annotation`},
+		{"quoted name in a WHERE", "postgres", one(`SELECT id:int64 FROM t WHERE "a":int64 = 1`),
+			`"\"a\"":int64 is not an output column ("col:Type" declares one only at the end of a top-level ` +
+				`SELECT/RETURNING item, after an unquoted ASCII name)`},
+		{"quoted name in a SET", "mysql", one("UPDATE t SET `n`:int64 = 1 WHERE id = 1 RETURNING id:int64"),
+			"\"`n`\":int64 is not an output column"},
+		{"quoted name inside a projection item", "postgres", one(`SELECT "a":int64 + 1 AS b:int64 FROM t`),
+			`"\"a\"":int64 is not an output column`},
 		// One statement per text: several cannot run with parameters (a prepared statement holds one), and the
 		// single-round-trip path gates and wraps the one statement.
 		{"two statements (mysql)", "mysql",

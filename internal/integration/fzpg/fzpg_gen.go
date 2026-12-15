@@ -6178,6 +6178,9 @@ func (q *Queries) FzDeleteRet(ctx context.Context, ids []int64, opts ...FzDelete
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(ids))
+	}
 	_, colMask, flagMask, _ := computeFzDeleteRetKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descFzDeleteRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -6578,6 +6581,9 @@ func (q *Queries) FzBumpRet(ctx context.Context, delta int64, ids []int64, opts 
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 3, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(ids))
+	}
 	_, colMask, flagMask, _ := computeFzBumpRetKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descFzBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q

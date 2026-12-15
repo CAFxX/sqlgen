@@ -745,6 +745,7 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 			Package:   "paymentsdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 8, 1),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 8, 1)

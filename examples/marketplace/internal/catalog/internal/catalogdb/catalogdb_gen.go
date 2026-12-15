@@ -493,6 +493,7 @@ func (q *Queries) UpsertBrands(ctx context.Context, tenantID int64, brands []Bra
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 2),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
 	p := paramsUpsertBrands{
@@ -805,6 +806,7 @@ func (q *Queries) UpsertCategories(ctx context.Context, tenantID int64, categori
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 4),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
 	p := paramsUpsertCategories{
@@ -2605,6 +2607,7 @@ func (q *Queries) UpsertAttributeDefinitions(ctx context.Context, tenantID int64
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 8),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
 	p := paramsUpsertAttributeDefinitions{
@@ -2737,6 +2740,7 @@ func (q *Queries) UpsertAttributeOptions(ctx context.Context, tenantID int64, op
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 4),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
 	p := paramsUpsertAttributeOptions{
@@ -3129,6 +3133,7 @@ func (q *Queries) SetProductAttributes(ctx context.Context, values []AttributeVa
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 7),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
 	p := paramsSetProductAttributes{
@@ -3176,6 +3181,7 @@ func (q *Queries) SetProductAttributesSeq(ctx context.Context, values []Attribut
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 7),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
 		}
@@ -4018,6 +4024,7 @@ func (q *Queries) ImportProducts(ctx context.Context, tenantID int64, products [
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 5),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
 	p := paramsImportProducts{
@@ -4069,6 +4076,7 @@ func (q *Queries) ImportProductsSeq(ctx context.Context, tenantID int64, product
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 5),
+				Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 			})
 			return
 		}
@@ -4529,6 +4537,7 @@ func (q *Queries) ActivateProducts(ctx context.Context, tenantID int64, ids []in
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsActivateProducts{
@@ -4576,6 +4585,7 @@ func (q *Queries) ActivateProductsSeq(ctx context.Context, tenantID int64, ids [
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}
@@ -4995,6 +5005,7 @@ func (q *Queries) ImportVariants(ctx context.Context, variants []VariantInput, t
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 6),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
 	p := paramsImportVariants{
@@ -5042,6 +5053,7 @@ func (q *Queries) ImportVariantsSeq(ctx context.Context, variants []VariantInput
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 6),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
 		}
@@ -5451,6 +5463,7 @@ func (q *Queries) ImportImages(ctx context.Context, images []ImageInput, tenantI
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 5),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
 	p := paramsImportImages{
@@ -5498,6 +5511,7 @@ func (q *Queries) ImportImagesSeq(ctx context.Context, images []ImageInput, tena
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 3, 5),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
 		}
@@ -5922,6 +5936,7 @@ func (q *Queries) ImportRelations(ctx context.Context, relations []RelationInput
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 4),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
 	p := paramsImportRelations{
@@ -5970,6 +5985,7 @@ func (q *Queries) ImportRelationsSeq(ctx context.Context, relations []RelationIn
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 4),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
 		}
@@ -6236,6 +6252,7 @@ func (q *Queries) BundleContainers(ctx context.Context, tenantID int64, slugs []
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 4, 1),
+			Reason:    "it uses UNION",
 		}
 	}
 	p := paramsBundleContainers{
@@ -6299,6 +6316,7 @@ func (q *Queries) BundleContainersSeq(ctx context.Context, tenantID int64, slugs
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 4, 1),
+				Reason:    "it uses UNION",
 			})
 			return
 		}
@@ -6502,6 +6520,7 @@ func (q *Queries) BundleCycle(ctx context.Context, tenantID int64, slugs []strin
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 4, 1),
+			Reason:    "it uses UNION",
 		}
 	}
 	p := paramsBundleCycle{
@@ -6565,6 +6584,7 @@ func (q *Queries) BundleCycleSeq(ctx context.Context, tenantID int64, slugs []st
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 4, 1),
+				Reason:    "it uses UNION",
 			})
 			return
 		}
@@ -7183,6 +7203,7 @@ func (q *Queries) RelatedProducts(ctx context.Context, productID int64, tenantID
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 6, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 6, 1)
@@ -7251,6 +7272,7 @@ func (q *Queries) RelatedProductsSeq(ctx context.Context, productID int64, tenan
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 6, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}
@@ -7508,6 +7530,7 @@ func (q *Queries) ProductNeighbourhood(ctx context.Context, rootID int64, tenant
 			Package:   "catalogdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 1),
+			Reason:    "it uses UNION",
 		}
 	}
 	p := paramsProductNeighbourhood{
@@ -7576,6 +7599,7 @@ func (q *Queries) ProductNeighbourhoodSeq(ctx context.Context, rootID int64, ten
 				Package:   "catalogdb",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 5, 1),
+				Reason:    "it uses UNION",
 			})
 			return
 		}

@@ -123,7 +123,8 @@ func setupTraceDB(t *testing.T, opts ...sqlgen.CacheOption) (*Queries, *trace) {
 	if _, err := db.Exec(`CREATE TABLE batch_users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, points INTEGER NOT NULL);
 		CREATE TABLE quad_items (id INTEGER PRIMARY KEY, group_key TEXT NOT NULL, priority INTEGER NOT NULL, created_ts INTEGER NOT NULL);
 		CREATE TABLE users (id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, score INTEGER NOT NULL, bio TEXT NOT NULL);
-		CREATE TABLE fwd_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, customer TEXT NOT NULL, total INTEGER NOT NULL)`); err != nil {
+		CREATE TABLE fwd_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, customer TEXT NOT NULL,
+			total INTEGER NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	q := New(db, opts...)
@@ -274,6 +275,35 @@ func TestChunkedInsertKeepsRepeatedRows(t *testing.T) {
 	}
 }
 
+// Repeats are dropped before the call decides it needs chunks: a list that fits once they are gone is one statement,
+// with no transaction, in the slice form of a many statement as in the others.
+func TestRepeatsThatFitOneStatementAreNotChunked(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	q, tr := setupTraceDB(t, sqlgen.WithMaxBatchParams(10)) // 10 ids per statement
+	for id := 1; id <= 15; id++ {
+		if _, err := q.db.Exec(`INSERT INTO batch_users (id, name, points) VALUES (?, 'n', 0)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ distinct, stmts, txs int }{{10, 1, 0}, {15, 2, 1}} {
+		ids := make([]int64, 30) // over the limit, each id 2 or 3 times
+		for i := range ids {
+			ids[i] = int64(i%tc.distinct + 1)
+		}
+		tr.reset()
+		rows, err := q.BumpRet(ctx, ids)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != tc.distinct || tr.stmts() != tc.stmts || tr.get("begin") != tc.txs ||
+			tr.get("commit") != tc.txs {
+			t.Fatalf("%d ids, %d distinct: %d rows, %d statements, %d/%d begin/commit; want %d, %d, %d", len(ids),
+				tc.distinct, len(rows), tr.stmts(), tr.get("begin"), tr.get("commit"), tc.distinct, tc.stmts, tc.txs)
+		}
+	}
+}
+
 // A size is counted once per call: the first call with a size runs it as a plain (unprepared) statement and only a
 // size that recurs is promoted and prepared. The slice form of a many statement used to plan its first chunk twice
 // (once to decide on the implicit transaction, once in the iterator it collects), so a one-off size was promoted
@@ -330,11 +360,15 @@ func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tooLarge := func(name string, err error) {
+	// The error says why the statement cannot be chunked, for whoever hits it on a statement that looks row-wise.
+	tooLarge := func(name, why string, err error) {
 		t.Helper()
 		var e *sqlgen.CollectionTooLargeError
 		if !errors.As(err, &e) || !errors.Is(err, sqlgen.ErrCollectionTooLarge) || e.Statement != name || e.Items != 30 || e.Limit != 10 {
 			t.Fatalf("%s: err = %v, want a CollectionTooLargeError{%s, 30, 10}", name, err, name)
+		}
+		if !strings.HasSuffix(err.Error(), "cannot be chunked: "+why) {
+			t.Fatalf("%s: err = %v, want it to end in why: %s", name, err, why)
 		}
 		if n := trs.stmts() + trs.get("begin") + trs.get("prepare"); n != 0 {
 			t.Fatalf("%s: %d statements/transactions/prepares sent, want none", name, n)
@@ -343,22 +377,22 @@ func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 	}
 	trs.reset()
 	_, err := small.UserRoleCountsIn(ctx, ids)
-	tooLarge("UserRoleCountsIn", err)
+	tooLarge("UserRoleCountsIn", "it uses GROUP BY", err)
 	_, err = small.TopUsersIn(ctx, ids)
-	tooLarge("TopUsersIn", err)
+	tooLarge("TopUsersIn", "it uses ORDER BY", err)
 	_, err = small.ListUsersByIDs(ctx, ids)
-	tooLarge("ListUsersByIDs", err)
+	tooLarge("ListUsersByIDs", "it uses ORDER BY", err)
 	yields := 0
 	for _, err := range small.TopUsersInSeq(ctx, ids) {
 		yields++
-		tooLarge("TopUsersIn", err)
+		tooLarge("TopUsersIn", "it uses ORDER BY", err)
 	}
 	if yields != 1 {
 		t.Fatalf("TopUsersInSeq yielded %d times, want the error once", yields)
 	}
 	// A write that reads its own table: chunked, a later chunk would read the earlier chunks' scores (H9).
 	_, err = small.LiftScores(ctx, ids)
-	tooLarge("LiftScores", err)
+	tooLarge("LiftScores", "it writes and has a sub-query or CTE, which would read the earlier chunks' writes", err)
 
 	// Under the limit: one statement, the exact result.
 	big, tr := setupTraceDB(t)

@@ -1480,6 +1480,7 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 			Package:   "tenantsdb",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 2),
+			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
 	p := paramsGrantPermissions{

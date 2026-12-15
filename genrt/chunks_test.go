@@ -98,12 +98,19 @@ func TestDistinctElems(t *testing.T) {
 		}
 	}
 
-	// Pointers compare by address: one pointer repeated is a repeat, two to equal values are not. NaN is never
-	// equal to itself.
-	x, y := int64(1), int64(1)
-	got := DistinctElems([]*int64{&x, &y, &x, nil, nil})
-	if len(got) != 3 || got[0] != &x || got[1] != &y || got[2] != nil {
+	// A pointer element (a nullable list, []*int64) binds the value it points to, or NULL: it compares by that,
+	// nil equal to nil only. A pointer inside a struct compares by address. NaN is never equal to itself.
+	x, y, zero := int64(1), int64(1), int64(0)
+	got := DistinctElems([]*int64{&x, nil, &y, &zero, nil, &x})
+	if len(got) != 3 || got[0] != &x || got[1] != nil || got[2] != &zero {
 		t.Fatalf("pointers: %v", got)
+	}
+	type withPtr struct{ P *int64 }
+	if got := DistinctElems([]withPtr{{&x}, {&y}, {&x}}); len(got) != 2 {
+		t.Fatalf("pointer fields: %v, want two (by address)", got)
+	}
+	if got := DistinctElems([]*[]byte{{'a'}, {'a'}}); len(got) != 2 {
+		t.Fatalf("pointers to slices: %v, want them unchanged", got)
 	}
 	nan := math.NaN()
 	if got := DistinctElems([]float64{nan, nan, 0, math.Copysign(0, -1)}); len(got) != 3 {
@@ -898,5 +905,30 @@ func TestRenderInputDetached(t *testing.T) {
 	}
 	if n := reflect.TypeFor[RenderInput]().NumField(); n != 9 {
 		t.Fatalf("RenderInput has %d fields: detached must carry the new ones (or the pipeline sets them)", n)
+	}
+}
+
+// The error names the statement and the sizes, and says why the statement's own method did not chunk it.
+func TestCollectionTooLargeErrorSaysWhy(t *testing.T) {
+	t.Parallel()
+	const head = `sqlgen: statement "db.S": collection of 30 items exceeds the single-statement limit of 10 items`
+	for _, tc := range []struct {
+		err  CollectionTooLargeError
+		want string
+	}{
+		{CollectionTooLargeError{Statement: "S", Package: "db", Items: 30, Limit: 10, Reason: "it uses GROUP BY"},
+			head + ", and the statement cannot be chunked: it uses GROUP BY"},
+		{CollectionTooLargeError{Statement: "S", Package: "db", Items: 30, Limit: 10},
+			head + ", and the statement cannot be chunked"},
+		{CollectionTooLargeError{Statement: "S", Package: "db", Items: 30, Limit: 10, Pipeline: true},
+			head + ", and a pipeline operation is never chunked (split the collection over several operations, " +
+				"or call the statement's own method)"},
+	} {
+		if got := tc.err.Error(); got != tc.want {
+			t.Errorf("Error() = %q\nwant      %q", got, tc.want)
+		}
+		if !errors.Is(&tc.err, ErrCollectionTooLarge) {
+			t.Errorf("%v: not ErrCollectionTooLarge", &tc.err)
+		}
 	}
 }

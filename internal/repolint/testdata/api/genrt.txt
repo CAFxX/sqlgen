@@ -393,6 +393,7 @@ type CollectionTooLargeError struct {
 	Statement	string
 	Package		string
 	Items, Limit	int
+	Reason		string
 	Pipeline	bool
 }
 type CommitError struct{ Err error }

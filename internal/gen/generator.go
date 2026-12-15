@@ -752,8 +752,6 @@ type compiledStmt struct {
 	// of the per-chunk results (see decomposable). A non-decomposable one never chunks: a collection that
 	// does not fit one statement is sqlgen.ErrCollectionTooLarge, and it has no Stream form.
 	Decomposable bool
-	// RefusedCall: NotDecomposableWhy is a call of the select list, which the generated method says.
-	RefusedCall bool
 	// ChunkCalls are the function calls of a decomposable SELECT's select list, for sqlgen-verify.
 	ChunkCalls []plan.Call
 	dialect    string // the dialect: key
@@ -1832,15 +1830,18 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 		// never read as a shorter name (ñame:int64 as the column ame) or as the parameter after the colon
 		// (été:int64, :ñ:int64, "abc":int64 as :int64).
 		if ch == ':' && i > 0 && i+1 < len(span) && isIdentStartByte(span[i+1]) && p.bracketDepth == 0 {
-			typ := "int64"
-			if gt, _, ok := scanGoType(span, i+1); ok {
-				typ = gt
+			typ, next := "int64", i+1
+			if gt, n, ok := scanGoType(span, i+1); ok {
+				typ, next = gt, n
 			}
 			switch {
 			case span[i-1] >= utf8.RuneSelf:
 				return p.nonASCIINameErr(span, nameStart(span, i), i, typ)
-			case lastQuoted[1] == i:
+			case lastQuoted[1] != i:
+			case p.inProjection && p.parenDepth == 0 && p.bracketDepth == 0 && isEndOfProjectionItem(p.lx, span, next):
 				return fmt.Errorf("statement %s: output column %q: a quoted name cannot carry a type annotation; write an unquoted ASCII alias (AS name:%s)", p.spec.Name, span[lastQuoted[0]:i], typ)
+			default:
+				return fmt.Errorf("statement %s: %q:%s is not an output column (\"col:Type\" declares one only at the end of a top-level SELECT/RETURNING item, after an unquoted ASCII name)", p.spec.Name, span[lastQuoted[0]:i], typ)
 			}
 		}
 
@@ -5026,6 +5027,8 @@ func tooLargeErr(cs *compiledStmt, indent, items, limit string, pipeline bool) s
 		indent, cs.Name, cs.Pkg, items, limit)
 	if pipeline {
 		lit += indent + "\tPipeline: true,\n"
+	} else if cs.NotDecomposableWhy != "" {
+		lit += fmt.Sprintf("%s\tReason: %q,\n", indent, cs.NotDecomposableWhy)
 	}
 	return lit + indent + "}"
 }
@@ -5036,10 +5039,6 @@ func tooLargeErr(cs *compiledStmt, indent, items, limit string, pipeline bool) s
 func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	if cs.Decomposable {
 		return
-	}
-	if cs.RefusedCall {
-		// One line: a quoted name may hold anything, and nothing of it may leave the comment.
-		fmt.Fprintf(b, "%s// Never split into chunks: %s.\n", indent, strings.Join(strings.Fields(cs.NotDecomposableWhy), " "))
 	}
 	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)
@@ -5288,6 +5287,10 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	emitArgsInit(b, cs, "\t", paramsStructName)
 	emitChunkedMaskCheck(b, cs, "\t", "return nil, err") // before a transaction is begun
 	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
+	if cs.Decomposable && !cs.batchIsValues() {
+		// The rows the Seq below chunks: without the repeats it drops (emitChunkElems), which may fit one statement.
+		fmt.Fprintf(b, "\tif totalRows > maxRows {\n\t\ttotalRows = len(genrt.DistinctElems(%s))\n\t}\n", collAccess)
+	}
 	fmt.Fprintf(b, "\t_, colMask, flagMask, _ := compute%sKey(p%s)\n", cs.Name, cs.padArg("maxRows"))
 	// isFirstChunk false: this call only decides whether an implicit transaction is needed (the size does not
 	// depend on it); the iterator collected below plans and counts the first chunk, so the size is counted once.

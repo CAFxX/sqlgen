@@ -853,6 +853,7 @@ func (q *Queries) ListUsersByIDs(ctx context.Context, ids []int64, selectCols ..
 			Package:   "gen_test",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsListUsersByIDs{
@@ -932,6 +933,7 @@ func (q *Queries) ListUsersByIDsSeq(ctx context.Context, ids []int64, selectCols
 				Package:   "gen_test",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}
@@ -2641,6 +2643,7 @@ func (q *Queries) UpdateUsersBatchFromValues(ctx context.Context, rows []BatchBo
 			Package:   "gen_test",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			Reason:    "the VALUES source is used outside the join",
 		}
 	}
 	p := paramsUpdateUsersBatchFromValues{
@@ -3720,6 +3723,7 @@ func (q *Queries) UserRoleCountsIn(ctx context.Context, ids []int64, selectCols 
 			Package:   "gen_test",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses GROUP BY",
 		}
 	}
 	p := paramsUserRoleCountsIn{
@@ -3785,6 +3789,7 @@ func (q *Queries) UserRoleCountsInSeq(ctx context.Context, ids []int64, selectCo
 				Package:   "gen_test",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses GROUP BY",
 			})
 			return
 		}
@@ -3983,6 +3988,7 @@ func (q *Queries) TopUsersIn(ctx context.Context, ids []int64) ([]int64, error) 
 			Package:   "gen_test",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsTopUsersIn{
@@ -4044,6 +4050,7 @@ func (q *Queries) TopUsersInSeq(ctx context.Context, ids []int64) iter.Seq2[int6
 				Package:   "gen_test",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}
@@ -4353,6 +4360,278 @@ func (q *Queries) BumpUsersByIDsStream(ctx context.Context, bonus int64, seq ite
 	return batchRes, nil
 }
 
+type paramsBumpRet struct {
+	IDs []int64
+}
+
+var descBumpRet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:         "BumpRet",
+	Package:      "gen_test",
+	StmtVerb:     genrt.VerbUpdate,
+	HasReturning: true,
+	Segments:     []string{"UPDATE batch_users SET points = points + 1 WHERE ", "id IN (", ")", " RETURNING id", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotBranchGuardOpen},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotBranchGuardClose},
+		{Kind: genrt.SlotColPreds},
+	},
+	NumSlices: 1,
+})
+
+func expandBumpRetParams(dst *[]any, dialect genrt.Dialect, p paramsBumpRet, padLimit int) error {
+	_ = dialect
+	_ = p
+	if len(p.IDs) == 0 {
+		return genrt.EmptySliceError("gen_test.BumpRet", "IDs")
+	}
+	for _, v := range p.IDs {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
+	return nil
+}
+
+func expandBumpRetArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandBumpRetParams(dst, dialect, params.(paramsBumpRet), genrt.PadListLimit)
+}
+
+func computeBumpRetKey(p paramsBumpRet, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
+	vk := genrt.MakeVariantKey(descBumpRet.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+func scanBumpRetRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) BumpRet(ctx context.Context, ids []int64) ([]int64, error) {
+	totalRows := len(ids)
+	p := paramsBumpRet{
+		IDs: ids,
+	}
+	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(ids))
+	}
+	_, colMask, flagMask, _ := computeBumpRetKey(p, maxRows)
+	firstChunk := q.cache.PlanBatchChunk(descBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, false)
+	targetQ := q
+	var autoTx *sql.Tx
+	if q.txCache == nil && firstChunk < totalRows {
+		var err error
+		autoTx, err = q.db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		targetQ = q.WithTx(autoTx)
+		defer func() { _ = targetQ.Close() }()
+	}
+	out, err := sqlgen.AppendTo(nil, targetQ.BumpRetSeq(ctx, ids))
+	if autoTx != nil {
+		if err != nil {
+			_ = autoTx.Rollback()
+			return nil, err
+		}
+		if err := genrt.CommitTx(ctx, autoTx); err != nil {
+			return nil, err
+		}
+	}
+	return out, err
+}
+
+func (q *Queries) BumpRetSeq(ctx context.Context, ids []int64) iter.Seq2[int64, error] {
+	return func(yield func(int64, error) bool) {
+		var zero int64
+		totalRows := len(ids)
+		if totalRows == 0 {
+			yield(zero, genrt.EmptySliceError("gen_test.BumpRet", "IDs"))
+			return
+		}
+		p := paramsBumpRet{
+			IDs: ids,
+		}
+		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		elems := ids
+		if totalRows > maxRows {
+			elems = genrt.DistinctElems(elems)
+			totalRows = len(elems)
+		}
+		_, colMask, flagMask, _ := computeBumpRetKey(p, maxRows)
+		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
+		firstChunk := q.cache.PlanBatchChunk(descBumpRet.StmtID, colMask, flagMask, totalRows, maxRows, true)
+		var sqlRows *sql.Rows
+		var call genrt.Call
+		defer genrt.BeginParts(q.txCache, true).End()
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
+		for offset := 0; offset < totalRows; {
+			chunkSize := firstChunk
+			if offset > 0 {
+				chunkSize = q.cache.PlanBatchChunk(descBumpRet.StmtID, colMask, flagMask, totalRows-offset, maxRows, false)
+			}
+			chunkRows := elems[offset : offset+chunkSize]
+			chunkP := p
+			chunkP.IDs = chunkRows
+			vk, _, _, approxArgs := computeBumpRetKey(chunkP, maxRows)
+			argBuf := genrt.AcquireArgsCap(approxArgs)
+			_ = expandBumpRetParams(argBuf, sqlDialect, chunkP, maxRows)
+			var sliceLensBuf [1]int
+			sliceLensBuf[0] = genrt.PadLen(len(chunkP.IDs), maxRows)
+			in := genrt.RenderInput{
+				ColMask:   colMask,
+				FlagMask:  flagMask,
+				SliceLens: sliceLensBuf[:],
+			}
+			var err error
+			sqlRows, call, err = q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descBumpRet.StmtID, shapeTag, chunkSize, nil, sqlDialect, descBumpRet, &in, (*argBuf)...)
+			genrt.ReleaseArgs(argBuf)
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			var item int64
+			for sqlRows.Next() {
+				call.Row()
+				if err := scanBumpRetRow(sqlRows, &item, colMask); err != nil {
+					genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+					yield(zero, err)
+					return
+				}
+				if !yield(item, nil) {
+					return
+				}
+			}
+			err = sqlRows.Err()
+			genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			offset += chunkSize
+		}
+	}
+}
+
+func (pl *Pipeline) BumpRet(ids []int64) *sqlgen.SliceFuture[int64] {
+	p := paramsBumpRet{
+		IDs: ids,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeBumpRetKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandBumpRetParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeBumpRetKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandBumpRetParams(argBuf, sqlDialect, p, padLimit)
+	}
+	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
+		expandErr = &sqlgen.CollectionTooLargeError{
+			Statement: "BumpRet",
+			Package:   "gen_test",
+			Items:     len(p.IDs),
+			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
+			Pipeline:  true,
+		}
+	}
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := genrt.QueueSlice(pl.p, descBumpRet.StmtID, descBumpRet, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanBumpRetRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[int64])(fut)
+}
+
+// BumpRetStreamSeq runs BumpRet over the IDs rows pulled from seq, in chunks, and yields their rows in order.
+// seq provides the rows of the collection parameter.
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
+func (q *Queries) BumpRetStreamSeq(ctx context.Context, seq iter.Seq2[int64, error]) iter.Seq2[int64, error] {
+	return func(yield func(int64, error) bool) {
+		var zero int64
+		if seq == nil {
+			yield(zero, sqlgen.ErrNilArgument)
+			return
+		}
+		totalRows := 0
+		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 1))
+		chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
+		bufPtr := chunkPool_int64.Get().(*[]int64)
+		chunk := (*bufPtr)[:0]
+		defer func() {
+			clear(chunk[:cap(chunk)])
+			*bufPtr = chunk[:0]
+			chunkPool_int64.Put(bufPtr)
+		}()
+		defer genrt.BeginParts(q.txCache, true).End()
+		flushChunk := func() bool {
+			if len(chunk) == 0 {
+				return true
+			}
+			for r, err := range q.BumpRetSeq(ctx, chunk) {
+				if err != nil {
+					yield(zero, err)
+					return false
+				}
+				if !yield(r, nil) {
+					return false
+				}
+			}
+			chunk, chunkBytes = chunk[:0], 0
+			return true
+		}
+		for item, err := range seq {
+			if err != nil {
+				yield(zero, err)
+				return
+			}
+			totalRows++
+			chunk = append(chunk, item)
+			chunkBytes += 1 * genrt.ArgBytes
+			if len(chunk) >= chunkCap || chunkBytes >= genrt.MaxBatchBytes {
+				if !flushChunk() {
+					return
+				}
+			}
+		}
+		if totalRows == 0 {
+			yield(zero, genrt.EmptySliceError("gen_test.BumpRet", "IDs"))
+			return
+		}
+		_ = flushChunk()
+	}
+}
+
+// BumpRetStream runs BumpRet over the IDs rows pulled from seq, in chunks, and returns their rows in order.
+// seq provides the rows of the collection parameter.
+// An empty seq is sqlgen.ErrEmptySliceParam, like an empty IN list.
+func (q *Queries) BumpRetStream(ctx context.Context, seq iter.Seq2[int64, error]) ([]int64, error) {
+	return sqlgen.AppendTo(nil, q.BumpRetStreamSeq(ctx, seq))
+}
+
 type paramsLiftScores struct {
 	IDs []int64
 }
@@ -4409,6 +4688,7 @@ func (q *Queries) LiftScores(ctx context.Context, ids []int64) (sql.Result, erro
 			Package:   "gen_test",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it writes and has a sub-query or CTE, which would read the earlier chunks' writes",
 		}
 	}
 	p := paramsLiftScores{
@@ -4576,6 +4856,7 @@ func (q *Queries) UserIDsInNullable(ctx context.Context, ids []*int64) ([]int64,
 			Package:   "gen_test",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsUserIDsInNullable{
@@ -4637,6 +4918,7 @@ func (q *Queries) UserIDsInNullableSeq(ctx context.Context, ids []*int64) iter.S
 				Package:   "gen_test",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}
@@ -4827,6 +5109,7 @@ func (q *Queries) UserIDsNotIn(ctx context.Context, ids []*int64) ([]int64, erro
 			Package:   "gen_test",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsUserIDsNotIn{
@@ -4888,6 +5171,7 @@ func (q *Queries) UserIDsNotInSeq(ctx context.Context, ids []*int64) iter.Seq2[i
 				Package:   "gen_test",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}

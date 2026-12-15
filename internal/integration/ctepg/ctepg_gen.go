@@ -934,6 +934,7 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 			Package:   "ctepg",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "the collection is not a conjunct of the WHERE clause",
 		}
 	}
 	p := paramsDeleteIDs{
@@ -1101,6 +1102,7 @@ func (q *Queries) InsRows(ctx context.Context, rows []NewA) ([]IDRow, error) {
 			Package:   "ctepg",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
 	p := paramsInsRows{
@@ -1147,6 +1149,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 				Package:   "ctepg",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
 		}
@@ -1506,6 +1509,7 @@ func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...Ins
 			Package:   "ctepg",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
 	p := paramsInsOrdered{
@@ -1556,6 +1560,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 				Package:   "ctepg",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
 		}
@@ -1789,6 +1794,7 @@ func (q *Queries) InsFiltered(ctx context.Context, rows []NewA, opts ...InsFilte
 			Package:   "ctepg",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 2),
+			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
@@ -1839,6 +1845,7 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, rows []NewA, opts ...InsFi
 				Package:   "ctepg",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 2),
+				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
 		}

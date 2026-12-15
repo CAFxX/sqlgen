@@ -691,6 +691,9 @@ type CollectionTooLargeError struct {
 	Statement    string
 	Package      string // the name of the generated package that owns the statement
 	Items, Limit int
+	// Reason says why the statement cannot be chunked ("it uses GROUP BY", "it writes and reads another table ...");
+	// it is set by the statement's own method, and empty for a pipeline operation.
+	Reason string
 	// Pipeline is set when the collection was queued as a pipeline operation, which is never chunked
 	// (whether or not the statement's own method would chunk it).
 	Pipeline bool
@@ -702,7 +705,10 @@ func (e *CollectionTooLargeError) Error() string {
 	if e.Pipeline {
 		return msg + ", and a pipeline operation is never chunked (split the collection over several operations, or call the statement's own method)"
 	}
-	return msg + ", and the statement cannot be chunked (its result is not the concatenation of per-chunk results)"
+	if e.Reason == "" {
+		return msg + ", and the statement cannot be chunked"
+	}
+	return msg + ", and the statement cannot be chunked: " + e.Reason
 }
 
 // Unwrap makes errors.Is(err, ErrCollectionTooLarge) true.

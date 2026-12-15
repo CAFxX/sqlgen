@@ -1226,6 +1226,7 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 			Package:   "pgq",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsItemsByIDs{
@@ -1305,6 +1306,7 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 				Package:   "pgq",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}
@@ -4588,6 +4590,9 @@ func (q *Queries) BumpScoresReturning(ctx context.Context, delta int64, ids []in
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(ids))
+	}
 	_, colMask, flagMask, _ := computeBumpScoresReturningKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descBumpScoresReturning.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -4959,6 +4964,9 @@ func (q *Queries) DeleteReturning(ctx context.Context, ids []int64, selectCols .
 		return nil, err
 	}
 	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	if totalRows > maxRows {
+		totalRows = len(genrt.DistinctElems(ids))
+	}
 	_, colMask, flagMask, _ := computeDeleteReturningKey(p, maxRows)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteReturning.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -5427,6 +5435,7 @@ func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error)
 			Package:   "pgq",
 			Items:     totalRows,
 			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsNamesByIDs{
@@ -5502,6 +5511,7 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 				Package:   "pgq",
 				Items:     totalRows,
 				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Reason:    "it uses ORDER BY",
 			})
 			return
 		}
