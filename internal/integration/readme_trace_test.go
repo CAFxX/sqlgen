@@ -406,6 +406,7 @@ func TestReadmeTraces(t *testing.T) {
 				return n, got[0]
 			}, afterIdle: func(sc sale) int64 {
 				reset()
+				measure(t, wdb, turns, func() {}) // settled: the idle is all the sale may pay for
 				// Over pgx's one second, after which its stdlib driver pings a connection before reusing it.
 				time.Sleep(1100 * time.Millisecond)
 				before := turns.Load()

@@ -107,9 +107,8 @@ func TestRealEngineWireFailurePathsLeaveTheConnectionClean(t *testing.T) {
 			}, duplicateKey, 2}, // the batch, which carries the caller's BEGIN, and the ROLLBACK
 		}
 		for _, f := range failures {
-			before := turns.Load()
-			err := f.run()
-			cost := turns.Load() - before
+			var err error
+			cost := measure(t, wdb, turns, func() { err = f.run() })
 			if err == nil || !f.check(err) {
 				t.Fatalf("%s: err = %v", f.name, err)
 			}
