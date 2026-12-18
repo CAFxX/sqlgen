@@ -66,20 +66,22 @@ var (
 )
 
 // ksStmt is one statement of keyset.yaml.tmpl as keyset_test.go.tmpl binds it: its sort columns, by the name they
-// are listed under and by the Go field name the generated OrderBy<Field> constants use.
+// are listed under and by the Go field name the generated OrderBy<Field> constants use. Args are the fields of its
+// Params struct other than After, Sort and Limit, as Go (`X: 2, `).
 type ksStmt struct {
-	Name, Label, Var string
-	Cols             []ksCol
+	Name, Label, Var, Args string
+	Cols                   []ksCol
 }
 
 type ksCol struct{ Name, Field string }
 
 func ksStatements() []ksStmt {
 	return []ksStmt{
-		{"KsAlias", "aliases of qualified columns", "alias", []ksCol{{"score", "Score"}, {"label", "Label"}, {"a_id", "AID"}, {"b_id", "BID"}}},
-		{"KsExpr", "aliases of expressions and an alias that is a real column name", "expr", []ksCol{{"lbl", "Lbl"}, {"rnk", "Rnk"}, {"id", "ID"}}},
-		{"KsShared", "bare names that both tables have", "shared", []ksCol{{"grp", "Grp"}, {"score", "Score"}, {"id", "ID"}}},
-		{"KsQualified", "qualified names", "qualified", []ksCol{{"b.score", "Score"}, {"b.id", "ID"}}},
+		{"KsAlias", "aliases of qualified columns", "alias", "", []ksCol{{"score", "Score"}, {"label", "Label"}, {"a_id", "AID"}, {"b_id", "BID"}}},
+		{"KsExpr", "aliases of expressions and an alias that is a real column name", "expr", "", []ksCol{{"lbl", "Lbl"}, {"rnk", "Rnk"}, {"id", "ID"}}},
+		{"KsShared", "bare names that both tables have", "shared", "", []ksCol{{"grp", "Grp"}, {"score", "Score"}, {"id", "ID"}}},
+		{"KsQualified", "qualified names", "qualified", "", []ksCol{{"b.score", "Score"}, {"b.id", "ID"}}},
+		{"KsParam", "a parameterized expression under a table column's name", "param", "X: 2, ", []ksCol{{"score", "Score"}, {"id", "ID"}}},
 	}
 }
 

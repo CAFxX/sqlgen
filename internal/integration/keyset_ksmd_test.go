@@ -69,10 +69,25 @@ func ksCasesKsmd(db *sql.DB) []ksCase {
 			return q.KsQualified(ctx, ksmd.KsQualifiedParams{After: after, Sort: order, Limit: limit})
 		}, ksmd.KsQualifiedOrderOf(ts...), ksmd.KsQualifiedSeekAfter, limit)
 	}
+	param := func(ctx context.Context, terms []ksTerm, limit int64) func() ([]string, error) {
+		cols := []ksmd.KsParamOrderCol{ksmd.KsParamOrderByScore, ksmd.KsParamOrderByID}
+		var ts []ksmd.KsParamOrderTerm
+		for _, t := range terms {
+			if t.desc {
+				ts = append(ts, cols[t.col].Desc())
+			} else {
+				ts = append(ts, cols[t.col].Asc())
+			}
+		}
+		return ksPage(func(after ksmd.KsParamSeek, order ksmd.KsParamOrder, limit int64) ([]ksmd.KsParamRow, error) {
+			return q.KsParam(ctx, ksmd.KsParamParams{X: 2, After: after, Sort: order, Limit: limit})
+		}, ksmd.KsParamOrderOf(ts...), ksmd.KsParamSeekAfter, limit)
+	}
 	return []ksCase{
 		{name: "aliases of qualified columns", cols: []string{"score", "label", "a_id", "b_id"}, open: alias},
 		{name: "aliases of expressions and an alias that is a real column name", cols: []string{"lbl", "rnk", "id"}, open: expr},
 		{name: "bare names that both tables have", cols: []string{"grp", "score", "id"}, open: shared},
 		{name: "qualified names", cols: []string{"b.score", "b.id"}, open: qualified},
+		{name: "a parameterized expression under a table column's name", cols: []string{"score", "id"}, open: param},
 	}
 }

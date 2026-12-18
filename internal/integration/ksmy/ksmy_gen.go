@@ -181,6 +181,13 @@ type KsQualifiedRow struct {
 	Score int64
 }
 
+// KsParamRow is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type KsParamRow struct {
+	ID    int64
+	Score int64
+}
+
 // KsAliasCols selects output columns of KsAlias: OR the KsAliasCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // sqlgen.ErrInvalidArgument.
@@ -976,7 +983,7 @@ var descKsQualified = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Package:    "ksmy",
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
-	SortKeys:   []string{"b.score", "b.id"},
+	SortKeys:   []string{"(b.score)", "(b.id)"},
 	Segments:   []string{"SELECT ", "\n", "FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -1132,4 +1139,238 @@ func (pl *Pipeline) KsQualified(p KsQualifiedParams) *sqlgen.SliceFuture[KsQuali
 		func(rs genrt.RowScanner, dst *KsQualifiedRow) error { return scanKsQualifiedRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.SliceFuture[KsQualifiedRow])(fut)
+}
+
+// KsParamCols selects output columns of KsParam: OR the KsParamCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type KsParamCols uint64
+
+const (
+	KsParamColID    KsParamCols = 1 << 0
+	KsParamColScore KsParamCols = 1 << 1
+	KsParamColsAll  KsParamCols = (1 << 2) - 1
+)
+
+// KsParamOrderCol is a sort column of KsParam: KsParamOrderBy<Col>.Asc() or .Desc() gives it a direction.
+type KsParamOrderCol uint8
+
+// KsParamOrderTerm is a sort column with a direction, accepted by KsParamOrderOf.
+type KsParamOrderTerm uint8
+
+func (c KsParamOrderCol) Asc() KsParamOrderTerm  { return KsParamOrderTerm(genrt.Asc(uint8(c))) }
+func (c KsParamOrderCol) Desc() KsParamOrderTerm { return KsParamOrderTerm(genrt.Desc(uint8(c))) }
+
+const (
+	KsParamOrderByScore KsParamOrderCol = 0
+	KsParamOrderByID    KsParamOrderCol = 1
+)
+
+// KsParamOrder is the sort of KsParam, built by KsParamOrderOf. The zero KsParamOrder is the order the statement lists:
+// every sort column, in that order, ascending. A cursor (KsParamSeek) is only valid with the order it was built under.
+type KsParamOrder struct{ o genrt.Order }
+
+// KsParamOrderOf returns the sort of the given terms in their order; the last sort column, which breaks every
+// tie, is appended ascending (or descending after a descending term) when not named. No term is the zero
+// order. A term list that repeats a column makes the statement fail with sqlgen.ErrInvalidArgument.
+func KsParamOrderOf(terms ...KsParamOrderTerm) KsParamOrder {
+	return KsParamOrder{genrt.PackOrder(2, terms...)}
+}
+
+// KsParamSeek is the keyset cursor of KsParam: the position after one row in the sort order it was built with
+// (KsParamSeekAfter, KsParamSeekAt). It is only valid with that order: any other order makes the statement
+// fail with sqlgen.ErrInvalidArgument. The zero value is the first page.
+type KsParamSeek struct{ s genrt.Seek }
+
+// KsParamSeekKey holds the values of the sort columns (score, id) of the row a page follows, for
+// example the values of a decoded page token. Pass it to KsParamSeekAt.
+type KsParamSeekKey struct {
+	Score int64
+	ID    int64
+}
+
+// KsParamSeekAt returns the cursor positioned after the row with the sort column values key, in order.
+func KsParamSeekAt(order KsParamOrder, key KsParamSeekKey) KsParamSeek {
+	return KsParamSeek{genrt.NewSeek(order.o, []any{key.Score, key.ID})}
+}
+
+// KsParamSeekAfter returns the cursor positioned after row in the sort order order: the rows that follow row
+// when the rows are sorted by order. Use it with that same order as the statement's sort.
+func KsParamSeekAfter(row KsParamRow, order KsParamOrder) KsParamSeek {
+	return KsParamSeek{genrt.NewSeek(order.o, []any{row.Score, row.ID})}
+}
+
+type KsParamParams struct {
+	X          int64
+	After      KsParamSeek
+	Sort       KsParamOrder
+	Limit      int64
+	SelectCols KsParamCols
+}
+
+var descKsParam = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "KsParam",
+	Package:    "ksmy",
+	StmtVerb:   genrt.VerbSelect,
+	TopOrderBy: true,
+	SortKeys:   []string{"(d.score)", "(b.id)"},
+	Segments:   []string{"SELECT ", "\n", "FROM (SELECT b.id, abs(b.score - ", ") AS score FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id) AS d\nJOIN sg_ks_b b ON b.id = d.id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSeek},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotOrder},
+		{Kind: genrt.SlotScalar},
+	},
+	SelectColExprs: []string{"b.id", "d.score"},
+	OrderCols:      []string{"score", "id"},
+	OrderSQL:       []string{"d.score", "b.id"},
+	SeekExprs:      []string{"d.score", "b.id"},
+})
+
+func expandKsParamParams(dst *[]any, dialect genrt.Dialect, p KsParamParams) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("ksmy.KsParam", uint64(p.SelectCols), uint64(KsParamColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.X)
+	if p.After.s.IsActive() {
+		if err := genrt.AppendSeekArgs(dst, dialect, "ksmy.KsParam", "After", "Sort", descKsParam.OrderCols, p.Sort.o, p.After.s); err != nil {
+			return err
+		}
+	}
+	if err := genrt.CheckOrder("ksmy.KsParam", "Sort", descKsParam.OrderCols, p.Sort.o); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandKsParamArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandKsParamParams(dst, dialect, params.(KsParamParams))
+}
+
+func computeKsParamKey(p KsParamParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & KsParamColsAll)
+	if colMask != 0 {
+		colMask |= 0x3
+	}
+	if colMask == uint64(KsParamColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	hasSeek = p.After.s.IsActive()
+	orderSpec = p.Sort.o
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 8
+	vk := genrt.MakeVariantKey(descKsParam.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// KsParamQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func KsParamQuery(p KsParamParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeKsParamKey(p)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
+	}
+	return genrt.NewQuery(descKsParam, in, p, expandKsParamArgs)
+}
+
+func scanKsParamRow(scanner interface{ Scan(...any) error }, dst *KsParamRow, colMask uint64) error {
+	_ = colMask
+	var item KsParamRow
+	var scanBuf [2]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(KsParamColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Score
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) KsParam(ctx context.Context, p KsParamParams) ([]KsParamRow, error) {
+	return sqlgen.AppendTo(nil, q.KsParamSeq(ctx, p))
+}
+
+func (q *Queries) KsParamSeq(ctx context.Context, p KsParamParams) iter.Seq2[KsParamRow, error] {
+	return func(yield func(KsParamRow, error) bool) {
+		var zero KsParamRow
+		vk, colMask, flagMask, approxArgs := computeKsParamKey(p)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandKsParamParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		_ = colMask
+		in := genrt.RenderInput{
+			ColMask:   colMask,
+			FlagMask:  flagMask,
+			OrderSpec: p.Sort.o,
+			HasSeek:   p.After.s.IsActive(),
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descKsParam.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descKsParam, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
+		var item KsParamRow
+		for sqlRows.Next() {
+			call.Row()
+			if err := scanKsParamRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) KsParam(p KsParamParams) *sqlgen.SliceFuture[KsParamRow] {
+	vk, colMask, flagMask, approxArgs := computeKsParamKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandKsParamParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		OrderSpec: p.Sort.o,
+		HasSeek:   p.After.s.IsActive(),
+	}
+	fut := genrt.QueueSlice(pl.p, descKsParam.StmtID, descKsParam, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *KsParamRow) error { return scanKsParamRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[KsParamRow])(fut)
 }

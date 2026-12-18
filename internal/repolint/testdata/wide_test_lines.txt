@@ -82,7 +82,7 @@
 6 internal/gen/parse_internal_test.go
 12 internal/gen/plan_test.go
 1 internal/gen/scalar_result_test.go
-8 internal/gen/seek_exprs_internal_test.go
+7 internal/gen/seek_exprs_internal_test.go
 34 internal/gen/select_cols_forced_internal_test.go
 1 internal/gen/select_cols_positional_test.go
 12 internal/gen/sort_keys_internal_test.go
