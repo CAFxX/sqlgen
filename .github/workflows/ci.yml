@@ -48,7 +48,7 @@ jobs:
       - name: benchmarks (smoke)
         run: make bench-smoke
       - name: stop the job clock
-        run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
+        run: scripts/ci-budget.sh stop >> "$GITHUB_ENV"
 
       # Go touches the entries it uses once an hour at most, so what this run did not use is older than that: dropped,
       # so that the cache stays what the next run needs, not everything every earlier commit compiled (it restores
@@ -86,7 +86,7 @@ jobs:
         run: make test-race-hermetic
 
       - name: stop the job clock
-        run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
+        run: scripts/ci-budget.sh stop >> "$GITHUB_ENV"
 
       - name: compile what only the engine and marketplace jobs run, for the cache
         if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
@@ -174,7 +174,7 @@ jobs:
         if: ${{ !cancelled() && steps.up.outcome == 'success' && matrix.integration_only != true && (startsWith(matrix.engine, 'mysql') || startsWith(matrix.engine, 'mariadb') || matrix.engine == 'tidb') }}
         run: make test-mysqlwire ENGINES=${{ matrix.engine }}
       - name: stop the job clock
-        run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
+        run: scripts/ci-budget.sh stop >> "$GITHUB_ENV"
       - name: within the time budget
         run: scripts/ci-budget.sh engines-${{ matrix.engine }} "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
       - name: engine logs on failure
@@ -216,7 +216,7 @@ jobs:
       - name: ${{ matrix.suite }} tests (race) against postgres18
         run: make test-postgres18-${{ matrix.suite }} INTEG_TIMEOUT=15m GOTESTFLAGS="-v -exec='$PWD/scripts/ci-engines.sh wait'"
       - name: stop the job clock
-        run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
+        run: scripts/ci-budget.sh stop >> "$GITHUB_ENV"
       - name: within the time budget
         run: scripts/ci-budget.sh engines-postgres18-${{ matrix.suite }} "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
       - name: engine logs on failure

@@ -30,10 +30,11 @@ shard_regex = go run ./internal/testshard plan -dir internal/integration -durati
 # uses pgx's stdlib driver: the same suite then checks sqlgen's sequential calls run in-band (test-postgres18 runs both).
 PG_POOL ?=
 
-# t.Parallel width of the engine suites, per engine of ENGINES (all of them when empty: as for one), as a test runs
-# its engines one after the other. YugabyteDB gets fewer: every backend costs memory of its own, and the server's get
-# killed at the compose stack's 4 GiB limit.
-PARALLEL ?= $(shell echo $$(( $(if $(filter yugabyte,$(or $(subst $(comma), ,$(ENGINES)),yugabyte)),4,8) * $(words $(or $(subst $(comma), ,$(ENGINES)),all)) )))
+# t.Parallel width of the engine suites: 8 per engine of ENGINES, as a test runs its engines one after the other.
+# With YugabyteDB among them (as when ENGINES is empty: all of them) 4: every backend costs memory of its own, and the
+# server's get killed at the compose stack's 4 GiB limit.
+engine_words = $(subst $(comma), ,$(ENGINES))
+PARALLEL ?= $(if $(filter yugabyte,$(or $(engine_words),yugabyte)),4,$(shell echo $$((8 * $(words $(engine_words))))))
 
 comma := ,
 ENV := . scripts/engines-env.sh &&

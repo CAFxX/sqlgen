@@ -99,11 +99,23 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &compose); err != nil {
 		t.Fatal(err)
 	}
+	// the wire driver of an engine: the job's steps choose it by the first engine of the job
+	wire := func(engine string) string {
+		for _, p := range []string{"postgres", "cockroach", "yugabyte"} {
+			if strings.HasPrefix(engine, p) {
+				return "pgxwire"
+			}
+		}
+		return "mysqlwire"
+	}
 	served := []string{"postgres18"} // and those of the engines job
 	for _, set := range job.engines() {
 		engines := strings.Split(set, ",")
 		if len(engines) > 2 || len(engines) > 1 && !slices.Contains(job.Strategy.Matrix.Engine, set) {
 			t.Errorf("engine job %q: a job runs one engine, or a pair of unsharded ones", set)
+		}
+		if wire(engines[0]) != wire(engines[len(engines)-1]) {
+			t.Errorf("engine job %q: a pair is of engines of one wire driver, which the job's steps test", set)
 		}
 		served = append(served, engines...)
 	}
@@ -266,6 +278,57 @@ func TestPostgres18JobsRunEverySuiteOnce(t *testing.T) {
 	}
 }
 
+// The race job runs `make test-race-hermetic`: every hermetic suite under the race detector at once (what the jobs
+// race and race-sqlite ran), a failing one not stopping the others.
+func TestRaceJobRunsEveryHermeticSuite(t *testing.T) {
+	t.Parallel()
+	var runs []string
+	for _, s := range readCI(t).Jobs["race"].Steps {
+		if f := strings.Fields(s.Run); len(f) > 1 && f[0] == "make" && !strings.HasSuffix(f[1], "-build") {
+			runs = append(runs, s.Run)
+		}
+	}
+	if want := []string{"make test-race-hermetic"}; !slices.Equal(runs, want) {
+		t.Errorf("the race job runs %q, want %q", runs, want)
+	}
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip(err)
+	}
+	cmd := exec.Command("make", "-n", "test-race-hermetic")
+	cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MFLAGS=")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n test-race-hermetic: %v: %s", err, out)
+	}
+	var suites []string
+	for line := range strings.Lines(string(out)) {
+		if !strings.Contains(line, "go test ") {
+			continue
+		}
+		module := "."
+		if _, after, found := strings.Cut(line, "cd "); found {
+			module, _, _ = strings.Cut(after, " ")
+		}
+		if _, after, found := strings.Cut(line, "-run "); found {
+			run, _, _ := strings.Cut(after, " ")
+			module += " " + run
+		}
+		suites = append(suites, module)
+		if !strings.Contains(line, " -race ") || !strings.Contains(line, " -count=1 ") {
+			t.Errorf("without the race detector or -count=1: %s", line)
+		}
+	}
+	slices.Sort(suites)
+	want := []string{".", "cmd/sqlgen-verify", "internal/integration 'TestFuzz'", "internal/integration '^TestVerify'",
+		"wire/mysqlwire", "wire/pgxwire"}
+	if !slices.Equal(suites, want) {
+		t.Errorf("make test-race-hermetic tests %q, want %q", suites, want)
+	}
+	if !strings.Contains(string(out), " -k ") {
+		t.Errorf("a failing suite must not stop the others (make -k):\n%s", out)
+	}
+}
+
 // Every job of ci.yml times itself against a recorded budget, and every budget belongs to a job. What is measured is
 // what scripts/ci-budgets.txt defines: from the job's clock to its last test step.
 func TestEveryCIJobHasATimeBudget(t *testing.T) {
@@ -322,7 +385,7 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 func checkBudgetSteps(t *testing.T, name, label string, job ciJob) {
 	t.Helper()
 	const (
-		stopClock = `echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"`
+		stopClock = `scripts/ci-budget.sh stop >> "$GITHUB_ENV"`
 		fillCache = "github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''"
 	)
 	check := fmt.Sprintf(`scripts/ci-budget.sh %s "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"`, label)
@@ -393,36 +456,48 @@ func TestCIBudgetScript(t *testing.T) {
 		})
 	}
 
-	// `clock` starts the clock and takes the CPU counters, from which the check reports how busy the runner was;
-	// counters it cannot read leave the check as it is.
+	// `clock` and `stop` take the time and the CPU counters (busy and all jiffies, µs waited for a core), from which
+	// the check reports how busy the runner was over the job's time; counters it cannot read leave the check as it is.
 	t.Run("clock", func(t *testing.T) {
 		t.Parallel()
 		if _, err := os.Stat("/proc/stat"); err != nil {
 			t.Skip("the runners are Linux: ", err)
 		}
-		out, err := exec.Command("sh", "scripts/ci-budget.sh", "clock").Output()
-		if err != nil {
-			t.Fatal(err)
-		}
 		env := map[string]string{}
-		for line := range strings.Lines(string(out)) {
-			k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
-			env[k] = v
+		for _, mode := range []string{"clock", "stop"} {
+			out, err := exec.Command("sh", "scripts/ci-budget.sh", mode).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for line := range strings.Lines(string(out)) {
+				k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+				env[k] = v
+			}
 		}
-		if len(env) != 2 || len(strings.Fields(env["CI_CPU"])) != 3 {
-			t.Fatalf("clock: %q, want CI_STARTED and CI_CPU (busy, all, waited) for $GITHUB_ENV", out)
+		if len(env) != 4 || len(strings.Fields(env["CI_CPU"])) != 3 || len(strings.Fields(env["CI_CPU_ENDED"])) != 3 {
+			t.Fatalf("clock, stop: %v, want CI_STARTED, CI_CPU, CI_ENDED, CI_CPU_ENDED (busy, all, waited)", env)
 		}
-		start, err := strconv.ParseInt(env["CI_STARTED"], 10, 64)
-		if now := time.Now().Unix(); err != nil || start < now-60 || start > now {
-			t.Fatalf("clock: CI_STARTED=%q, want the time now (%d): %v", env["CI_STARTED"], now, err)
+		for _, k := range []string{"CI_STARTED", "CI_ENDED"} {
+			at, err := strconv.ParseInt(env[k], 10, 64)
+			if now := time.Now().Unix(); err != nil || at < now-60 || at > now {
+				t.Fatalf("%s=%q, want the time now (%d): %v", k, env[k], now, err)
+			}
 		}
-		end := strconv.FormatInt(start+1, 10)
-		for cpu, report := range map[string]bool{env["CI_CPU"]: true, "garbage": false, "0 0 0": true} {
-			cmd := exec.Command("sh", "scripts/ci-budget.sh", "quick", strconv.FormatInt(start-1, 10), end)
-			cmd.Env = append(os.Environ(), "BUDGETS="+budgets, "CI_CPU="+cpu)
+		for _, c := range []struct{ started, ended, says string }{
+			{"100 1000 0", "300 1400 2000000", " cores 50% busy, tasks waiting for a core 100% of the time, over 2s"},
+			{"0 0 0", "100 400 1000000", " cores 25% busy, tasks waiting for a core 50% of the time, over 2s"},
+			{env["CI_CPU"], env["CI_CPU_ENDED"], "% of the time, over 2s"},
+			{"100 1000 0", "100 1000 0", ""}, // no time passed on the counters
+			{"garbage", "300 1400 2000000", ""},
+			{"100 1000 0", "", ""},
+		} {
+			cmd := exec.Command("sh", "scripts/ci-budget.sh", "quick", "100", "102")
+			cmd.Env = append(os.Environ(), "BUDGETS="+budgets, "CI_CPU="+c.started, "CI_CPU_ENDED="+c.ended)
 			out, err := cmd.CombinedOutput()
-			if got := strings.Contains(string(out), "% busy, tasks waiting for a core "); err != nil || got != report {
-				t.Errorf("CI_CPU=%q: err = %v, output %q, want a runner report: %v", cpu, err, out, report)
+			report := strings.Contains(string(out), "runner: ")
+			if err != nil || report != (c.says != "") || !strings.Contains(string(out), c.says) {
+				t.Errorf("CI_CPU=%q CI_CPU_ENDED=%q: err = %v, output %q, want %q",
+					c.started, c.ended, err, out, c.says)
 			}
 		}
 	})
@@ -530,6 +605,24 @@ func TestWireDriversAreGatedPerEngine(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The engine suites' t.Parallel width (PARALLEL) is 8 per engine of ENGINES, as a test runs its engines one after the
+// other (a pair in a CI job keeps each server as busy as alone), and 4 with YugabyteDB among them (or all engines).
+func TestParallelWidthIsPerEngine(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip(err)
+	}
+	for engines, want := range map[string]string{"": "4", "sqlite": "8", "mysql84": "8", "mysql84,mysql97": "16",
+		"yugabyte": "4", "postgres15,yugabyte": "4", "postgres15,mysql84,tidb": "24"} {
+		cmd := exec.Command("make", "-n", "test-verify", "ENGINES="+engines)
+		cmd.Env = append(os.Environ(), "MAKEFLAGS=", "MFLAGS=")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), " -parallel "+want+" ") {
+			t.Errorf("ENGINES=%q: %v: want -parallel %s in %s", engines, err, want, out)
+		}
 	}
 }
 
