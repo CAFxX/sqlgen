@@ -101,7 +101,9 @@ statements:
   # leaves out those in :except_suborders and :except_returns (each the text of a bigint[]).
   #
   # The first cancels the shipments still awaiting and returns the ids of their suborders, as a
-  # bigint[], for the statements that give back their money, their stock and record it.
+  # bigint[], for the statements that give back their money, their stock and record it. What it
+  # changes is what it locked, as it locked it: PostgreSQL checks the pick again on the row's last
+  # version when it takes the lock.
   - name: CancelOverdue
     kind: one
     args: struct
@@ -122,7 +124,7 @@ statements:
       ), canceled AS (
         UPDATE fulfillment.shipments h SET status = 'canceled'
         FROM due d
-        WHERE h.tenant_id = :tenant_id AND h.suborder_id = d.suborder_id AND h.status = 'awaiting'
+        WHERE h.tenant_id = :tenant_id AND h.suborder_id = d.suborder_id
         RETURNING h.suborder_id
       )
       SELECT CAST(ARRAY(SELECT suborder_id FROM canceled ORDER BY suborder_id) AS text)
@@ -148,7 +150,7 @@ statements:
       ), expired AS (
         UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()
         FROM due d
-        WHERE r.tenant_id = :tenant_id AND r.id = d.id AND r.status = 'requested'
+        WHERE r.tenant_id = :tenant_id AND r.id = d.id
         RETURNING r.id
       )
       SELECT count(*) AS expired:int64 FROM expired

@@ -175,6 +175,7 @@ var budgets = map[string]trips{
 	"Reconcile: 10 declined refunds":                        {control: 1},
 	"Sweep: nothing to do":                                  {control: 1},
 	"Sweep: 10 shipments and 10 returns":                    {app: 1, control: 1},
+	"Sweep: what was overdue has ended":                     {control: 1},
 	"PayOutAll: 5 marketplaces":                             {app: 5, control: 1},
 
 	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step
@@ -972,6 +973,7 @@ func TestBudgetsOfPasses(t *testing.T) {
 		m.late(t, get(m.sendBack(t, s, parts[0], units{0: 1}))(t).ID)
 	}
 	sweep("Sweep: 10 shipments and 10 returns", app.Swept{Canceled: 10, Expired: 10})
+	sweep("Sweep: what was overdue has ended", app.Swept{})
 	reconcile("Reconcile: 10 refunds", app.Tally{HandedBack: 10})
 
 	for i := range 10 {

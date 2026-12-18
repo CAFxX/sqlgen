@@ -85,8 +85,8 @@ func (w *till) expire(id platform.PublicID) error {
 		!errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	return leftAlone(app.SweepOf(w.ful, ctx, w.Tenant, later,
-		&fulfillment.Late{Returns: []int64{internal}}))
+	return leftAlone(app.SweepOf(w.ful, ctx, w.Tenant,
+		pastDue(&fulfillment.Late{Returns: []int64{internal}})))
 }
 
 // late lets the time a return has to arrive pass.

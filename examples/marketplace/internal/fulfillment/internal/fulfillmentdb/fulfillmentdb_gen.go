@@ -909,9 +909,9 @@ var descCancelOverdue = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	Package:    "fulfillmentdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 6, WithEnd: 88, WithMain: 89,
+	HoistWith:  true, WithSeg: 6, WithEnd: 62, WithMain: 63,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH a AS (\n  SELECT CAST(", " AS timestamptz) AS before,\n         CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT h.suborder_id FROM a, fulfillment.shipments h\n  WHERE h.tenant_id = ", " AND h.status = 'awaiting'\n    AND h.ship_by <= LEAST(a.before, statement_timestamp())\n    AND (a.only IS NULL OR h.suborder_id = ANY (a.only))\n    AND h.suborder_id <> ALL (a.except)\n  ORDER BY h.ship_by, h.suborder_id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF h SKIP LOCKED\n), canceled AS (\n  UPDATE fulfillment.shipments h SET status = 'canceled'\n  FROM due d\n  WHERE h.tenant_id = ", " AND h.suborder_id = d.suborder_id AND h.status = 'awaiting'\n  RETURNING h.suborder_id\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM canceled ORDER BY suborder_id) AS text)\n  AS suborders", "", ""},
+	Segments:  []string{"WITH a AS (\n  SELECT CAST(", " AS timestamptz) AS before,\n         CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT h.suborder_id FROM a, fulfillment.shipments h\n  WHERE h.tenant_id = ", " AND h.status = 'awaiting'\n    AND h.ship_by <= LEAST(a.before, statement_timestamp())\n    AND (a.only IS NULL OR h.suborder_id = ANY (a.only))\n    AND h.suborder_id <> ALL (a.except)\n  ORDER BY h.ship_by, h.suborder_id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF h SKIP LOCKED\n), canceled AS (\n  UPDATE fulfillment.shipments h SET status = 'canceled'\n  FROM due d\n  WHERE h.tenant_id = ", " AND h.suborder_id = d.suborder_id\n  RETURNING h.suborder_id\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM canceled ORDER BY suborder_id) AS text)\n  AS suborders", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1027,9 +1027,9 @@ var descExpireOverdue = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	Package:    "fulfillmentdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 6, WithEnd: 62, WithMain: 63,
+	HoistWith:  true, WithSeg: 6, WithEnd: 35, WithMain: 36,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH a AS (\n  SELECT CAST(", " AS timestamptz) AS before,\n         CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT r.id FROM a, fulfillment.returns r\n  WHERE r.tenant_id = ", " AND r.status = 'requested'\n    AND r.receive_by <= LEAST(a.before, statement_timestamp())\n    AND (a.only IS NULL OR r.id = ANY (a.only)) AND r.id <> ALL (a.except)\n  ORDER BY r.receive_by, r.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF r SKIP LOCKED\n), expired AS (\n  UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()\n  FROM due d\n  WHERE r.tenant_id = ", " AND r.id = d.id AND r.status = 'requested'\n  RETURNING r.id\n)\nSELECT count(*) AS expired ", "FROM expired", ""},
+	Segments:  []string{"WITH a AS (\n  SELECT CAST(", " AS timestamptz) AS before,\n         CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT r.id FROM a, fulfillment.returns r\n  WHERE r.tenant_id = ", " AND r.status = 'requested'\n    AND r.receive_by <= LEAST(a.before, statement_timestamp())\n    AND (a.only IS NULL OR r.id = ANY (a.only)) AND r.id <> ALL (a.except)\n  ORDER BY r.receive_by, r.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF r SKIP LOCKED\n), expired AS (\n  UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()\n  FROM due d\n  WHERE r.tenant_id = ", " AND r.id = d.id\n  RETURNING r.id\n)\nSELECT count(*) AS expired ", "FROM expired", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},

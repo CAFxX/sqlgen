@@ -12,12 +12,11 @@ import (
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
 
-// SweepOf is one pipeline of a sweep of the tenant, of what was overdue at before (or is now, if
-// that is earlier) and is named in only, when it is not nil.
-func SweepOf(f *Fulfillment, ctx context.Context, tenant platform.TenantID, before time.Time,
-	only *fulfillment.Late) (Swept, error) {
-	return f.sweepPage(ctx, tenant, fulfillment.Pick{Before: before, Limit: MaxSweepPage,
-		Only: only}, time.Minute)
+// SweepOf is one pipeline of a sweep of the tenant, of what pick picks, with no isolation of a
+// row the database refuses.
+func SweepOf(f *Fulfillment, ctx context.Context, tenant platform.TenantID,
+	pick fulfillment.Pick) (Swept, error) {
+	return f.sweepPage(ctx, tenant, pick, time.Minute)
 }
 
 // CapRuns lowers the pages of s's payout runs (MaxRunPages).
