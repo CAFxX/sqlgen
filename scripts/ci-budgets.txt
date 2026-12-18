@@ -14,6 +14,12 @@
 # the clock of each job: integration 51 s, integration-pgxwire 32 to 45, marketplace-app 52 to 57, marketplace-slow 51
 # to 55, marketplace-rest 49 to 52. All of these suites were one job of 166 to 194 s (budget 210).
 #
+# engines-postgres18-drivers: sqlgen-verify's and pgxwire's own tests, which ran in the integration job. On 2026-12-15
+# (main dd2c801) that job took 127 s against 120: its Go cache restore took 60 s (393 MB; 7 to 9 s in the other jobs of the
+# run and in the runs before) and its test step 64 s against 31 to 63 s. The suite itself had not slowed (27 to 31 s of
+# tests in four runs). Compiling those two test binaries beside the suite's, the longest compile of the job, slowed it on
+# 4 cores: the job is now 51 to 63 s (28 to 35 s of tests) and the new job 38 to 41 s.
+#
 # engines-mysql*, engines-mariadb*: a job per engine, the floor. They were two jobs of a pair of engines each (budget
 # 130 from a recorded 81 s, 1.6 times the longest of four main runs): 77 to 165 s typical, 338 s once, so the first of
 # them failed once at 165 s with nothing wrong. Each engine on a runner of its own takes 42 to 68 s in 5 runs (the
@@ -33,8 +39,9 @@ test                               120  # recorded 34
 race                               120  # recorded 60 (typical 53 to 60)
 race-sqlite                        120  # recorded 48 (43 to 48; once 244 s, 117 s of them the cache restore of 629 MB)
 engines-postgres15                 120  # recorded 44
-engines-postgres18-integration         120  # recorded 55 (typical 51)
+engines-postgres18-integration         120  # recorded 63 (typical 51 to 53)
 engines-postgres18-integration-pgxwire 120  # recorded 69 (typical 32 to 45)
+engines-postgres18-drivers             120  # recorded 41 (38 to 41)
 engines-postgres18-marketplace-app     120  # recorded 67 (typical 52 to 57)
 engines-postgres18-marketplace-slow    120  # recorded 55 (typical 51 to 55)
 engines-postgres18-marketplace-rest    120  # recorded 52 (typical 49 to 52)
