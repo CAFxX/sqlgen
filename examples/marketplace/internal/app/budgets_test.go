@@ -438,7 +438,7 @@ func TestBudgetsOfPages(t *testing.T) {
 	first := found("Search", search.Params{Limit: 1})
 	system := get(catalog.HasOption("os", "ios", "android"))(t)
 	every := search.Params{Category: &electronics, Limit: 7, Sort: search.PriceLowToHigh,
-		MinPrice: ptr[int64](1_000), MaxPrice: ptr[int64](100_000_000),
+		MinPrice: new(int64(1_000)), MaxPrice: new(int64(100_000_000)),
 		Attributes: []catalog.AttributeFilter{system}}
 	found("Search: a category, every filter", every)
 	found("Search: the next page", search.Params{Limit: 1, Cursor: first.Results.Next})
@@ -906,7 +906,6 @@ func TestBudgetsOfNotifications(t *testing.T) {
 func TestBudgetsOfPasses(t *testing.T) {
 	t.Parallel()
 	m := newMeter(t, testpg.Fresh(t))
-	ignore := func(app.Finding) {}
 	pass := func(row string, want app.Tally) {
 		t.Helper()
 		m.succeeds(t, row, func() error {

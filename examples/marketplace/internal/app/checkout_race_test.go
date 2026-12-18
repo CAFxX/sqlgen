@@ -113,7 +113,7 @@ func TestRacingCheckoutsSettleByTheRules(t *testing.T) {
 		t.Run("a coupon's last redemption", func(t *testing.T) {
 			t.Parallel()
 			mug := s.items(t, "Coupon mug", racers, 1000)[0]
-			s.promotion(t, get(pricing.Percent(1000))(t), nil, "LAST", ptr[int64](1), 1)
+			s.promotion(t, get(pricing.Percent(1000))(t), nil, "LAST", new(int64(1)), 1)
 			wins := race(t, s, "coupon", func(buyer int64) orders.Request {
 				return request(t, "k", s.put(t, buyer, mug, 1), "LAST", eur(t, 900))
 			}, pricing.CouponUnavailable)

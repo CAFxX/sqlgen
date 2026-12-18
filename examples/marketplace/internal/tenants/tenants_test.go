@@ -16,8 +16,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testpg.Run(m)) }
 
-func ptr[T any](v T) *T { return &v }
-
 // Registering a person, their login, an organization, a role, its permissions and a membership is
 // one atomic pipeline: the person id flows from RegisterPerson into CreateUser on the server
 // (sqlgen.Arg), and the whole onboarding is a single network round trip once the statement shapes
@@ -36,7 +34,7 @@ func TestOnboardingIsOneAtomicRoundTrip(t *testing.T) {
 			ops := tenants.In(p, tenant)
 			person := ops.RegisterPerson("Ada", "Lovelace "+suffix, nil)
 			userF = ops.CreateUser(person.Arg(), "ada."+suffix+"@example.com")
-			orgF = ops.RegisterOrganization("Analytical Engines "+suffix, ptr("TAX-"+suffix), nil)
+			orgF = ops.RegisterOrganization("Analytical Engines "+suffix, new("TAX-"+suffix), nil)
 			ops.CreateRole("owner_"+suffix, "Owner").AssertFound()
 			ops.GrantPermissions([]tenants.RoleGrant{
 				{RoleKey: "owner_" + suffix, Permission: "listings.manage"},

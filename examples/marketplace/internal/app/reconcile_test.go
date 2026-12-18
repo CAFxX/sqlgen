@@ -346,7 +346,7 @@ func TestAHandBackIsOncePerStop(t *testing.T) {
 	for i, err := range testpg.Together(passes, func(i int) error {
 		var err error
 		tallies[i], err = a.pay.Reconcile(ctx, a.control,
-			app.Reconciliation{Idle: time.Hour, Page: 3}, func(app.Finding) {})
+			app.Reconciliation{Idle: time.Hour, Page: 3}, ignore)
 		return err
 	}) {
 		if err != nil {
@@ -919,7 +919,7 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	a.overdueReturn(t)
 	control, sent := a.d.PlatformRecording(t, platform.RoleOperator)
 	db, ran := a.d.PlatformRecording(t, platform.RoleApp)
-	if _, err := a.pay.Reconcile(ctx, control, patient(0), func(app.Finding) {}); err != nil {
+	if _, err := a.pay.Reconcile(ctx, control, patient(0), ignore); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := app.NewFulfillment(db).Sweep(ctx, control, 2, time.Minute, ignore); err != nil ||

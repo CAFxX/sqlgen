@@ -157,7 +157,7 @@ func (s *shop) put(t testing.TB, buyer int64, it item, quantity int) int64 {
 	return get(s.a.PutInCart(ctx, s.Tenant, buyer, it.listing, quantity))(t)
 }
 
-// line of a cart: an item and its quantity.
+// cartLine is a line of a cart: an item and its quantity.
 type cartLine struct {
 	it       item
 	quantity int
@@ -185,7 +185,7 @@ func couponCode(t testing.TB, code string) *pricing.CouponCode {
 	if code == "" {
 		return nil
 	}
-	return ptr(get(pricing.ParseCouponCode(code))(t))
+	return new(get(pricing.ParseCouponCode(code))(t))
 }
 
 // eur is an amount in the test shops' currency.
@@ -612,7 +612,7 @@ func TestACheckoutChargesWhatTheBuyerWasShown(t *testing.T) {
 	}
 	// the page prices a coupon only as the buyer could redeem it: not one unknown, not one whose
 	// share the buyer used, not one used up
-	s.promotion(t, get(pricing.Percent(1000))(t), nil, "ONLY1", ptr[int64](1), 5)
+	s.promotion(t, get(pricing.Percent(1000))(t), nil, "ONLY1", new(int64(1)), 5)
 	other := s.Party(t, "other")
 	s.put(t, other, mug, 1)
 	get(s.a.Checkout(ctx, s.Tenant, other, s.ask(t, other, "k", "ONLY1")))(t)
@@ -663,7 +663,7 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 	s.promotion(t, get(pricing.Percent(500))(t), &other, "OTHERS", nil, 1)
 	s.promotion(t, get(pricing.Percent(500))(t), nil, "ONCE", nil, 1)
 	s.promotion(t, get(pricing.Fixed(500))(t), nil, "FREEBIE", nil, 1)
-	s.promotion(t, get(pricing.Percent(500))(t), nil, "USEDUP", ptr[int64](1), 1)
+	s.promotion(t, get(pricing.Percent(500))(t), nil, "USEDUP", new(int64(1)), 1)
 	first := s.Party(t, "first")
 	s.put(t, first, mug, 1)
 	get(s.a.Checkout(ctx, s.Tenant, first, s.ask(t, first, "k", "USEDUP")))(t)
