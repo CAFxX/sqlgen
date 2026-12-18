@@ -64,9 +64,11 @@ jobs:
       - name: within the time budget
         run: scripts/ci-budget.sh test "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
 
-  # The same tests under the race detector, parallel to the job above; the SQLite suites of the integration module
-  # and sqlgen-verify run in the job after it, so that neither is the longest of the pipeline on a 4-core runner (they
-  # were one job of 100 to 160 s). This job writes the cache that every race job starts from.
+  # The same tests under the race detector, parallel to the job above, at once with the wire drivers' hermetic tests
+  # (their engine tests run in the engines job), sqlgen-verify's own tests and every configuration of the repository
+  # verified against SQLite (the engines job verifies them against each engine), and the seeded differential fuzz
+  # against SQLite: those are mostly single-goroutine loops, which on a runner of their own left most of its cores idle.
+  # This job writes the cache that every race job starts from.
   race:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -80,11 +82,8 @@ jobs:
         with:
           flavor: race
 
-      - name: tests (race)
-        run: make test-race
-
-      - name: pgxwire and mysqlwire build and their hermetic tests pass (engine tests run in the engines job)
-        run: make test-wire-hermetic
+      - name: hermetic tests, the wire drivers', sqlgen-verify against SQLite, differential fuzz against SQLite (race)
+        run: make test-race-hermetic
 
       - name: stop the job clock
         run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
@@ -106,31 +105,8 @@ jobs:
       - name: within the time budget
         run: scripts/ci-budget.sh race "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
 
-  # sqlgen-verify's own tests and every configuration of the repository verified against SQLite (the engines job
-  # verifies them against each engine), and the seeded differential fuzz against SQLite, under the race detector.
-  race-sqlite:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - name: job clock
-        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/go
-        id: go
-        with:
-          flavor: race
-
-      - name: sqlgen-verify against SQLite (race)
-        run: make verify ENGINES=sqlite
-
-      - name: differential fuzz against SQLite (race)
-        run: make test-fuzz-sqlite-race
-      - name: stop the job clock
-        run: echo "CI_ENDED=$(date +%s)" >> "$GITHUB_ENV"
-      - name: within the time budget
-        run: scripts/ci-budget.sh race-sqlite "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
-
-  # Real engines: the same docker-compose.yml used locally (`make engines-up`), one job per engine so a failure names the engine/version (CockroachDB, TiDB and YugabyteDB: and the shard). PostgreSQL 18,
+  # Real engines: the same docker-compose.yml used locally (`make engines-up`), one job per engine or pair of engines of
+  # a family, whose steps name them (CockroachDB, TiDB and YugabyteDB: and the shard). PostgreSQL 18,
   # whose suites include the marketplace's, is the job engines-postgres18 below (a runner per group of suites).
   # SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure, so this job can never go green by skipping. Every
   # engine runs the full suite per push, its tests in parallel, each in a database of its own;
@@ -145,7 +121,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [postgres15, mysql84, mysql97, mariadb1011, mariadb123]
+        # Each MySQL and MariaDB pair shares a runner: alone, one kept it 35 to 40% busy, and a pair pays the Go setup
+        # and the test compile once. Their servers start together, the suites test both (twice the t.Parallel width:
+        # PARALLEL in the Makefile) and gate each wire driver per engine.
+        engine: [postgres15, 'mysql84,mysql97', 'mariadb1011,mariadb123']
         # CockroachDB and TiDB (2 runners each; TiDB shares the runner's 4 cores with the tests, which took 62 to 69 s
         # on one against 18 to 31 s on MySQL) and YugabyteDB (3; its DDL is slow, and more parallelism per runner costs more
         # memory than it has) split the integration suite over runners by recorded duration
@@ -200,7 +179,7 @@ jobs:
         run: scripts/ci-budget.sh engines-${{ matrix.engine }} "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
       - name: engine logs on failure
         if: failure()
-        run: docker compose logs --no-color --tail 200 ${{ matrix.engine }}
+        run: docker compose logs --no-color --tail 200 $(echo '${{ matrix.engine }}' | tr , ' ')
 
   # PostgreSQL 18: every suite of an engine job, and the flagship marketplace example (nested module
   # examples/marketplace: every test creates a throwaway database, sqlgen-verify checks every module configuration;

@@ -30,9 +30,10 @@ shard_regex = go run ./internal/testshard plan -dir internal/integration -durati
 # uses pgx's stdlib driver: the same suite then checks sqlgen's sequential calls run in-band (test-postgres18 runs both).
 PG_POOL ?=
 
-# t.Parallel width of the engine suites. YugabyteDB gets fewer: every backend costs memory of its own, and the
-# server's get killed at the compose stack's 4 GiB limit.
-PARALLEL ?= $(if $(filter yugabyte,$(or $(subst $(comma), ,$(ENGINES)),yugabyte)),4,8)
+# t.Parallel width of the engine suites, per engine of ENGINES (all of them when empty: as for one), as a test runs
+# its engines one after the other. YugabyteDB gets fewer: every backend costs memory of its own, and the server's get
+# killed at the compose stack's 4 GiB limit.
+PARALLEL ?= $(shell echo $$(( $(if $(filter yugabyte,$(or $(subst $(comma), ,$(ENGINES)),yugabyte)),4,8) * $(words $(or $(subst $(comma), ,$(ENGINES)),all)) )))
 
 comma := ,
 ENV := . scripts/engines-env.sh &&
@@ -41,7 +42,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-marketplace-app test-marketplace-slow test-marketplace-rest marketplace-packages test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-integration-pgxwire test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race test-race-hermetic check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-marketplace-app test-marketplace-slow test-marketplace-rest marketplace-packages test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-integration-pgxwire test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -56,6 +57,13 @@ test-cover:
 
 test-race:
 	go test -race -count=1 ./...
+
+# CI's race job: every hermetic suite under the race detector, at once on one machine (the SQLite ones are mostly
+# single-goroutine loops, which alone leave most cores idle): the root module's, the wire drivers', sqlgen-verify's and
+# every configuration verified against SQLite, and the SQLite differential fuzz. A failing suite does not stop the
+# others; make names each one at the end.
+test-race-hermetic:
+	+$(MAKE) --no-print-directory -k -j4 --output-sync=target test-race test-wire-hermetic verify test-fuzz-sqlite-race ENGINES=sqlite
 
 # Native Go fuzzing, FUZZTIME per target of scripts/fuzz-targets.txt (.github/workflows/fuzz.yml runs it nightly).
 fuzz:

@@ -36,17 +36,14 @@
 #
 # job                             budget
 test                               120  # recorded 34
-race                               120  # recorded 60 (typical 53 to 60)
-race-sqlite                        120  # recorded 48 (43 to 48; once 244 s, 117 s of them the cache restore of 629 MB)
+race                               120  # recorded TBD
 engines-postgres15                 120  # recorded 44
 engines-postgres18-integration         120  # recorded TBD
 engines-postgres18-marketplace-app     120  # recorded 67 (typical 52 to 57)
 engines-postgres18-marketplace-slow    120  # recorded 55 (typical 51 to 55)
 engines-postgres18-rest                120  # recorded TBD
 engines-cockroach                  180  # recorded 108 (the longer of its two shards)
-engines-mysql84                    120  # recorded 68 (58 to 68)
-engines-mysql97                    120  # recorded 65 (50 to 65)
-engines-mariadb1011                120  # recorded 57 (46 to 57)
-engines-mariadb123                 120  # recorded 60 (42 to 60)
+engines-mysql84,mysql97            160  # recorded TBD
+engines-mariadb1011,mariadb123     160  # recorded TBD
 engines-tidb                       120  # recorded 78 (the longer of its two shards, 72 to 78; one runner took 105 to 121, 2026-12-12)
 engines-yugabyte                   200  # recorded 119 (the longest of its three shards)

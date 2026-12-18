@@ -84,9 +84,10 @@ func (j ciJob) engines() []string {
 	return slices.Compact(out)
 }
 
-// Every engine of the compose stack runs in the engines job, except PostgreSQL 18, which has jobs of its own
-// (engines-postgres18, one per group of suites); one split into shards runs every shard, each once, and its other
-// suites in exactly one of them.
+// Every engine of the compose stack runs in the engines job, once, except PostgreSQL 18, which has jobs of its own
+// (engines-postgres18, one per group of suites). A job may run a pair of engines (a comma separated list: they share
+// the runner, the Go setup and the test compile) but not a sharded engine, which takes runners of its own. One split
+// into shards runs every shard, each once, and its other suites in exactly one of them.
 func TestEveryEngineRunsEveryShard(t *testing.T) {
 	t.Parallel()
 	job := readCI(t).Jobs["engines"]
@@ -98,11 +99,13 @@ func TestEveryEngineRunsEveryShard(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &compose); err != nil {
 		t.Fatal(err)
 	}
-	served := append([]string{"postgres18"}, job.engines()...) // and those of the engines job
-	for _, e := range job.engines() {
-		if strings.Contains(e, ",") {
-			t.Errorf("engine job %q runs several engines: each gets a runner of its own (a pair took 77 to 338 s)", e)
+	served := []string{"postgres18"} // and those of the engines job
+	for _, set := range job.engines() {
+		engines := strings.Split(set, ",")
+		if len(engines) > 2 || len(engines) > 1 && !slices.Contains(job.Strategy.Matrix.Engine, set) {
+			t.Errorf("engine job %q: a job runs one engine, or a pair of unsharded ones", set)
 		}
+		served = append(served, engines...)
 	}
 	slices.Sort(served)
 	if got, want := served, slices.Sorted(maps.Keys(compose.Services)); !slices.Equal(got, want) {
