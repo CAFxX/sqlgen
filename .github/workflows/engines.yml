@@ -6,7 +6,20 @@ name: engines
 on:
   push:
     branches: [main]
+  # A pull request that changes only these files runs ci.yml alone, which checks them. They are files that no test
+  # or step of this workflow reads (internal/repolint's TestDocsOnlyPathsAreReadByNoEngineJob checks it), named one by
+  # one: a new file counts as code until it is added here. (README.md is not one: internal/integration checks its
+  # traces against the engines; nor are examples/marketplace's, which its layout test reads.)
   pull_request:
+    paths-ignore:
+      - DOCS.md
+      - docs/API-REVIEW-CHECKLIST.md
+      - docs/DESIGN-PRINCIPLES.md
+      - docs/SPEC.md
+      - docs/design/cross-package.md
+      - examples/README.md
+      - examples/directory/README.md
+      - examples/ledger/README.md
 
 permissions:
   contents: read
