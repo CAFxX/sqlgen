@@ -983,7 +983,7 @@ var descKsQualified = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Package:    "ksmd",
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
-	SortKeys:   []string{"b.score", "b.id"},
+	SortKeys:   []string{"(b.score)", "(b.id)"},
 	Segments:   []string{"SELECT ", "\n", "FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},

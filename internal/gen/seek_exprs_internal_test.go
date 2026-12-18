@@ -12,6 +12,8 @@ import (
 func TestSeekExprsAndOrderSQL(t *testing.T) {
 	t.Parallel()
 	const tail = " WHERE :After:sqlgen.Seek ORDER BY :Sort:sqlgen.Order(%s) LIMIT :N:int64"
+	const noRepeat = " is the alias of an expression the generator cannot repeat in the keyset predicate"
+	const noMatch = " does not match any unconditional SELECT output column"
 	l := func(s ...string) []string { return s }
 	cases := []struct {
 		name, sql string
@@ -58,22 +60,37 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 		// predicate compares that column while ORDER BY sorts by the alias, and every page after the first repeats.
 		{"an alias of an expression with a parameter",
 			"SELECT COALESCE(t.a, :D:int64) AS v:int64, t.id:int64 FROM t", "v, id",
-			nil, nil, `sqlgen.Order column "v"`},
+			nil, nil, `sqlgen.Order column "v"` + noRepeat},
 		{"an alias of an expression with an optional block",
 			"SELECT t.a {?X: + :D:int64} AS v:int64, t.id:int64 FROM t", "v, id",
-			nil, nil, `sqlgen.Order column "v"`},
+			nil, nil, `sqlgen.Order column "v"` + noRepeat},
 		{"an alias of a parameterized expression that shadows a table column",
 			"SELECT id:int64, abs(n - :x:int64) AS n:int64 FROM zk", "n, id",
-			nil, nil, `sqlgen.Order column "n"`},
+			nil, nil, `sqlgen.Order column "n"` + noRepeat},
 		{"a shadowing alias that is not the first sort column",
 			"SELECT id:int64, g:int64, abs(n - :x:int64) AS n:int64 FROM zk", "g, n, id",
-			nil, nil, `sqlgen.Order column "n"`},
+			nil, nil, `sqlgen.Order column "n"` + noRepeat},
 		{"an alias of an expression with several parameters",
 			"SELECT t.id:int64, (t.a * :m:int64 + :k:int64) AS score:int64 FROM t", "score, id",
-			nil, nil, `sqlgen.Order column "score"`},
+			nil, nil, `sqlgen.Order column "score"` + noRepeat},
 		{"an alias of a parameterized expression named like a column of a joined table",
 			"SELECT b.id:int64, abs(b.score - :x:int64) AS grp:int64 FROM b JOIN a ON a.id = b.a_id", "grp, id",
-			nil, nil, `sqlgen.Order column "grp"`},
+			nil, nil, `sqlgen.Order column "grp"` + noRepeat},
+		// A qualified name must be the expression of a column: matching it by its last part would bind the cursor to
+		// another column than the one ORDER BY and the predicate compare (b.score is the table column, the row's
+		// Score is the alias), and an output name equal to another column's expression is ambiguous.
+		{"a qualified name that is only the alias of another expression",
+			"SELECT b.id:int64, abs(b.score - :x:int64) AS score:int64 FROM b JOIN a ON a.id = b.a_id", "b.score, b.id",
+			nil, nil, `sqlgen.Order column "b.score"` + noMatch},
+		{"a qualified name that is only the alias of a constant expression",
+			"SELECT b.id:int64, abs(b.score - 2) AS score:int64 FROM b JOIN a ON a.id = b.a_id", "b.score, b.id",
+			nil, nil, `sqlgen.Order column "b.score"` + noMatch},
+		{"a qualified name of another table's column of the same name",
+			"SELECT b.grp:int64, b.id:int64 FROM b JOIN a ON a.id = b.a_id", "a.grp, b.id",
+			nil, nil, `sqlgen.Order column "a.grp"` + noMatch},
+		{"an expression of one column that is the output name of another",
+			"SELECT x AS y:int64, (x + 1) AS x:int64, id:int64 FROM t", "x, id",
+			nil, nil, `sqlgen.Order column "x" is the expression of the output column Y and the output name of X`},
 	}
 	for _, c := range cases {
 		for _, family := range []string{"postgres", "cockroachdb", "mysql", "mariadb", "sqlite"} {
@@ -117,6 +134,60 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 	}
 	if !slices.Equal(cs.OrderSQL, []string{"grp", "id"}) {
 		t.Errorf("a UNION's ORDER BY = %q, want the output names", cs.OrderSQL)
+	}
+}
+
+// The keyset predicate filters the rows the statement's own ORDER BY sorts, so it belongs to the outermost SELECT
+// of a statement that is not a UNION / INTERSECT / EXCEPT: inside a derived table it compares the inner table's
+// columns, not the sorted output (an alias of the outer level is a table column there, bug H17 again), and in one
+// arm of a compound statement the other arms come back on every page.
+func TestSeekPlacement(t *testing.T) {
+	t.Parallel()
+	const (
+		order    = " ORDER BY :sort:sqlgen.Order(n, id) LIMIT :lim:int64"
+		notOuter = "sqlgen.Seek must be a condition of the outermost SELECT"
+		compound = "sqlgen.Seek cannot page a UNION, INTERSECT or EXCEPT"
+	)
+	cases := []struct{ name, sql, err string }{
+		{"in the WHERE of the statement",
+			"SELECT id:int64, n:int64 FROM t WHERE :after:sqlgen.Seek" + order, ""},
+		{"in an optional block",
+			"SELECT id:int64, n:int64 FROM t WHERE TRUE {?F: AND :after:sqlgen.Seek}" + order, ""},
+		{"in the HAVING of the statement",
+			"SELECT id:int64, SUM(v) AS n:int64 FROM t GROUP BY id HAVING :after:sqlgen.Seek" + order, ""},
+		{"after a WITH",
+			"WITH w AS (SELECT id, n FROM t) SELECT id:int64, n:int64 FROM w WHERE :after:sqlgen.Seek" + order, ""},
+		{"beside a subquery with a UNION",
+			"SELECT id:int64, n:int64 FROM t WHERE id IN (SELECT id FROM u UNION SELECT id FROM v)" +
+				" AND :after:sqlgen.Seek" + order, ""},
+		{"inside a derived table",
+			"SELECT id:int64, n:int64 FROM (SELECT id, abs(n - :x:int64) AS n FROM t WHERE :after:sqlgen.Seek) AS d" +
+				order,
+			notOuter},
+		{"inside a CTE",
+			"WITH w AS (SELECT id, n FROM t WHERE :after:sqlgen.Seek) SELECT id:int64, n:int64 FROM w" + order,
+			notOuter},
+		{"in the first arm of a UNION",
+			"SELECT id:int64, n:int64 FROM t WHERE :after:sqlgen.Seek UNION ALL SELECT id, n FROM u" + order,
+			compound},
+		{"in the last arm of a UNION",
+			"SELECT id:int64, n:int64 FROM t UNION ALL SELECT id, n FROM u WHERE :after:sqlgen.Seek" + order,
+			compound},
+	}
+	for _, c := range cases {
+		for _, family := range []string{"postgres", "mysql", "sqlite"} {
+			t.Run(c.name+"/"+family, func(t *testing.T) {
+				t.Parallel()
+				sd := stmtDialect{known: true, style: engineStyle[family], family: family}
+				_, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: c.sql}, sd)
+				if c.err == "" && err != nil {
+					t.Fatal(err)
+				}
+				if c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)) {
+					t.Fatalf("err = %v, want one with %q", err, c.err)
+				}
+			})
+		}
 	}
 }
 

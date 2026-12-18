@@ -205,11 +205,12 @@ func (p *stmtParser) sortKeyItems(clause string) (keys, mods []string) {
 	return keys, mods
 }
 
-// sortKeyCols returns the select-list expression of each sqlgen.Order column (see sortKeys), or nil.
+// sortKeyCols returns the select-list expression of the column each sqlgen.Order column matched (see sortKeys),
+// or nil.
 func (p *stmtParser) sortKeyCols() []string {
 	keys := make([]string, len(p.cs.OrderCols))
 	for i, oc := range p.cs.OrderCols {
-		k, ok := p.sortKey(oc.RawRef)
+		k, ok := p.colSortExpr(p.cs.Cols[oc.ColIdx])
 		if !ok {
 			return nil
 		}
@@ -263,41 +264,44 @@ func (p *stmtParser) sortKey(key string) (string, bool) {
 		if (t.quoted && col.RawName != name) || (!t.quoted && !strings.EqualFold(col.RawName, name)) {
 			continue
 		}
-		if col.CondBlock != "" || !p.verbatimColExpr(col.SQLExpr) {
-			return "", false
-		}
-		e := resultExpr(col)
-		et, ok := lexSQL(p.lx, e)
-		if !ok || len(et) == 0 {
-			return "", false
-		}
-		if len(et) == 1 {
-			return e, true
-		}
-		return "(" + e + ")", true
+		return p.colSortExpr(col)
 	}
 	return key, true
 }
 
-// seekExprs returns the SQL the keyset predicate (sqlgen.Seek, a WHERE condition) compares for each
-// sqlgen.Order column: the select-list expression of the output column it names. A WHERE clause cannot read an
-// output alias (WHERE listing_id > $1 with "l.id AS listing_id" fails), and a bare name that is a real column
-// of two joined tables is ambiguous there, so the expression is written out, parenthesized when it is not a
-// plain (qualified) name. It fails, on every engine, for an alias of an expression the generator cannot repeat
-// (one that holds a parameter, an optional block or text it does not read): writing the alias instead is not
-// sound, because only SQLite reads an output alias in WHERE, and only when no table in FROM has a column of that
-// name; when one has, the predicate compares that column while ORDER BY sorts by the alias, and every page after
-// the first repeats.
+// colSortExpr returns the select-list expression of an output column as one sort key or operand, parenthesized
+// unless it is one token. ok is false for a conditional column and one whose expression is not known exactly (it
+// spans a parameter, an optional block or a slot, or is text the lexer does not read).
+func (p *stmtParser) colSortExpr(col colDef) (string, bool) {
+	if col.CondBlock != "" || !p.verbatimColExpr(col.SQLExpr) {
+		return "", false
+	}
+	e := resultExpr(col)
+	et, ok := lexSQL(p.lx, e)
+	if !ok || len(et) == 0 {
+		return "", false
+	}
+	if len(et) == 1 {
+		return e, true
+	}
+	return "(" + e + ")", true
+}
+
+// seekExprs returns the SQL the keyset predicate (sqlgen.Seek) compares for each sqlgen.Order column: the
+// select-list expression of the output column it matched (OrderCols[i].ColIdx, the column the cursor reads), never
+// a re-reading of the name as listed. A WHERE clause cannot read an output alias (WHERE listing_id > $1 with
+// "l.id AS listing_id" fails), and a bare name that is a real column of two joined tables is ambiguous there, so the
+// expression is written out, parenthesized when it is not a plain (qualified) name. It fails, on every engine, for
+// an alias of an expression the generator cannot repeat (one that holds a parameter, an optional block or text it
+// does not read): writing the alias instead is not sound, because only SQLite reads an output alias in WHERE, and
+// only when no table in FROM has a column of that name; when one has, the predicate compares that column while
+// ORDER BY sorts by the alias, and pages skip or repeat rows (bug H17).
 func (p *stmtParser) seekExprs() ([]string, error) {
 	exprs := make([]string, len(p.cs.OrderCols))
 	for i, oc := range p.cs.OrderCols {
-		col := p.cs.Cols[oc.ColIdx]
-		e, ok := p.sortKey(oc.RawRef)
-		if !ok && strings.EqualFold(resultExpr(col), col.RawName) && strings.EqualFold(oc.RawRef, col.RawName) {
-			e, ok = oc.RawRef, true // a column that is selected under its own name: the name is the expression
-		}
+		e, ok := p.colSortExpr(p.cs.Cols[oc.ColIdx])
 		if !ok {
-			return nil, fmt.Errorf("statement %s: sqlgen.Order column %q is the alias of an expression the generator cannot repeat in the WHERE clause of sqlgen.Seek (it holds a parameter, an optional block or text it does not read), and a WHERE clause cannot read an output alias (SQLite compares a table column of that name instead, when there is one); select the expression from a derived table under that name (SELECT ... FROM (SELECT ..., <expression> AS %s FROM ...) AS d WHERE :after:sqlgen.Seek ...), or order by a plain column", p.spec.Name, oc.RawRef, oc.RawRef)
+			return nil, fmt.Errorf("statement %s: sqlgen.Order column %q is the alias of an expression the generator cannot repeat in the keyset predicate of sqlgen.Seek (it holds a parameter, an optional block or text it does not read), and a WHERE clause cannot read an output alias (SQLite compares a table column of that name instead, when there is one); select the expression from a derived table under that name and put sqlgen.Seek outside it (SELECT ... FROM (SELECT ..., <expression> AS %s FROM ...) AS d WHERE :after:sqlgen.Seek ...), or order by a plain column", p.spec.Name, oc.RawRef, oc.RawRef)
 		}
 		exprs[i] = parenthesizeSeekExpr(p.lx, e)
 	}

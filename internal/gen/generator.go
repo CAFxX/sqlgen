@@ -2306,6 +2306,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 
 			// Seek directive ":name:sqlgen.Seek".
 			if goType == "sqlgen.Seek" {
+				if p.parenDepth != 0 || p.bracketDepth != 0 {
+					// inside a derived table, a CTE or a subquery it compares that level's columns, not the rows
+					// the statement's ORDER BY sorts (an outer alias may be an inner table column: bug H17)
+					return fmt.Errorf("statement %s: sqlgen.Seek must be a condition of the outermost SELECT (its WHERE or HAVING), not of a derived table, CTE or subquery: put it outside the parentheses", p.spec.Name)
+				}
 				p.cs.HasSeek = true
 				pIdx, err := p.addOrGetParam(ident, paramSeek, p.spec.Name+"Seek", "", nil, false, false, false)
 				if err != nil {
@@ -2523,23 +2528,23 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	if cs.HasSeek && !cs.HasOrder {
 		return nil, at(fmt.Errorf("statement %s: sqlgen.Seek requires a paired sqlgen.Order(...) directive in the same statement", spec.Name), "sql")
 	}
+	if cs.HasSeek && parser.topCompound {
+		// it would filter one arm only: the rows of the others would come back on every page
+		return nil, at(fmt.Errorf("statement %s: sqlgen.Seek cannot page a UNION, INTERSECT or EXCEPT (it would filter one arm only); select from the compound statement as a derived table and put sqlgen.Seek outside it", spec.Name), "sql")
+	}
 	if cs.HasOrder {
 		for _, rawRef := range parser.rawOrderCols {
-			shortRef := rawRef
-			if dot := strings.LastIndexByte(rawRef, '.'); dot >= 0 {
-				shortRef = rawRef[dot+1:]
+			// The column is named by its expression ("b.id") or by its output name or alias, in that order of
+			// preference; the first kind that matches decides, and two columns of that kind are an error (the
+			// cursor would otherwise read the wrong row field). A qualified name is never matched by its last
+			// part: "b.score" next to "abs(b.score - 2) AS score" is the table column for ORDER BY and the
+			// keyset predicate, while the cursor would read the alias.
+			byExpr := func(c colDef) bool {
+				return strings.EqualFold(c.SQLExpr, rawRef) || strings.EqualFold(selectItemExpr(c.SQLExpr), rawRef)
 			}
-			// The column is named by its expression ("b.id"), its output name or alias, or its output name
-			// without the qualifier, in that order of preference; the first kind that matches decides, and
-			// two columns of that kind are an error (the cursor would otherwise read the wrong row field).
+			byName := func(c colDef) bool { return strings.EqualFold(c.RawName, rawRef) }
 			matchedIdx := -1
-			for _, kind := range []func(c colDef) bool{
-				func(c colDef) bool {
-					return strings.EqualFold(c.SQLExpr, rawRef) || strings.EqualFold(selectItemExpr(c.SQLExpr), rawRef)
-				},
-				func(c colDef) bool { return strings.EqualFold(c.RawName, rawRef) },
-				func(c colDef) bool { return strings.EqualFold(c.RawName, shortRef) },
-			} {
+			for _, kind := range []func(c colDef) bool{byExpr, byName} {
 				for idx, col := range cs.Cols {
 					if col.CondBlock != "" || !kind(col) {
 						continue
@@ -2562,6 +2567,12 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 				return nil, at(fmt.Errorf("statement %s: sqlgen.Order column %q does not match any unconditional SELECT output column", spec.Name, rawRef), "sql")
 			}
 			matchedCol := cs.Cols[matchedIdx]
+			for idx, col := range cs.Cols {
+				// ORDER BY reads a bare name as an output column first: "x AS y, (x + 1) AS x" sorts by x + 1
+				if idx != matchedIdx && byName(col) {
+					return nil, at(fmt.Errorf("statement %s: sqlgen.Order column %q is the expression of the output column %s and the output name of %s; rename one of them", spec.Name, rawRef, matchedCol.FieldName, col.FieldName), "sql")
+				}
+			}
 			if cs.HasSeek && isNullableGoType(matchedCol.GoType) {
 				return nil, at(fmt.Errorf("statement %s: nullable sort column %q (%s) cannot be used with sqlgen.Seek; wrap the column in COALESCE(%s, default) AS %s:<non-null-type>", spec.Name, rawRef, matchedCol.GoType, rawRef, matchedCol.RawName), "sql")
 			}
