@@ -147,27 +147,35 @@ func TestRealEngineParamLimit(t *testing.T) {
 				}
 			}
 			if e.isPG() {
-				continue // the text of limit $N placeholders passes the cache's 256 KB per statement: never prepared
+				continue // the text of limit $N placeholders exceeds the cache's 256 KB per statement: never prepared
 			}
-			// Hot at the limit (MySQL family): the statement's method runs prepared once it is hot, and then so
-			// does the pipeline's operation, PREPAREd on mysqlwire's connection and run as EXECUTE USING limit
-			// session variables, with the operation before it: two prepared hits.
-			hits := func(run func() error) uint64 {
-				before := api.stats().PreparedHits
-				if err := run(); err != nil {
-					t.Fatalf("%s, hot at the limit: %v", path, err)
-				}
-				return api.stats().PreparedHits - before
-			}
+			// Hot at the limit (MySQL family), the statement's method still runs, and the cache counts it a
+			// prepared hit each call: the driver runs it as a *sql.Stmt the server prepared with limit
+			// placeholders; mysqlwire prepares it in-band or, when the server refuses, sends it as text.
 			hot := false
 			for i := 0; i < 4 && !hot; i++ {
-				hot = hits(func() error { return api.two(ctx, seq(limit-2), seq(1)) }) == 1
+				before := api.stats().PreparedHits
+				if err := api.two(ctx, seq(limit-2), seq(1)); err != nil {
+					t.Fatalf("%s, hot method at the limit: %v", path, err)
+				}
+				hot = api.stats().PreparedHits-before == 1
 			}
 			if !hot {
-				t.Fatalf("%s: the method at the limit never ran prepared: %+v", path, api.stats())
+				t.Errorf("%s: the method at the limit never ran prepared: %+v", path, api.stats())
 			}
-			if n := hits(func() error { return api.pipeTwo(ctx, seq(limit-2), seq(1), false) }); n != 2 {
-				t.Errorf("%s: the pipeline at the limit made %d prepared hits, want 2: %+v", path, n, api.stats())
+		}
+		if e.isPG() {
+			return
+		}
+		// Hot at the limit, a pipeline on mysqlwire still runs (on a fresh cache both operations turn hot on
+		// their second use). Whether the connection prepares the operation at the limit or sends it as text
+		// is mysqlwire's choice: MySQL 8.4 overruns its thread stack on a SET of ~30,000 session variables.
+		q := myq.New(wireDB)
+		t.Cleanup(func() { _ = q.Close() })
+		fresh := myParamLimitAPI(q)
+		for i := range 3 {
+			if err := fresh.pipeTwo(ctx, seq(limit-2), seq(1), false); err != nil {
+				t.Fatalf("mysqlwire, pipeline %d at the limit: %v", i, err)
 			}
 		}
 	})
