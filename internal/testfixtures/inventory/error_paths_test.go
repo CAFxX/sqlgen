@@ -234,6 +234,57 @@ func TestCollectionTooLargeForOneStatement(t *testing.T) {
 	}
 }
 
+// A statement no method chunks (two collections; a kind: one with one) whose parameters pass SQLite's limit
+// (32766) fails with a *sqlgen.CollectionTooLargeError, not the driver's error, from its method and from a
+// pipeline alike; at the limit it runs.
+func TestParamLimitOfUnchunkedStatements(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	q := New(openSQLite(t, ":memory:", SchemaDDL))
+	t.Cleanup(func() { _ = q.Close() })
+	const limit = 32766
+	seq := func(n int) []int64 {
+		s := make([]int64, n)
+		for i := range s {
+			s[i] = int64(i)
+		}
+		return s
+	}
+	skus := func(n int) []string { return make([]string, n) }
+	want := func(what string, err error, items int) {
+		t.Helper()
+		var tl *sqlgen.CollectionTooLargeError
+		const reason = "a kind: one statement is never chunked"
+		if !errors.As(err, &tl) || !tl.Params || tl.Items != items || tl.Limit != limit || tl.Reason != reason {
+			t.Fatalf("%s: err = %v, want a *sqlgen.CollectionTooLargeError of %d parameters", what, err, items)
+		}
+	}
+	_, err := q.CountByTwoLists(ctx, seq(limit/2), skus(limit/2+1))
+	want("CountByTwoLists", err, limit+1)
+	_, err = q.CountByWarehouses(ctx, seq(limit+1))
+	want("CountByWarehouses", err, limit+1)
+	p := q.Pipeline(ctx)
+	p.CountByWarehouses(seq(1))
+	p.CountByTwoLists(seq(limit), skus(1))
+	err = p.Flush()
+	want("pipeline", err, limit+1)
+
+	if n, err := q.CountByTwoLists(ctx, seq(limit/2), skus(limit/2)); n != 0 || err != nil {
+		t.Fatalf("CountByTwoLists at the limit = %d, %v", n, err)
+	}
+	if n, err := q.CountByWarehouses(ctx, seq(limit)); n != 0 || err != nil {
+		t.Fatalf("CountByWarehouses at the limit = %d, %v", n, err)
+	}
+	p = q.Pipeline(ctx)
+	f := p.CountByTwoLists(seq(limit-1), skus(1))
+	if err := p.Flush(); err != nil {
+		t.Fatalf("pipeline at the limit: %v", err)
+	}
+	if n, err := f.Get(); n != 0 || err != nil {
+		t.Fatalf("pipeline at the limit = %d, %v", n, err)
+	}
+}
+
 // A mask with a bit the statement has no column for is an error in every call shape.
 func TestUnknownMaskBitsAreAnError(t *testing.T) {
 	t.Parallel()

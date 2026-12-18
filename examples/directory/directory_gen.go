@@ -290,6 +290,7 @@ var descSearchMembers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"name", "joined_at", "id"},
+	NotChunked: "it takes a sqlgen.Order or sqlgen.Seek",
 	Segments:   []string{"SELECT ", "\n", "FROM members\nWHERE org_id = ", "\n  ", "\n  ", "\n  ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},

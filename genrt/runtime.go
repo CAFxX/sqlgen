@@ -683,32 +683,41 @@ type invalidArgumentError struct {
 func (e *invalidArgumentError) Error() string { return ErrInvalidArgument.Error() + ": " + e.msg }
 func (e *invalidArgumentError) Unwrap() error { return e.kind }
 
-// CollectionTooLargeError is the error a non-decomposable statement (one whose result is not the
-// concatenation of the results of its chunks), or any one-collection statement queued on a pipeline,
-// returns when its collection holds more items than one statement can carry (Limit, see
-// WithMaxBatchParams). errors.Is(err, ErrCollectionTooLarge) is true for it.
+// CollectionTooLargeError is the error of a statement that does not fit one statement and is not chunked,
+// returned before anything is sent: the method of a non-decomposable one-collection statement (one whose
+// result is not the concatenation of the results of its chunks) when its collection holds more items than
+// one statement may carry (Limit, see WithMaxBatchParams), and any call or pipeline operation whose bound
+// parameters pass the wire's limit (Params). errors.Is(err, ErrCollectionTooLarge) is true for it.
 type CollectionTooLargeError struct {
 	Statement    string
 	Package      string // the name of the generated package that owns the statement
 	Items, Limit int
-	// Reason says why the statement cannot be chunked ("it uses GROUP BY", "it writes and reads another table ...");
-	// it is set by the statement's own method, and empty for a pipeline operation.
+	// Reason says why the statement's own method does not chunk it ("it uses GROUP BY", "it has 2 collection
+	// parameters", ...); empty for a statement its method chunks (then only a pipeline operation fails).
 	Reason string
 	// Pipeline is set when the collection was queued as a pipeline operation, which is never chunked
 	// (whether or not the statement's own method would chunk it).
 	Pipeline bool
+	// Params is set when Items and Limit count bound parameters, not the items of one collection: the
+	// statement's arguments (all its collections' elements, its scalars, a composed query's and, in a
+	// pipeline, its conditions') passed the wire's parameter limit (65535 for $N, 32766 for ?).
+	Params bool
 }
 
 func (e *CollectionTooLargeError) Error() string {
 	msg := "sqlgen: statement " + strconv.Quote(qualify(e.Package, e.Statement)) + ": collection of " + strconv.Itoa(e.Items) +
 		" items exceeds the single-statement limit of " + strconv.Itoa(e.Limit) + " items"
-	if e.Pipeline {
+	if e.Params {
+		msg = "sqlgen: statement " + strconv.Quote(qualify(e.Package, e.Statement)) + ": its " + strconv.Itoa(e.Items) +
+			" bound parameters exceed the wire's limit of " + strconv.Itoa(e.Limit) + " for one statement"
+	}
+	switch {
+	case e.Reason != "":
+		return msg + ", and the statement cannot be chunked: " + e.Reason
+	case e.Pipeline:
 		return msg + ", and a pipeline operation is never chunked (split the collection over several operations, or call the statement's own method)"
 	}
-	if e.Reason == "" {
-		return msg + ", and the statement cannot be chunked"
-	}
-	return msg + ", and the statement cannot be chunked: " + e.Reason
+	return msg + ", and the statement cannot be chunked"
 }
 
 // Unwrap makes errors.Is(err, ErrCollectionTooLarge) true.

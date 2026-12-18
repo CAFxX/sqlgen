@@ -636,6 +636,9 @@ func (c *StmtCache) Query(
 	in *RenderInput,
 	args ...any,
 ) (_ *sql.Rows, call Call, err error) {
+	if err = checkParamLimit(desc, dialect, len(args), false); err != nil {
+		return nil, call, err
+	}
 	returned := true
 	if observing.Load() {
 		if ctx, call.u = c.beginCall(ctx, txCache, desc); call.u != nil {
@@ -758,6 +761,9 @@ func (c *StmtCache) QueryRow(
 	in *RenderInput,
 	args ...any,
 ) (_ *sql.Row, call Call, err error) {
+	if err = checkParamLimit(desc, dialect, len(args), false); err != nil {
+		return nil, call, err
+	}
 	returned := true
 	if observing.Load() {
 		if ctx, call.u = c.beginCall(ctx, txCache, desc); call.u != nil {
@@ -876,6 +882,9 @@ func (c *StmtCache) Exec(
 	in *RenderInput,
 	args ...any,
 ) (res sql.Result, err error) {
+	if err = checkParamLimit(desc, dialect, len(args), false); err != nil {
+		return nil, err
+	}
 	returned := true
 	if observing.Load() {
 		var u *unit

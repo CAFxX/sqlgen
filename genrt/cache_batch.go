@@ -26,20 +26,14 @@ func (c *StmtCache) batchParamLimit() int {
 	return c.maxBatchParams
 }
 
-// wireParamLimit is the most placeholders one statement may carry in dialect.
+// wireParamLimit is the most placeholders one statement may carry in dialect: PostgreSQL's 65535 for $N, and
+// SQLite's 32766 for ? (MySQL, MariaDB and TiDB take 65535, but one limit per dialect keeps the chunks and the
+// refusals of a statement the same on every engine of its dialect).
 func wireParamLimit(dialect Dialect) int {
 	if dialect == DialectQuestion {
 		return 32766
 	}
 	return 65535
-}
-
-// MaxRowsPerStatement is the most items of a collection one statement can carry at all: the dialect's wire
-// parameter limit (65535 placeholders for $N, 32766 for ?) less the statement's scalarCount other
-// parameters, over the tuple arity (1 for a 1D slice). A pipeline operation, which is never chunked, may not
-// exceed it (the generated pipeline methods check it before queuing anything that would be sent).
-func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int {
-	return max(1, (wireParamLimit(dialect)-scalarCount)/max(1, tupleFields))
 }
 
 // PadListLimit is the longest an IN list is padded to (PadLen) wherever the generated code does not bound the
@@ -66,6 +60,19 @@ func PadLen(n, limit int) int {
 // statement whose lists were padded to PadListLimit and that passes it is made again with its lists as they are
 // (a limit of 0), so padding never fails a statement that fits without it.
 func PastParamLimit(dialect Dialect, args int) bool { return args > wireParamLimit(dialect) }
+
+// checkParamLimit returns the *CollectionTooLargeError of a statement of desc that binds n parameters when n
+// passes the parameter limit of dialect's wire, and nil otherwise. Every path runs it before sending anything
+// (StmtCache.Query, QueryRow and Exec; a pipeline's flush, its conditions' parameters counted), so a
+// statement too large for one statement fails alike on every driver and path, never with the error of
+// whichever driver it reached. The methods of a chunked statement stay within it by construction.
+func checkParamLimit(desc *QueryDescriptor, dialect Dialect, n int, pipeline bool) error {
+	if !PastParamLimit(dialect, n) {
+		return nil
+	}
+	return &CollectionTooLargeError{Statement: desc.Name, Package: desc.Package, Items: n, Limit: wireParamLimit(dialect), Params: true,
+		Reason: desc.NotChunked, Pipeline: pipeline}
+}
 
 // PadArgs pads the IN list of n elements that ends args to PadLen(n, limit) elements, with copies of its last one.
 func PadArgs(args *[]any, n, limit int) {

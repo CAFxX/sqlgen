@@ -723,6 +723,7 @@ var descListUsersByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{"ASC"},
+	NotChunked:  "it uses ORDER BY",
 	Segments:    []string{"SELECT ", "\n", "FROM users\nWHERE id IN (", ")\n", "ORDER BY id ASC"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -1030,15 +1031,6 @@ func (pl *Pipeline) ListUsersByIDs(ids []int64, selectCols ...ListUsersByIDsCols
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandListUsersByIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ListUsersByIDs",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -1337,6 +1329,7 @@ var descSearchUsersCoupled = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDes
 	TopOrderBy:  true,
 	SortKeys:    []string{"u.id"},
 	SortKeyMods: []string{"ASC"},
+	NotChunked:  "it binds more than one collection (only one, used once, is chunked)",
 	Segments:    []string{"SELECT ", "\n", "\n", "FROM users u\n", "\nWHERE 1=1\n", "\n", "\n", "ORDER BY u.id ASC"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -2013,6 +2006,7 @@ var descUsersFromCTEAndInSubquery = genrt.RegisterDescriptor(sqlEngine, &genrt.Q
 	TopOrderBy:  true,
 	SortKeys:    []string{"f.id"},
 	SortKeyMods: []string{"ASC"},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"WITH filtered AS (", ")\nSELECT ", "\n", "FROM filtered f\nWHERE f.id IN (", ")\n", "ORDER BY f.id ASC"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
@@ -2492,15 +2486,6 @@ func (pl *Pipeline) InsertUsersBatchReturning(rows []BatchUserInput, selectCols 
 	vk, colMask, flagMask, approxArgs := computeInsertUsersBatchReturningKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertUsersBatchReturningParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 3) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsertUsersBatchReturning",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 3),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -2581,10 +2566,11 @@ type paramsUpdateUsersBatchFromValues struct {
 }
 
 var descUpdateUsersBatchFromValues = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "UpdateUsersBatchFromValues",
-	Package:  "gen_test",
-	StmtVerb: genrt.VerbUpdate,
-	Segments: []string{"WITH updates(id, bonus) AS (\n  VALUES ", "\n)\nUPDATE batch_users\nSET points = batch_users.points + (SELECT u.bonus FROM updates u WHERE u.id = batch_users.id)\nWHERE ", "batch_users.id IN (SELECT u.id FROM updates u)", ""},
+	Name:       "UpdateUsersBatchFromValues",
+	Package:    "gen_test",
+	StmtVerb:   genrt.VerbUpdate,
+	NotChunked: "the VALUES source is used outside the join",
+	Segments:   []string{"WITH updates(id, bonus) AS (\n  VALUES ", "\n)\nUPDATE batch_users\nSET points = batch_users.points + (SELECT u.bonus FROM updates u WHERE u.id = batch_users.id)\nWHERE ", "batch_users.id IN (SELECT u.id FROM updates u)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: genrt.SlotBranchGuardOpen},
@@ -2706,15 +2692,6 @@ func (pl *Pipeline) UpdateUsersBatchFromValues(rows []BatchBonusInput) *sqlgen.E
 	vk, colMask, flagMask, approxArgs := computeUpdateUsersBatchFromValuesKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpdateUsersBatchFromValuesParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UpdateUsersBatchFromValues",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -2856,15 +2833,6 @@ func (pl *Pipeline) InsertQuadBatch(rows []QuadInput) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeInsertQuadBatchKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertQuadBatchParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsertQuadBatch",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 4),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -3153,15 +3121,6 @@ func (pl *Pipeline) UserIDsNearScore(score int64, ids []int64) *sqlgen.SliceFutu
 		vk, _, _, _ = computeUserIDsNearScoreKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandUserIDsNearScoreParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UserIDsNearScore",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -3616,10 +3575,11 @@ type paramsUserRoleCountsIn struct {
 }
 
 var descUserRoleCountsIn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "UserRoleCountsIn",
-	Package:  "gen_test",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", " ", "FROM users WHERE id IN (", ") GROUP BY role", ""},
+	Name:       "UserRoleCountsIn",
+	Package:    "gen_test",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "it uses GROUP BY",
+	Segments:   []string{"SELECT ", " ", "FROM users WHERE id IN (", ") GROUP BY role", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -3872,15 +3832,6 @@ func (pl *Pipeline) UserRoleCountsIn(ids []int64, selectCols ...UserRoleCountsIn
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandUserRoleCountsInParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UserRoleCountsIn",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -3907,6 +3858,7 @@ var descTopUsersIn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{"DESC"},
+	NotChunked:  "it uses ORDER BY",
 	Segments:    []string{"SELECT id ", "FROM users WHERE id IN (", ") ", "ORDER BY id DESC LIMIT 3"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
@@ -4127,15 +4079,6 @@ func (pl *Pipeline) TopUsersIn(ids []int64) *sqlgen.SliceFuture[int64] {
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandTopUsersInParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "TopUsersIn",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -4286,15 +4229,6 @@ func (pl *Pipeline) BumpUsersByIDs(bonus int64, ids []int64) *sqlgen.ExecFuture 
 		vk, _, _, _ = computeBumpUsersByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandBumpUsersByIDsParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "BumpUsersByIDs",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -4544,15 +4478,6 @@ func (pl *Pipeline) BumpRet(ids []int64) *sqlgen.SliceFuture[int64] {
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandBumpRetParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "BumpRet",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -4637,10 +4562,11 @@ type paramsLiftScores struct {
 }
 
 var descLiftScores = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "LiftScores",
-	Package:  "gen_test",
-	StmtVerb: genrt.VerbUpdate,
-	Segments: []string{"UPDATE users SET score = (SELECT max(score) FROM users) + 1 WHERE ", "id IN (", ")", ""},
+	Name:       "LiftScores",
+	Package:    "gen_test",
+	StmtVerb:   genrt.VerbUpdate,
+	NotChunked: "it writes and has a sub-query or CTE, which would read the earlier chunks' writes",
+	Segments:   []string{"UPDATE users SET score = (SELECT max(score) FROM users) + 1 WHERE ", "id IN (", ")", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotSlice},
@@ -4744,15 +4670,6 @@ func (pl *Pipeline) LiftScores(ids []int64) *sqlgen.ExecFuture {
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandLiftScoresParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "LiftScores",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -4775,6 +4692,7 @@ var descUserIDsInNullable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDesc
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it uses ORDER BY",
 	Segments:    []string{"SELECT id ", "FROM users WHERE id IN (", ") ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
@@ -4995,15 +4913,6 @@ func (pl *Pipeline) UserIDsInNullable(ids []*int64) *sqlgen.SliceFuture[int64] {
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandUserIDsInNullableParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UserIDsInNullable",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -5028,6 +4937,7 @@ var descUserIDsNotIn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it uses ORDER BY",
 	Segments:    []string{"SELECT id ", "FROM users WHERE id NOT IN (", ") ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
@@ -5248,15 +5158,6 @@ func (pl *Pipeline) UserIDsNotIn(ids []*int64) *sqlgen.SliceFuture[int64] {
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandUserIDsNotInParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UserIDsNotIn",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -5275,10 +5176,11 @@ type paramsCountUsersIn struct {
 }
 
 var descCountUsersIn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "CountUsersIn",
-	Package:  "gen_test",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT COUNT(*) AS n ", "FROM users WHERE id IN (", ")", ""},
+	Name:       "CountUsersIn",
+	Package:    "gen_test",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT COUNT(*) AS n ", "FROM users WHERE id IN (", ")", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotSlice},
@@ -5427,6 +5329,7 @@ var descUsersInEither = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it binds more than one collection (only one, used once, is chunked)",
 	Segments:    []string{"SELECT id ", "FROM users WHERE id IN (", ") OR id IN (", ") ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
@@ -5636,6 +5539,7 @@ var descUsersIfIDsSpell = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "its collection is inside an optional block",
 	Segments:    []string{"SELECT id ", "FROM users WHERE json_array(", ") = ", " ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
@@ -5905,15 +5809,6 @@ func (pl *Pipeline) DeleteQuadsByKeys(keys []QuadDelKey) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeDeleteQuadsByKeysKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteQuadsByKeysParams(argBuf, sqlDialect, p)
-	if len(p.Keys) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "DeleteQuadsByKeys",
-			Package:   "gen_test",
-			Items:     len(p.Keys),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
 	in := genrt.RenderInput{
@@ -6178,15 +6073,6 @@ func (pl *Pipeline) QuadIDsByKeys(p QuadIDsByKeysParams) *sqlgen.SliceFuture[int
 	vk, colMask, flagMask, approxArgs := computeQuadIDsByKeysKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandQuadIDsByKeysParams(argBuf, sqlDialect, p)
-	if len(p.Keys) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "QuadIDsByKeys",
-			Package:   "gen_test",
-			Items:     len(p.Keys),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
 	in := genrt.RenderInput{
@@ -6803,15 +6689,6 @@ func (pl *Pipeline) FwdInsertOrders(rows []FwdOrderRow) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeFwdInsertOrdersKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdInsertOrdersParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FwdInsertOrders",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -7705,10 +7582,11 @@ func newParamsCountUsersWithRoles(p paramsCountUsersWithRoles, opts []CountUsers
 }
 
 var descCountUsersWithRoles = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "CountUsersWithRoles",
-	Package:  "gen_test",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT COUNT(*) AS n ", "FROM users WHERE 1=1 ", "", ""},
+	Name:       "CountUsersWithRoles",
+	Package:    "gen_test",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT COUNT(*) AS n ", "FROM users WHERE 1=1 ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
@@ -7999,15 +7877,6 @@ func (pl *Pipeline) ImportFwdOrders(rows []FwdOrderRow, opts ...ImportFwdOrdersO
 	if expandErr == nil {
 		expandErr = expandImportFwdOrdersParams(argBuf, sqlDialect, p)
 	}
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ImportFwdOrders",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -8284,15 +8153,6 @@ func (pl *Pipeline) ImportFwdOrderIDs(rows []FwdOrderRow, opts ...ImportFwdOrder
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandImportFwdOrderIDsParams(argBuf, sqlDialect, p)
-	}
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ImportFwdOrderIDs",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
@@ -8634,15 +8494,6 @@ func (pl *Pipeline) ImportFwdOrderPairs(rows []FwdOrderRow, opts ...ImportFwdOrd
 	if expandErr == nil {
 		expandErr = expandImportFwdOrderPairsParams(argBuf, sqlDialect, p)
 	}
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ImportFwdOrderPairs",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -8922,6 +8773,7 @@ var descImportFwdOrdersKeeping = genrt.RegisterDescriptor(sqlEngine, &genrt.Quer
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	Ungatable:    genrt.UngatableInsertTail,
+	NotChunked:   "it binds more than one collection (only one, used once, is chunked)",
 	Segments:     []string{"INSERT INTO fwd_orders (id, customer, total) ", "", "", "\n", "\nRETURNING id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotInsertTupleValuesOpen},
@@ -9937,15 +9789,6 @@ func (pl *Pipeline) FwdOrdersByID(args FwdOrdersByIDParams, opts ...FwdOrdersByI
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandFwdOrdersByIDParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FwdOrdersByID",
-			Package:   "gen_test",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -10327,15 +10170,6 @@ func (pl *Pipeline) FwdUpsertOrders(rows []FwdOrderRow, newTotal sqlgen.Arg[int6
 	if expandErr == nil {
 		expandErr = expandFwdUpsertOrdersPipelineParams(argBuf, sqlDialect, p, pl.p, newTotal, bfwd.Floor)
 	}
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FwdUpsertOrders",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -10594,15 +10428,6 @@ func (pl *Pipeline) FwdUpsertOrderIDs(rows []FwdOrderRow, newTotal sqlgen.Arg[in
 	vk, colMask, flagMask, approxArgs := computeFwdUpsertOrderIDsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFwdUpsertOrderIDsPipelineParams(argBuf, sqlDialect, p, pl.p, newTotal)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FwdUpsertOrderIDs",
-			Package:   "gen_test",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{

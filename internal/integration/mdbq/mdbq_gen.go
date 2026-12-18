@@ -426,15 +426,6 @@ func (pl *Pipeline) InsertItems(rows []NewItem) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeInsertItemsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertItemsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsertItems",
-			Package:   "mdbq",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 5),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1069,6 +1060,7 @@ var descItemsByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it uses ORDER BY",
 	Segments:    []string{"SELECT ", "\n", "FROM sg_items\nWHERE id IN (", ")\n", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -1372,15 +1364,6 @@ func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...ItemsByIDsCols) *sqlge
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandItemsByIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ItemsByIDs",
-			Package:   "mdbq",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -1680,6 +1663,7 @@ var descSearchItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "its collection is inside an optional block",
 	Segments:    []string{"SELECT ", "\n", "FROM sg_items\nWHERE score >= ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -2818,15 +2802,6 @@ func (pl *Pipeline) AddScore(delta int64, ids []int64, orgID int64) *sqlgen.Exec
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandAddScoreParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "AddScore",
-			Package:   "mdbq",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -3249,15 +3224,6 @@ func (pl *Pipeline) DeleteItems(ids []int64) *sqlgen.ExecFuture {
 		vk, _, _, _ = computeDeleteItemsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandDeleteItemsParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "DeleteItems",
-			Package:   "mdbq",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -3772,6 +3738,7 @@ var descOrgStats = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"i.org_id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"WITH picked AS (", ")\nSELECT ", "\n", "FROM sg_items i\nWHERE i.org_id IN (SELECT org_id FROM picked) AND i.status = ", "\nGROUP BY i.org_id\n", "ORDER BY i.org_id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
@@ -4548,15 +4515,6 @@ func (pl *Pipeline) InsertItemsReturning(rows []NewItem, selectCols ...InsertIte
 	vk, colMask, flagMask, approxArgs := computeInsertItemsReturningKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertItemsReturningParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsertItemsReturning",
-			Package:   "mdbq",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 5),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -4912,15 +4870,6 @@ func (pl *Pipeline) DeleteReturning(ids []int64, selectCols ...DeleteReturningCo
 		vk, _, _, _ = computeDeleteReturningKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandDeleteReturningParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "DeleteReturning",
-			Package:   "mdbq",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -5319,6 +5268,328 @@ func (pl *Pipeline) CountOrgItems(orgID int64) *sqlgen.RowFuture[int64] {
 	return (*sqlgen.RowFuture[int64])(fut)
 }
 
+type paramsCountByTwoLists struct {
+	IDs   []int64
+	Orgs  []int64
+	Score int64
+}
+
+var descCountByTwoLists = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "CountByTwoLists",
+	Package:    "mdbq",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT COUNT(*) AS n ", "FROM sg_items WHERE id IN (", ") OR org_id IN (", ") OR score = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"n"},
+	ResultExpr: "COUNT(*)",
+	NumSlices:  2,
+})
+
+func expandCountByTwoListsParams(dst *[]any, dialect genrt.Dialect, p paramsCountByTwoLists, padLimit int) error {
+	_ = dialect
+	_ = p
+	if len(p.IDs) == 0 {
+		return genrt.EmptySliceError("mdbq.CountByTwoLists", "IDs")
+	}
+	for _, v := range p.IDs {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
+	if len(p.Orgs) == 0 {
+		return genrt.EmptySliceError("mdbq.CountByTwoLists", "Orgs")
+	}
+	for _, v := range p.Orgs {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.Orgs), padLimit)
+	*dst = append(*dst, p.Score)
+	return nil
+}
+
+func expandCountByTwoListsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandCountByTwoListsParams(dst, dialect, params.(paramsCountByTwoLists), genrt.PadListLimit)
+}
+
+func computeCountByTwoListsKey(p paramsCountByTwoLists, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
+	var d1 uint64
+	d1 = uint64(genrt.PadLen(len(p.Orgs), padLimit))
+	approxArgs += int(d1)
+	vk := genrt.MakeVariantKey(descCountByTwoLists.StmtID, colMask, flagMask, orderKey, d0, d1)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CountByTwoListsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CountByTwoListsQuery(ids []int64, orgs []int64, score int64) sqlgen.Query {
+	p := paramsCountByTwoLists{
+		IDs:   ids,
+		Orgs:  orgs,
+		Score: score,
+	}
+	_, colMask, flagMask, _ := computeCountByTwoListsKey(p, genrt.PadListLimit)
+	var sliceLensBuf [2]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	sliceLensBuf[1] = genrt.PadLen(len(p.Orgs), genrt.PadListLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return genrt.NewQuery(descCountByTwoLists, in, p, expandCountByTwoListsArgs)
+}
+
+func scanCountByTwoListsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) CountByTwoLists(ctx context.Context, ids []int64, orgs []int64, score int64) (int64, error) {
+	var zero int64
+	p := paramsCountByTwoLists{
+		IDs:   ids,
+		Orgs:  orgs,
+		Score: score,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountByTwoListsKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit); err != nil {
+		return zero, err
+	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountByTwoListsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
+	var sliceLensBuf [2]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
+	sliceLensBuf[1] = genrt.PadLen(len(p.Orgs), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountByTwoLists.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCountByTwoLists, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanCountByTwoListsRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) CountByTwoLists(ids []int64, orgs []int64, score int64) *sqlgen.RowFuture[int64] {
+	p := paramsCountByTwoLists{
+		IDs:   ids,
+		Orgs:  orgs,
+		Score: score,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountByTwoListsKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountByTwoListsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	var sliceLensBuf [2]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
+	sliceLensBuf[1] = genrt.PadLen(len(p.Orgs), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descCountByTwoLists.StmtID, descCountByTwoLists, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCountByTwoListsRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int64])(fut)
+}
+
+type paramsCountByIDs struct {
+	IDs   []int64
+	Score int64
+}
+
+var descCountByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "CountByIDs",
+	Package:    "mdbq",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT COUNT(*) AS n ", "FROM sg_items WHERE id IN (", ") OR score = ", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"n"},
+	ResultExpr: "COUNT(*)",
+	NumSlices:  1,
+})
+
+func expandCountByIDsParams(dst *[]any, dialect genrt.Dialect, p paramsCountByIDs, padLimit int) error {
+	_ = dialect
+	_ = p
+	if len(p.IDs) == 0 {
+		return genrt.EmptySliceError("mdbq.CountByIDs", "IDs")
+	}
+	for _, v := range p.IDs {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.IDs), padLimit)
+	*dst = append(*dst, p.Score)
+	return nil
+}
+
+func expandCountByIDsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandCountByIDsParams(dst, dialect, params.(paramsCountByIDs), genrt.PadListLimit)
+}
+
+func computeCountByIDsKey(p paramsCountByIDs, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = uint64(genrt.PadLen(len(p.IDs), padLimit))
+	approxArgs += int(d0)
+	vk := genrt.MakeVariantKey(descCountByIDs.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CountByIDsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CountByIDsQuery(ids []int64, score int64) sqlgen.Query {
+	p := paramsCountByIDs{
+		IDs:   ids,
+		Score: score,
+	}
+	_, colMask, flagMask, _ := computeCountByIDsKey(p, genrt.PadListLimit)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), genrt.PadListLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return genrt.NewQuery(descCountByIDs, in, p, expandCountByIDsArgs)
+}
+
+func scanCountByIDsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) CountByIDs(ctx context.Context, ids []int64, score int64) (int64, error) {
+	var zero int64
+	p := paramsCountByIDs{
+		IDs:   ids,
+		Score: score,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountByIDsKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandCountByIDsParams(argBuf, sqlDialect, p, padLimit); err != nil {
+		return zero, err
+	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandCountByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountByIDs.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCountByIDs, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanCountByIDsRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) CountByIDs(ids []int64, score int64) *sqlgen.RowFuture[int64] {
+	p := paramsCountByIDs{
+		IDs:   ids,
+		Score: score,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountByIDsKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandCountByIDsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountByIDsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandCountByIDsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descCountByIDs.StmtID, descCountByIDs, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCountByIDsRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int64])(fut)
+}
+
 type paramsNamesByIDs struct {
 	IDs []int64
 }
@@ -5330,6 +5601,7 @@ var descNamesByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it uses ORDER BY",
 	Segments:    []string{"SELECT name ", "FROM sg_items WHERE id IN (", ") ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
@@ -5587,15 +5859,6 @@ func (pl *Pipeline) NamesByIDs(ids []int64) *sqlgen.SliceFuture[string] {
 		vk, _, _, _ = computeNamesByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandNamesByIDsParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "NamesByIDs",
-			Package:   "mdbq",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -8377,15 +8640,6 @@ func (pl *Pipeline) InsertedIDs(rows []NewItem) *sqlgen.SliceFuture[int64] {
 	vk, colMask, flagMask, approxArgs := computeInsertedIDsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertedIDsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsertedIDs",
-			Package:   "mdbq",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 5),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{

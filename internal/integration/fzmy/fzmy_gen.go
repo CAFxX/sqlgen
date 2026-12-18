@@ -565,15 +565,6 @@ func (pl *Pipeline) FzInsertAsc(rows []FzNew) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeFzInsertAscKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertAscParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzInsertAsc",
-			Package:   "fzmy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 13),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -790,15 +781,6 @@ func (pl *Pipeline) FzInsertDesc(rows []FzNew) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeFzInsertDescKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertDescParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzInsertDesc",
-			Package:   "fzmy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 13),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -968,15 +950,6 @@ func (pl *Pipeline) FzInsertRaw(rows []FzNew) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeFzInsertRawKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertRawParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzInsertRaw",
-			Package:   "fzmy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 13),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1166,15 +1139,6 @@ func (pl *Pipeline) FzInsertLit(rows []FzLit) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeFzInsertLitKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertLitParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzInsertLit",
-			Package:   "fzmy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 4),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1348,6 +1312,7 @@ var descFzSearch = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it binds more than one collection (only one, used once, is chunked)",
 	Segments:    []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -2097,6 +2062,7 @@ var descFzPage = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"grp", "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "tag", "tag2", "id"},
+	NotChunked: "it composes a sqlgen.Query",
 	Segments:   []string{"SELECT ", "\n", "FROM fz_rows\nWHERE k1 >= ", "\n  ", "\n  AND ", "\n  ", "\n  ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -2678,6 +2644,7 @@ var descFzAgg = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"grp"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"WITH picked AS (", ")\nSELECT ", "\n", "FROM fz_rows\nWHERE id IN (SELECT id FROM picked)\n  ", "\nGROUP BY grp\n", "ORDER BY grp"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
@@ -3210,15 +3177,6 @@ func (pl *Pipeline) FzByKeys(keys []FzKey, selectCols ...FzByKeysCols) *sqlgen.S
 	vk, colMask, flagMask, approxArgs := computeFzByKeysKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzByKeysParams(argBuf, sqlDialect, p)
-	if len(p.Keys) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzByKeys",
-			Package:   "fzmy",
-			Items:     len(p.Keys),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
 	in := genrt.RenderInput{
@@ -3617,15 +3575,6 @@ func (pl *Pipeline) FzByIDs(ids []int64, selectCols ...FzByIDsCols) *sqlgen.Slic
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandFzByIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzByIDs",
-			Package:   "fzmy",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -3890,15 +3839,6 @@ func (pl *Pipeline) FzBump(delta int64, ids []int64, opts ...FzBumpOption) *sqlg
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandFzBumpParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 3, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzBump",
-			Package:   "fzmy",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -4143,15 +4083,6 @@ func (pl *Pipeline) FzDelete(ids []int64, opts ...FzDeleteOption) *sqlgen.ExecFu
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandFzDeleteParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzDelete",
-			Package:   "fzmy",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -4293,6 +4224,7 @@ var descFzSubs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", "\n", "FROM fz_rows\nWHERE id IN (", ")\n  AND k2 >= ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -4949,15 +4881,6 @@ func (pl *Pipeline) FzTypedInsert(rows []FzTypedNew) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeFzTypedInsertKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzTypedInsertParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 6) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzTypedInsert",
-			Package:   "fzmy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 6),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -5105,6 +5028,7 @@ var descFzTypedSearch = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it binds more than one collection (only one, used once, is chunked)",
 	Segments:    []string{"SELECT ", "\n", "FROM fz_typed\nWHERE f64 >= ", "\n  ", "\n  ", "\n  ", "\n  ", "\n  ", "\n", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -5934,15 +5858,6 @@ func (pl *Pipeline) FzInsertRet(rows []FzNew, selectCols ...FzInsertRetCols) *sq
 	vk, colMask, flagMask, approxArgs := computeFzInsertRetKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFzInsertRetParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 13) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzInsertRet",
-			Package:   "fzmy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 13),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -6319,15 +6234,6 @@ func (pl *Pipeline) FzDeleteRet(ids []int64, opts ...FzDeleteRetOption) *sqlgen.
 		vk, _, _, _ = computeFzDeleteRetKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandFzDeleteRetParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FzDeleteRet",
-			Package:   "fzmy",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)

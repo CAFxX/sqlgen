@@ -280,7 +280,6 @@ func JoinTx(d *DB, tx *sql.Tx) Tx
 func LeadingCommand(sql string) string
 func MakeVariantKey(stmtID uint32, colMask, flagMask, orderKey uint64, dims ...uint64) VariantKey
 func MarkInbandPreparer(d driver.Driver) driver.Driver
-func MaxRowsPerStatement(dialect Dialect, scalarCount, tupleFields int) int
 func NewInvalidQuery(err error) Query
 func NewPipeline(ctx context.Context, db *sql.DB, cache *StmtCache, txCache *TxStmtCache, usePrepared bool, engine Engine) *Pipeline
 func NewQuery(desc *QueryDescriptor, in RenderInput, params any, expand func(dst *[]any, dialect Dialect, params any) error) Query
@@ -395,6 +394,7 @@ type CollectionTooLargeError struct {
 	Items, Limit	int
 	Reason		string
 	Pipeline	bool
+	Params		bool
 }
 type CommitError struct{ Err error }
 type DB struct{}
@@ -489,6 +489,7 @@ type QueryDescriptor struct {
 	StmtVerb			StmtVerb
 	StaticSQL			string
 	Ungatable			Ungatable
+	NotChunked			string
 	Segments			[]string
 	Slots				[]Slot
 	SelectColExprs			[]string

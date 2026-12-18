@@ -1,6 +1,7 @@
 package gen_test
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -441,21 +442,25 @@ func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 	// The limit is the wire's (32766 placeholders on SQLite), not the WithMaxBatchParams chunk size.
 	small, trs := setupTraceDB(t, sqlgen.WithMaxBatchParams(10))
 	ids := make([]int64, 32767)
-	rows := make([]BatchUserInput, 10923) // 3 fields: 10922 rows per statement
+	rows := make([]BatchUserInput, 10923) // 3 fields: at most 10922 rows per statement
 	for i := range ids {
 		ids[i] = int64(i + 1)
 	}
 	for i := range rows {
 		rows[i] = BatchUserInput{ID: int64(i + 1), Name: "n", Points: 1}
 	}
-	check := func(name string, items, limit int, err error) {
+	// Items and Limit count bound parameters (Params): the check is the flush's, on every operation.
+	check := func(name string, params int, reason string, err error) {
 		t.Helper()
 		var e *sqlgen.CollectionTooLargeError
-		if !errors.As(err, &e) || !errors.Is(err, sqlgen.ErrCollectionTooLarge) || e.Statement != name || e.Items != items || e.Limit != limit || !e.Pipeline {
-			t.Fatalf("%s: err = %v, want a pipeline CollectionTooLargeError{%s, %d, %d}", name, err, name, items, limit)
+		if !errors.As(err, &e) || !errors.Is(err, sqlgen.ErrCollectionTooLarge) || e.Statement != name ||
+			e.Items != params || e.Limit != 32766 || !e.Params || !e.Pipeline || e.Reason != reason {
+			t.Fatalf("%s: err = %+v, want a pipeline CollectionTooLargeError{%s, %d parameters, %q}",
+				name, err, name, params, reason)
 		}
-		if !strings.Contains(err.Error(), "pipeline operation") {
-			t.Fatalf("%s: message %q does not say a pipeline operation is never chunked", name, err)
+		// The reason a statement's own method does not chunk it, or else that a pipeline operation never is.
+		if want := cmp.Or(reason, "pipeline operation"); !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: message %q does not say %q", name, err, want)
 		}
 		if n := trs.stmts() + trs.get("begin") + trs.get("prepare"); n != 0 {
 			t.Fatalf("%s: %d statements/transactions/prepares sent, want none", name, n)
@@ -469,13 +474,13 @@ func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 		p.ListUsersByIDs(ids)
 		return nil
 	})
-	check("ListUsersByIDs", 32767, 32766, err)
+	check("ListUsersByIDs", 32767, "it uses ORDER BY", err)
 	if _, ferr := before.Get(); ferr != err {
 		t.Fatalf("future of the failed pipeline: %v, want %v", ferr, err)
 	}
 	p := small.Pipeline(ctx)
 	p.InsertUsersBatchReturning(rows)
-	check("InsertUsersBatchReturning", 10923, 10922, p.Flush())
+	check("InsertUsersBatchReturning", 3*10923, "", p.Flush())
 	// Over the chunk size but within the wire limit: one statement of the batch, not chunked.
 	p = small.Pipeline(ctx)
 	p.InsertUsersBatchReturning(rows[:30])

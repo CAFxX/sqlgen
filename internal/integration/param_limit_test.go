@@ -1,0 +1,141 @@
+package integration
+
+// A statement whose bound parameters pass the wire's limit (65,535 for $N, 32,766 for ?) fails with a
+// *sqlgen.CollectionTooLargeError before anything is sent, on every driver and path: the database/sql driver,
+// pgxwire and mysqlwire, each sequential and pipelined, a pipeline's condition parameters counted. At the
+// limit it runs, and so does the next call on the same pool.
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"testing"
+
+	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/genrt"
+	"github.com/CAFxX/sqlgen/internal/integration/myq"
+	"github.com/CAFxX/sqlgen/internal/integration/pgq"
+)
+
+// paramLimitAPI runs the statements of the test on one pool and returns their errors.
+type paramLimitAPI struct {
+	two      func(ctx context.Context, ids, orgs []int64) error // CountByTwoLists
+	one      func(ctx context.Context, ids []int64) error       // CountByIDs
+	pipeTwo  func(ctx context.Context, ids, orgs []int64, tx bool) error
+	pipeCond func(ctx context.Context, ids []int64) error // ItemsByIDs and a condition of one parameter
+}
+
+func pgParamLimitAPI(q *pgq.Queries) paramLimitAPI {
+	return paramLimitAPI{
+		two: func(ctx context.Context, ids, orgs []int64) error {
+			_, err := q.CountByTwoLists(ctx, ids, orgs, 0)
+			return err
+		},
+		one: func(ctx context.Context, ids []int64) error { _, err := q.CountByIDs(ctx, ids, 0); return err },
+		pipeTwo: func(ctx context.Context, ids, orgs []int64, tx bool) error {
+			build := func(p *pgq.Pipeline) { p.CountOrgItems(1); p.CountByTwoLists(ids, orgs, 0) }
+			if tx {
+				return q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error { build(p); return nil })
+			}
+			p := q.Pipeline(ctx)
+			build(p)
+			return p.Flush()
+		},
+		pipeCond: func(ctx context.Context, ids []int64) error {
+			p := q.Pipeline(ctx)
+			f := p.ItemsByIDs(ids)
+			p.If(pgq.ItemsByIDsWhere(f).ScoreAtLeast(1), func(p *pgq.Pipeline) { p.CountOrgItems(1) })
+			return p.Flush()
+		},
+	}
+}
+
+func myParamLimitAPI(q *myq.Queries) paramLimitAPI {
+	return paramLimitAPI{
+		two: func(ctx context.Context, ids, orgs []int64) error {
+			_, err := q.CountByTwoLists(ctx, ids, orgs, 0)
+			return err
+		},
+		one: func(ctx context.Context, ids []int64) error { _, err := q.CountByIDs(ctx, ids, 0); return err },
+		pipeTwo: func(ctx context.Context, ids, orgs []int64, tx bool) error {
+			build := func(p *myq.Pipeline) { p.CountOrgItems(1); p.CountByTwoLists(ids, orgs, 0) }
+			if tx {
+				return q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error { build(p); return nil })
+			}
+			p := q.Pipeline(ctx)
+			build(p)
+			return p.Flush()
+		},
+		pipeCond: func(ctx context.Context, ids []int64) error {
+			p := q.Pipeline(ctx)
+			f := p.ItemsByIDs(ids)
+			p.If(myq.ItemsByIDsWhere(f).ScoreAtLeast(1), func(p *myq.Pipeline) { p.CountOrgItems(1) })
+			return p.Flush()
+		},
+	}
+}
+
+func TestRealEngineParamLimitIsUniform(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		setupItems(t, db)
+		ctx := ctxT(t)
+		limit := 65535
+		if e.dialect == genrt.DialectQuestion {
+			limit = 32766
+		}
+		seq := func(n int) []int64 {
+			s := make([]int64, n)
+			for i := range s {
+				s[i] = int64(i + 1)
+			}
+			return s
+		}
+		var wireDB *sql.DB
+		apis := map[string]paramLimitAPI{}
+		if e.isPG() {
+			wireDB = openWire(t, e.dsn, true)
+			for name, d := range map[string]*sql.DB{"driver": db, "pgxwire": wireDB} {
+				q := pgq.New(d)
+				t.Cleanup(func() { _ = q.Close() })
+				apis[name] = pgParamLimitAPI(q)
+			}
+		} else {
+			wireDB = openMyWire(t, e.dsn, true)
+			for name, d := range map[string]*sql.DB{"driver": db, "mysqlwire": wireDB} {
+				q := myq.New(d)
+				t.Cleanup(func() { _ = q.Close() })
+				apis[name] = myParamLimitAPI(q)
+			}
+		}
+		wireDB.SetMaxOpenConns(1) // a refused call must leave the one connection usable
+
+		for path, api := range apis {
+			past := map[string]error{
+				"two lists":            api.two(ctx, seq(limit), seq(1)),            // limit+1 parameters
+				"one list":             api.one(ctx, seq(limit)),                    // limit+1 (the score)
+				"pipeline":             api.pipeTwo(ctx, seq(limit), seq(1), false), // limit+2
+				"PipelineTx":           api.pipeTwo(ctx, seq(limit), seq(1), true),
+				"pipeline's condition": api.pipeCond(ctx, seq(limit)), // limit+1, with the condition's
+			}
+			for name, err := range past {
+				var tl *sqlgen.CollectionTooLargeError
+				if !errors.As(err, &tl) || !tl.Params || tl.Limit != limit || tl.Items <= limit {
+					t.Errorf("%s, %s: err = %v, want a *sqlgen.CollectionTooLargeError of the parameter limit",
+						path, name, err)
+				}
+			}
+			at := map[string]error{
+				"two lists":            api.two(ctx, seq(limit-2), seq(1)),
+				"one list":             api.one(ctx, seq(limit-1)),
+				"pipeline":             api.pipeTwo(ctx, seq(limit-2), seq(1), false),
+				"pipeline's condition": api.pipeCond(ctx, seq(limit-1)),
+			}
+			for name, err := range at {
+				if err != nil {
+					t.Errorf("%s, %s at the limit: %v", path, name, err)
+				}
+			}
+		}
+	})
+}

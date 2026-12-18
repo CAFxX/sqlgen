@@ -765,7 +765,6 @@ type compiledStmt struct {
 	BatchIsTuple   bool
 	ScalarParamCnt int
 	BatchArity     int
-	MaxRowsPerStmt int
 	IsStatic       bool
 	StaticSQL      string
 	lx             sqlLexer // the lexical reading of the statement's dialect
@@ -2688,7 +2687,6 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 				cs.BatchIsTuple = true
 				cs.BatchArity = len(sl.Tuple.Fields)
 				cs.ScalarParamCnt = countScalarPlaceholders(cs.Root.Slots)
-				cs.MaxRowsPerStmt = max(1, (32766-cs.ScalarParamCnt)/max(1, cs.BatchArity))
 				break
 			}
 			if sl.Kind == genrt.SlotSlice {
@@ -2698,7 +2696,6 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 				cs.BatchIsTuple = false
 				cs.BatchArity = 1
 				cs.ScalarParamCnt = countScalarPlaceholders(cs.Root.Slots)
-				cs.MaxRowsPerStmt = max(1, 32766-cs.ScalarParamCnt)
 				break
 			}
 		}
@@ -3444,6 +3441,7 @@ func blockDescriptor(cs *compiledStmt, blk *parsedBlock, isRoot bool) *genrt.Que
 		d.HasReturning = cs.HasReturning
 		d.DataModCTE = cs.With.dataMod
 		d.Ungatable = cs.gateShape()
+		d.NotChunked = cs.notChunkedWhy()
 		if cs.With.dataMod && cs.With.hoistable {
 			d.HoistWith, d.WithSeg, d.WithEnd, d.WithMain = true, cs.With.seg, cs.With.end, cs.With.main
 		}
@@ -3604,6 +3602,9 @@ func emitBlockLiteral(b *bytes.Buffer, d *genrt.QueryDescriptor, isRoot bool) {
 				panic(fmt.Sprintf("sqlgen: statement %s: no name for its gate shape %d", d.Name, d.Ungatable))
 			}
 			b.WriteString("\tUngatable: " + v + ",\n")
+		}
+		if d.NotChunked != "" {
+			fmt.Fprintf(b, "\tNotChunked: %s,\n", strconv.Quote(d.NotChunked))
 		}
 	}
 	b.WriteString("\tSegments: []string{")
@@ -4384,7 +4385,6 @@ func emitStatementCode(
 		fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p%s)\n", cs.Name, cs.padArg("padLimit"))
 		b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 		pipeExpand()
-		emitPipelineTooLargeGuard(b, cs)
 		emitStackRenderInput("\t", "p", "padLimit")
 		emitPipeSlot()
 		fmt.Fprintf(b, "%spl.p.QueueExec(desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr)\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
@@ -4567,7 +4567,6 @@ func emitStatementCode(
 	fmt.Fprintf(b, "\tvk, colMask, flagMask, approxArgs := compute%sKey(p%s)\n", cs.Name, cs.padArg("padLimit"))
 	b.WriteString("\targBuf := genrt.AcquireArgsCap(approxArgs)\n")
 	pipeExpand()
-	emitPipelineTooLargeGuard(b, cs)
 	emitStackRenderInput("\t", "p", "padLimit")
 	emitPipeSlot()
 	fmt.Fprintf(b, "%sgenrt.QueueSlice(pl.p, desc%s.StmtID, desc%s, in, vk, %s, argBuf, expandErr,\n", pipeQueue(), cs.Name, cs.Name, pipelineFastSlotExpr)
@@ -5006,29 +5005,35 @@ func emitArgsInit(b *bytes.Buffer, cs *compiledStmt, indent, _ string) {
 	fmt.Fprintf(b, "%sp := %s\n", indent, cs.paramsLiteral(false))
 }
 
-// emitPipelineTooLargeGuard emits, in the pipeline method of a one-collection statement, the check that
-// the collection fits one statement at all (the wire parameter limit, not the WithMaxBatchParams chunk
-// size: a pipeline operation is never chunked), so a larger one fails the pipeline's build (nothing is
-// sent) with a CollectionTooLargeError instead of reaching the database.
-func emitPipelineTooLargeGuard(b *bytes.Buffer, cs *compiledStmt) {
-	if !cs.CanBatch {
-		return
+// notChunkedWhy is why the method of cs does not chunk its collections, the Reason of the CollectionTooLargeError
+// of a call whose parameters pass the wire's limit (genrt checks it on every path). It is empty for a statement
+// its method chunks, and for one without a collection or a composed query, whose parameters cannot approach
+// the limit.
+func (cs *compiledStmt) notChunkedWhy() string {
+	colls := cs.TotalSlices + cs.TotalTuples
+	switch {
+	case colls+cs.TotalSubs == 0 || cs.Kind == KindSubquery:
+		return ""
+	case cs.CanBatch:
+		return cs.NotDecomposableWhy
+	case cs.Kind == KindOne:
+		return "a kind: one statement is never chunked"
+	case colls > 1:
+		return "it binds more than one collection (only one, used once, is chunked)"
+	case cs.TotalSubs > 0:
+		return "it composes a sqlgen.Query"
+	case cs.HasOrder || cs.HasSeek:
+		return "it takes a sqlgen.Order or sqlgen.Seek"
 	}
-	// No new locals: they could shadow a parameter of the same name.
-	coll := "len(p." + cs.Params[cs.BatchParamIdx].FieldName + ")"
-	limit := fmt.Sprintf("genrt.MaxRowsPerStatement(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
-	fmt.Fprintf(b, "\tif %s > %s && expandErr == nil {\n", coll, limit)
-	fmt.Fprintf(b, "\t\texpandErr = %s\n\t}\n", tooLargeErr(cs, "\t\t", coll, limit, true))
+	return "its collection is inside an optional block"
 }
 
 // tooLargeErr is the literal of the *sqlgen.CollectionTooLargeError of cs, a field per line (indent is the
 // line's own).
-func tooLargeErr(cs *compiledStmt, indent, items, limit string, pipeline bool) string {
+func tooLargeErr(cs *compiledStmt, indent, items, limit string) string {
 	lit := fmt.Sprintf("&sqlgen.CollectionTooLargeError{\n%[1]s\tStatement: %[2]q,\n%[1]s\tPackage: %[3]q,\n%[1]s\tItems: %[4]s,\n%[1]s\tLimit: %[5]s,\n",
 		indent, cs.Name, cs.Pkg, items, limit)
-	if pipeline {
-		lit += indent + "\tPipeline: true,\n"
-	} else if cs.NotDecomposableWhy != "" {
+	if cs.NotDecomposableWhy != "" {
 		lit += fmt.Sprintf("%s\tReason: %q,\n", indent, cs.NotDecomposableWhy)
 	}
 	return lit + indent + "}"
@@ -5043,7 +5048,7 @@ func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	}
 	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)
-	err := tooLargeErr(cs, indent+"\t", "totalRows", limit, false)
+	err := tooLargeErr(cs, indent+"\t", "totalRows", limit)
 	if strings.HasPrefix(ret, "yield") {
 		fmt.Fprintf(b, "%s\t%s%s)\n%s\treturn\n", indent, ret, err, indent)
 	} else {

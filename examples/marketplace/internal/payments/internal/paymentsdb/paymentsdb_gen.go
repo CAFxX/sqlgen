@@ -262,8 +262,9 @@ var descOpen = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbInsert,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 5, WithEnd: 84, WithMain: 85,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH opened AS (\n  INSERT INTO payments.intents (tenant_id, order_id, checkout_reference, amount_minor,\n    currency, expires_at)\n  SELECT ", ", o.order_id, ", ", o.total_minor, ", ",\n         now() + make_interval(secs => ", ")\n  FROM (", ") AS o\n  ON CONFLICT (tenant_id, order_id) DO NOTHING\n  RETURNING id, amount_minor\n)\nINSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\nSELECT ", ", o.id, 1, 'created', o.amount_minor FROM opened o"},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"WITH opened AS (\n  INSERT INTO payments.intents (tenant_id, order_id, checkout_reference, amount_minor,\n    currency, expires_at)\n  SELECT ", ", o.order_id, ", ", o.total_minor, ", ",\n         now() + make_interval(secs => ", ")\n  FROM (", ") AS o\n  ON CONFLICT (tenant_id, order_id) DO NOTHING\n  RETURNING id, amount_minor\n)\nINSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\nSELECT ", ", o.id, 1, 'created', o.amount_minor FROM opened o"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -680,8 +681,9 @@ var descMove = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbInsert,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 47, WithMain: 48,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH moved AS (\n  UPDATE payments.intents i\n  SET status = ", ", version = i.version + 1, updated_at = statement_timestamp(),\n      handbacks = 0,\n      provider = COALESCE(i.provider, CAST(", " AS text)),\n      provider_payment_id =\n        COALESCE(i.provider_payment_id, CAST(", " AS text))\n  WHERE i.tenant_id = ", " AND i.public_id = ", "\n    AND i.status IN (", ")\n  RETURNING i.id, i.version, i.amount_minor\n)\nINSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor,\n  provider_event_id)\nSELECT ", ", m.id, m.version, ", ", m.amount_minor, ", "\nFROM moved m"},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+	Segments:   []string{"WITH moved AS (\n  UPDATE payments.intents i\n  SET status = ", ", version = i.version + 1, updated_at = statement_timestamp(),\n      handbacks = 0,\n      provider = COALESCE(i.provider, CAST(", " AS text)),\n      provider_payment_id =\n        COALESCE(i.provider_payment_id, CAST(", " AS text))\n  WHERE i.tenant_id = ", " AND i.public_id = ", "\n    AND i.status IN (", ")\n  RETURNING i.id, i.version, i.amount_minor\n)\nINSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor,\n  provider_event_id)\nSELECT ", ", m.id, m.version, ", ", m.amount_minor, ", "\nFROM moved m"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -792,15 +794,6 @@ func (pl *Pipeline) Move(p MoveParams) *sqlgen.ExecFuture {
 		vk, _, _, _ = computeMoveKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandMoveParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.From) > genrt.MaxRowsPerStatement(sqlDialect, 8, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "Move",
-			Package:   "paymentsdb",
-			Items:     len(p.From),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 8, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.From), padLimit)
@@ -1120,10 +1113,11 @@ type paramsPaymentAmong struct {
 }
 
 var descPaymentAmong = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "PaymentAmong",
-	Package:  "paymentsdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = i.order_id)", ""},
+	Name:       "PaymentAmong",
+	Package:    "paymentsdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT ", "\n", "FROM payments.intents i\nWHERE i.tenant_id = ", " AND i.public_id = ", "\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = i.order_id)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -1320,10 +1314,11 @@ type paramsHandOver struct {
 }
 
 var descHandOver = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "HandOver",
-	Package:  "paymentsdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id)],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id IN (SELECT o.order_id FROM (", ") AS o)", ""},
+	Name:       "HandOver",
+	Package:    "paymentsdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', i.tenant_id, 'payment', i.public_id)],\n         workflow_id => 'pay:' || i.tenant_id || ':' || i.public_id) AS workflow_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id IN (SELECT o.order_id FROM (", ") AS o)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1618,10 +1613,11 @@ type paramsPaymentOf struct {
 }
 
 var descPaymentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "PaymentOf",
-	Package:  "paymentsdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT i.public_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id = ANY (ARRAY(SELECT o.order_id FROM (", ") AS o))", ""},
+	Name:       "PaymentOf",
+	Package:    "paymentsdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT i.public_id\n", "FROM payments.intents i\nWHERE i.tenant_id = ", "\n  AND i.order_id = ANY (ARRAY(SELECT o.order_id FROM (", ") AS o))", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},
@@ -2024,8 +2020,9 @@ var descOpenRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 388, WithMain: 389,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH sale AS MATERIALIZED (\n  SELECT w.tenant_id, w.suborder_id, w.total_minor, w.public_id, i.id AS intent_id\n  FROM (", ") AS w\n  LEFT JOIN payments.intents i ON i.tenant_id = w.tenant_id AND i.order_id = w.order_id\n    AND i.status = 'captured'\n  WHERE w.tenant_id = ", "\n    ", "\n), held AS MATERIALIZED (\n  SELECT i.id FROM payments.intents i\n  WHERE i.tenant_id = ", " AND i.id IN (SELECT intent_id FROM sale)\n  ORDER BY i.id\n  FOR NO KEY UPDATE\n), refund AS (\n  -- the count reads every lock of held before the first refund, and so before reserved\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", " || ':' || public_id, total_minor\n  FROM sale, (SELECT count(*) FROM held) AS h\n  WHERE intent_id IS NOT NULL AND total_minor > 0\n  ORDER BY intent_id, suborder_id\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + r.n,\n      updated_at = statement_timestamp()\n  FROM (SELECT intent_id, sum(amount_minor)::bigint AS amount_minor, count(*)::int AS n\n        FROM refund GROUP BY intent_id) AS r\n  WHERE i.tenant_id = ", " AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version - r.n AS version\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT v.tenant_id, v.id,\n         v.version + row_number() OVER (PARTITION BY f.intent_id ORDER BY f.id),\n         'refund_requested', f.amount_minor\n  FROM reserved v JOIN refund f ON f.intent_id = v.id\n)\nSELECT count(e.workflow_id) AS opened\n", "FROM (SELECT dbos.enqueue_workflow(\n        workflow_name => ", ",\n        queue_name => ", ",\n        positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n          'tenant', r.tenant_id, 'refund', r.public_id)],\n        workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id) AS workflow_id\n      FROM refund r) AS e\nHAVING ", "NOT EXISTS (SELECT 1 FROM sale WHERE intent_id IS NULL)", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH sale AS MATERIALIZED (\n  SELECT w.tenant_id, w.suborder_id, w.total_minor, w.public_id, i.id AS intent_id\n  FROM (", ") AS w\n  LEFT JOIN payments.intents i ON i.tenant_id = w.tenant_id AND i.order_id = w.order_id\n    AND i.status = 'captured'\n  WHERE w.tenant_id = ", "\n    ", "\n), held AS MATERIALIZED (\n  SELECT i.id FROM payments.intents i\n  WHERE i.tenant_id = ", " AND i.id IN (SELECT intent_id FROM sale)\n  ORDER BY i.id\n  FOR NO KEY UPDATE\n), refund AS (\n  -- the count reads every lock of held before the first refund, and so before reserved\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", " || ':' || public_id, total_minor\n  FROM sale, (SELECT count(*) FROM held) AS h\n  WHERE intent_id IS NOT NULL AND total_minor > 0\n  ORDER BY intent_id, suborder_id\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + r.n,\n      updated_at = statement_timestamp()\n  FROM (SELECT intent_id, sum(amount_minor)::bigint AS amount_minor, count(*)::int AS n\n        FROM refund GROUP BY intent_id) AS r\n  WHERE i.tenant_id = ", " AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version - r.n AS version\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT v.tenant_id, v.id,\n         v.version + row_number() OVER (PARTITION BY f.intent_id ORDER BY f.id),\n         'refund_requested', f.amount_minor\n  FROM reserved v JOIN refund f ON f.intent_id = v.id\n)\nSELECT count(e.workflow_id) AS opened\n", "FROM (SELECT dbos.enqueue_workflow(\n        workflow_name => ", ",\n        queue_name => ", ",\n        positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n          'tenant', r.tenant_id, 'refund', r.public_id)],\n        workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id) AS workflow_id\n      FROM refund r) AS e\nHAVING ", "NOT EXISTS (SELECT 1 FROM sale WHERE intent_id IS NULL)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
