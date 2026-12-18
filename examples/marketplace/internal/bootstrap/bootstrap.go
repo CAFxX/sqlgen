@@ -125,8 +125,10 @@ const rolesLock int64 = 0x6d6b74_726f6c
 // quotes the names and the passwords), and a row for each way an existing role is not as the design
 // needs it, as what it has and what it needs: an attribute that differs; a membership (a member
 // inherits the role's privileges and can SET ROLE to it, BYPASSRLS included); a default of the
-// tenant context (app.tenant_id, which the policies read) set for the role. The database
-// decides all of it, so that provisioning a database whose roles are right is this one query.
+// tenant context (app.tenant_id, which the policies read, spelled in any case: PostgreSQL keeps a
+// custom setting's name as given and matches it without regard to case) set for the role. The
+// database decides all of it, so that provisioning a database whose roles are right is this one
+// query.
 const inspection = `
 SELECT r.name,
        CASE WHEN p.oid IS NULL THEN format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEROLE
@@ -151,7 +153,7 @@ LEFT JOIN LATERAL (
   UNION ALL
   SELECT DISTINCT 8, 'a default app.tenant_id', 'none'
   FROM pg_db_role_setting s, unnest(s.setconfig) AS c
-  WHERE s.setrole = p.oid AND split_part(c, '=', 1) = 'app.tenant_id'
+  WHERE s.setrole = p.oid AND lower(split_part(c, '=', 1)) = 'app.tenant_id'
 ) AS x(ord, have, want) ON true
 WHERE p.oid IS NULL OR x.have IS NOT NULL
 ORDER BY r.n, x.ord, x.have`

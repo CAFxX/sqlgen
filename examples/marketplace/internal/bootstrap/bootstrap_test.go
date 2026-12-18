@@ -558,6 +558,10 @@ func TestProvisioningRefusesAnExistingRoleWithOtherAttributes(t *testing.T) {
 		bootstrap.NewRole(missing, "pw", false)}); err != nil {
 		t.Fatal(err)
 	}
+	if n := column(t, super, `SELECT count(*)::text FROM pg_roles WHERE rolname = `+
+		quoted(missing)); n[0] != "1" {
+		t.Errorf("the missing role is not created: %v", n)
+	}
 }
 
 // A role is refused also for what it is a member of, however right its attributes: it can do what
@@ -568,12 +572,14 @@ func TestProvisioningRefusesAMembershipAndADefaultTenant(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	super := d.OpenSuperuser(t)
-	names := scratchRoles(t, super, "app", "group", "plain")
+	names := scratchRoles(t, super, "app", "group", "plain", "grantor")
 	app, group, plain := pgx.Identifier{names[0]}.Sanitize(), pgx.Identifier{names[1]}.Sanitize(),
 		pgx.Identifier{names[2]}.Sanitize()
 	createRole(t, super, names[0], "pw", "")
 	createRole(t, super, names[1], "pw", "BYPASSRLS")
 	createRole(t, super, names[2], "pw", "")
+	createRole(t, super, names[3], "pw", "")
+	grantor := pgx.Identifier{names[3]}.Sanitize()
 	db := pgx.Identifier{column(t, super, `SELECT current_database()`)[0]}.Sanitize()
 	refused := func(have, want string) bootstrap.RoleAttributeError {
 		return bootstrap.RoleAttributeError{Role: names[0], Have: have, Want: want}
@@ -586,12 +592,23 @@ func TestProvisioningRefusesAMembershipAndADefaultTenant(t *testing.T) {
 		name, set, unset string
 		want             []bootstrap.RoleAttributeError
 	}{
+		// first: a session that has set the name in one case stores it in that case afterwards
+		{"a default tenant in another case", "ALTER ROLE " + app + ` SET "App.Tenant_Id" = '42'`,
+			"ALTER ROLE " + app + ` RESET "App.Tenant_Id"`, []bootstrap.RoleAttributeError{tenant}},
 		{"nothing", "SELECT 1", "SELECT 1", nil},
 		{"a role with BYPASSRLS", "GRANT " + group + " TO " + app,
 			"REVOKE " + group + " FROM " + app, []bootstrap.RoleAttributeError{member(names[1])}},
 		{"a predefined role", "GRANT pg_read_all_data TO " + app,
 			"REVOKE pg_read_all_data FROM " + app,
 			[]bootstrap.RoleAttributeError{member("pg_read_all_data")}},
+		{"a role granted twice, by two grantors",
+			"GRANT " + group + " TO " + grantor + " WITH ADMIN OPTION; GRANT " + group + " TO " +
+				app + "; GRANT " + group + " TO " + app + " GRANTED BY " + grantor,
+			"REVOKE " + group + " FROM " + app + "; REVOKE " + group + " FROM " + app +
+				" GRANTED BY " + grantor + "; REVOKE " + group + " FROM " + grantor,
+			[]bootstrap.RoleAttributeError{member(names[1])}},
+		{"a member of the role", "GRANT " + app + " TO " + plain,
+			"REVOKE " + app + " FROM " + plain, nil},
 		{"a role with no power", "GRANT " + plain + " TO " + app,
 			"REVOKE " + plain + " FROM " + app, []bootstrap.RoleAttributeError{member(names[2])}},
 		{"a default tenant", "ALTER ROLE " + app + " SET app.tenant_id = '42'",
@@ -599,6 +616,11 @@ func TestProvisioningRefusesAMembershipAndADefaultTenant(t *testing.T) {
 		{"a default tenant in a database", "ALTER ROLE " + app + " IN DATABASE " + db +
 			" SET app.tenant_id = '42'", "ALTER ROLE " + app + " IN DATABASE " + db +
 			" RESET app.tenant_id", []bootstrap.RoleAttributeError{tenant}},
+		{"a default tenant of the role and of the role in a database",
+			"ALTER ROLE " + app + " SET app.tenant_id = '42'; ALTER ROLE " + app + " IN DATABASE " +
+				db + " SET app.tenant_id = '43'", "ALTER ROLE " + app + " RESET app.tenant_id; " +
+				"ALTER ROLE " + app + " IN DATABASE " + db + " RESET app.tenant_id",
+			[]bootstrap.RoleAttributeError{tenant}},
 		{"another setting", "ALTER ROLE " + app + " SET statement_timeout = '1min'",
 			"ALTER ROLE " + app + " RESET statement_timeout", nil},
 		{"another setting of the namespace", "ALTER ROLE " + app + " SET app.tenant_idx = '42'",

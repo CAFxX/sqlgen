@@ -159,12 +159,12 @@ it (an order line cannot point at a listing of another marketplace).
   are not compared; other settings of a role are not either (`row_security = off` makes a query fail, not bypass).
   The check is **deploy-time only**, by decision: the application has no startup step (`platform.New` wraps a pool
   and does no I/O), and a check at connect would cost one more round trip per process or one more statement in every
-  pipeline. What it leaves open: a role altered after the deploy (until the next one: running `ProvisionRoles` again
-  is the check, at one round trip), a default tenant set for the database (`ALTER DATABASE ... SET`), and an
-  application started with the credentials of the wrong role (the operator's, say): nothing a deploy can see. The
-  last is a deployment's configuration; `platform.RequireEveryTenant` guards the opposite mistake, the control plane
-  on the application's role, in the pipelines that need it. The `tenants.tenants` table has a read policy for the own
-  row and no INSERT policy: only the
+  pipeline. What it leaves open: a role altered after the deploy (until the next one: running `ProvisionRoles`
+  again is the check, at one round trip), a default tenant set for the database or the server (`ALTER DATABASE ...
+  SET`, `ALTER SYSTEM`) or by the connection (`PGOPTIONS`), and an application started with the credentials of the
+  wrong role (the operator's, say): nothing a deploy can see. The last is a deployment's configuration;
+  `platform.RequireEveryTenant` guards the opposite mistake, the control plane on the application's role, in the
+  pipelines that need it. The `tenants.tenants` table has a read policy for the own row and no INSERT policy: only the
   control plane creates a marketplace, and only through `app.ProvisionMarketplace`, which writes the tenant and its
   ledger's terms in one transaction (the tenants module does not write the ledger;
   `TestOnlyTheApplicationProvisionsMarketplaces`).
