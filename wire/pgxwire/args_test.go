@@ -219,13 +219,23 @@ func TestWithRawArgHint(t *testing.T) {
 	if !errors.As(got, &back) || back != pgErr {
 		t.Fatalf("hint does not unwrap to the server error: %v", got)
 	}
-	for _, want := range []string{"$2, $5 are a []byte", "$2::text::jsonb", "unsupported jsonb version number 123"} {
+	// The server's code does not say which parameter failed (another one may have: invalid JSON in a string,
+	// a NUL in text), so the hint names every raw argument as a possible cause, never as the cause.
+	for _, want := range []string{
+		"may come from $2 or $5, []byte values sent as raw binary", "$2::text::jsonb",
+		"unsupported jsonb version number 123",
+	} {
 		if !strings.Contains(got.Error(), want) {
 			t.Errorf("hint %q lacks %q", got, want)
 		}
 	}
-	if !strings.Contains(withRawArgHint(pgErr, []int{3}).Error(), "$3 is a []byte") {
-		t.Errorf("singular form: %v", withRawArgHint(pgErr, []int{3}))
+	three := withRawArgHint(pgErr, []int{3, 4, 6}).Error()
+	if !strings.Contains(three, "from $3, $4 or $6, []byte values") {
+		t.Errorf("three arguments: %v", three)
+	}
+	single := withRawArgHint(pgErr, []int{3}).Error()
+	if !strings.Contains(single, "from $3, a []byte sent as raw binary") || strings.Contains(single, " is a []byte") {
+		t.Errorf("singular form: %v", single)
 	}
 	// no hint without raw arguments, for unrelated server errors, or for non-server errors
 	if withRawArgHint(pgErr, nil) != error(pgErr) {

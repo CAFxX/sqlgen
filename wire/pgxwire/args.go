@@ -279,7 +279,8 @@ var rawArgErrorCodes = []string{"XX000", "08P01", "22P02", "22P03", "22021", "22
 
 // withRawArgHint explains a server error of a statement that carries []byte arguments (rawArgs, 1-based):
 // they travel as raw binary parameters, which only bytea, text, varchar and uuid placeholders accept. The
-// returned error unwraps to err.
+// codes do not say which parameter failed (invalid JSON in a string or a NUL in text answer the same), so
+// the hint names the raw arguments as possible causes only. The returned error unwraps to err.
 func withRawArgHint(err error, rawArgs []int) error {
 	var pgErr *pgconn.PgError
 	if len(rawArgs) == 0 || !errors.As(err, &pgErr) || !slices.Contains(rawArgErrorCodes, pgErr.Code) {
@@ -289,6 +290,10 @@ func withRawArgHint(err error, rawArgs []int) error {
 	for i, n := range rawArgs {
 		nums[i] = "$" + strconv.Itoa(n)
 	}
-	return fmt.Errorf("%w (pgxwire: %s %s a []byte sent as raw binary without a declared type; that is valid for bytea, text, varchar and uuid. For json, jsonb or any other type cast the placeholder explicitly, for example %s::text::jsonb, or pass a string, json.RawMessage or a map; see DOCS.md section 3.4)",
-		err, strings.Join(nums, ", "), map[bool]string{true: "is", false: "are"}[len(nums) == 1], nums[0])
+	what := nums[0] + ", a []byte sent as raw binary"
+	if last := len(nums) - 1; last > 0 {
+		what = strings.Join(nums[:last], ", ") + " or " + nums[last] + ", []byte values sent as raw binary"
+	}
+	return fmt.Errorf("%w (pgxwire: the error may come from %s without a declared type, which only bytea, text, varchar and uuid accept; for json, jsonb or any other type cast the placeholder explicitly, for example %s::text::jsonb, or pass a string, json.RawMessage or a map; see DOCS.md section 3.4)",
+		err, what, nums[0])
 }
