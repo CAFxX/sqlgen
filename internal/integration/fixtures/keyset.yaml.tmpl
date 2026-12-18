@@ -50,3 +50,17 @@ statements:
       WHERE :after:sqlgen.Seek
       ORDER BY :sort:sqlgen.Order(b.score, b.id)
       LIMIT :limit:int64
+
+  # An alias of an expression with a parameter cannot be repeated in the seek predicate, and naming it there would
+  # compare the table column b.score on SQLite, MySQL, MariaDB and TiDB (bug H17), so the generator refuses it: the
+  # documented form selects the expression from a derived table, where the sort name is a column.
+  - name: KsParam
+    kind: many
+    result_type: KsParamRow
+    args: struct
+    sql: |
+      SELECT id:int64, score:int64
+      FROM (SELECT b.id, abs(b.score - :x:int64) AS score FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id) AS d
+      WHERE :after:sqlgen.Seek
+      ORDER BY :sort:sqlgen.Order(score, id)
+      LIMIT :limit:int64

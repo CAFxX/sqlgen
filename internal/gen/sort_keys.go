@@ -283,8 +283,11 @@ func (p *stmtParser) sortKey(key string) (string, bool) {
 // sqlgen.Order column: the select-list expression of the output column it names. A WHERE clause cannot read an
 // output alias (WHERE listing_id > $1 with "l.id AS listing_id" fails), and a bare name that is a real column
 // of two joined tables is ambiguous there, so the expression is written out, parenthesized when it is not a
-// plain (qualified) name. It fails for an alias of an expression the generator cannot repeat (one that holds a
-// parameter, an optional block or text it does not read).
+// plain (qualified) name. It fails, on every engine, for an alias of an expression the generator cannot repeat
+// (one that holds a parameter, an optional block or text it does not read): writing the alias instead is not
+// sound, because only SQLite reads an output alias in WHERE, and only when no table in FROM has a column of that
+// name; when one has, the predicate compares that column while ORDER BY sorts by the alias, and every page after
+// the first repeats.
 func (p *stmtParser) seekExprs() ([]string, error) {
 	exprs := make([]string, len(p.cs.OrderCols))
 	for i, oc := range p.cs.OrderCols {
@@ -293,11 +296,8 @@ func (p *stmtParser) seekExprs() ([]string, error) {
 		if !ok && strings.EqualFold(resultExpr(col), col.RawName) && strings.EqualFold(oc.RawRef, col.RawName) {
 			e, ok = oc.RawRef, true // a column that is selected under its own name: the name is the expression
 		}
-		if !ok && p.sd.style != genrt.DialectDollar {
-			e, ok = oc.RawRef, true // MySQL (HAVING) and SQLite read an output alias in the predicate
-		}
 		if !ok {
-			return nil, fmt.Errorf("statement %s: sqlgen.Order column %q is the output name of %q, an expression the generator cannot repeat in the WHERE clause of sqlgen.Seek (it holds a parameter, an optional block or text it does not read); select it from a derived table under that name, or order by a plain column", p.spec.Name, oc.RawRef, col.SQLExpr)
+			return nil, fmt.Errorf("statement %s: sqlgen.Order column %q is the alias of an expression the generator cannot repeat in the WHERE clause of sqlgen.Seek (it holds a parameter, an optional block or text it does not read), and a WHERE clause cannot read an output alias (SQLite compares a table column of that name instead, when there is one); select the expression from a derived table under that name (SELECT ... FROM (SELECT ..., <expression> AS %s FROM ...) AS d WHERE :after:sqlgen.Seek ...), or order by a plain column", p.spec.Name, oc.RawRef, oc.RawRef)
 		}
 		exprs[i] = parenthesizeSeekExpr(p.lx, e)
 	}

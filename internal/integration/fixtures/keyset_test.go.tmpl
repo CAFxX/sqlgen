@@ -23,7 +23,7 @@ func ksCases<%.Title%>(db *sql.DB) []ksCase {
 			}
 		}
 		return ksPage(func(after <%$.Pkg%>.<%$s.Name%>Seek, order <%$.Pkg%>.<%$s.Name%>Order, limit int64) ([]<%$.Pkg%>.<%$s.Name%>Row, error) {
-			return q.<%$s.Name%>(ctx, <%$.Pkg%>.<%$s.Name%>Params{After: after, Sort: order, Limit: limit})
+			return q.<%$s.Name%>(ctx, <%$.Pkg%>.<%$s.Name%>Params{<%$s.Args%>After: after, Sort: order, Limit: limit})
 		}, <%$.Pkg%>.<%$s.Name%>OrderOf(ts...), <%$.Pkg%>.<%$s.Name%>SeekAfter, limit)
 	}
 <%- end%>

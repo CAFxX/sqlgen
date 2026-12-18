@@ -4,8 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/CAFxX/sqlgen/genrt"
 )
 
 // The keyset predicate (sqlgen.Seek) is a WHERE condition: it writes each sqlgen.Order column as the expression of
@@ -54,13 +52,28 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 			l("('a) AS x' || t.k)", "t.id"), l("k", "t.id"), ""},
 		{"an alias without AS", "SELECT t.v v:int64, t.id:int64 FROM t", "v, id",
 			l("t.v", "t.id"), l("v", "t.id"), ""},
-		// what cannot be repeated in WHERE
+		// What cannot be repeated in WHERE fails on every engine. Writing the alias instead is not sound: PostgreSQL,
+		// CockroachDB, MySQL, MariaDB and TiDB do not read an output alias in WHERE, and SQLite reads it only when no
+		// table in FROM has a column of that name; when one has (H17: "abs(n - :x) AS n" over a table with n), the
+		// predicate compares that column while ORDER BY sorts by the alias, and every page after the first repeats.
 		{"an alias of an expression with a parameter",
 			"SELECT COALESCE(t.a, :D:int64) AS v:int64, t.id:int64 FROM t", "v, id",
 			nil, nil, `sqlgen.Order column "v"`},
 		{"an alias of an expression with an optional block",
 			"SELECT t.a {?X: + :D:int64} AS v:int64, t.id:int64 FROM t", "v, id",
 			nil, nil, `sqlgen.Order column "v"`},
+		{"an alias of a parameterized expression that shadows a table column",
+			"SELECT id:int64, abs(n - :x:int64) AS n:int64 FROM zk", "n, id",
+			nil, nil, `sqlgen.Order column "n"`},
+		{"a shadowing alias that is not the first sort column",
+			"SELECT id:int64, g:int64, abs(n - :x:int64) AS n:int64 FROM zk", "g, n, id",
+			nil, nil, `sqlgen.Order column "n"`},
+		{"an alias of an expression with several parameters",
+			"SELECT t.id:int64, (t.a * :m:int64 + :k:int64) AS score:int64 FROM t", "score, id",
+			nil, nil, `sqlgen.Order column "score"`},
+		{"an alias of a parameterized expression named like a column of a joined table",
+			"SELECT b.id:int64, abs(b.score - :x:int64) AS grp:int64 FROM b JOIN a ON a.id = b.a_id", "grp, id",
+			nil, nil, `sqlgen.Order column "grp"`},
 	}
 	for _, c := range cases {
 		for _, family := range []string{"postgres", "cockroachdb", "mysql", "mariadb", "sqlite"} {
@@ -68,16 +81,6 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 				t.Parallel()
 				sql := c.sql + strings.Replace(tail, "%s", c.order, 1)
 				cs, err := compileStatement(1, StatementSpec{Name: "S", Kind: KindMany, SQL: sql}, stmtDialect{known: true, style: engineStyle[family], family: family})
-				if c.err != "" && engineStyle[family] != genrt.DialectDollar {
-					// MySQL (HAVING) and SQLite read an output alias in the predicate: the name stands
-					if err != nil {
-						t.Fatal(err)
-					}
-					if !slices.Equal(cs.SeekExprs, []string{"v", "id"}) && !slices.Equal(cs.SeekExprs, []string{"v", "t.id"}) {
-						t.Errorf("seek %q, want the output names", cs.SeekExprs)
-					}
-					return
-				}
 				if c.err != "" {
 					if err == nil || !strings.Contains(err.Error(), c.err) {
 						t.Fatalf("err = %v, want one with %q", err, c.err)
