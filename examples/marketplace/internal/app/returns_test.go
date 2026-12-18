@@ -1439,7 +1439,7 @@ func TestReconciliationHandsBackPayoutsLeftBehind(t *testing.T) {
 		t.Fatalf("attempted lately: %+v %+v", tally, found)
 	}
 	a.stall(t)
-	tally, found := a.pass(t, 0)
+	tally, found := a.drain(t, 0)
 	if tally != (app.Tally{HandedBack: 3}) || len(found) != 3 {
 		t.Fatalf("a pass: %+v %+v", tally, found)
 	}

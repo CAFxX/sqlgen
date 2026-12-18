@@ -21,7 +21,8 @@ type Reconciliation struct {
 	// workflow waits between two attempts, and an attempt, so that a live one is left alone. At
 	// least a microsecond, the database's resolution.
 	Idle time.Duration
-	// Page is how many rows are read, or handed back, in a round trip, 1 to MaxReconciliationPage.
+	// Page is how many rows are read in a round trip, and how many of a kind are handed back in a
+	// marketplace in a pass, 1 to MaxReconciliationPage.
 	Page int
 }
 
@@ -56,22 +57,31 @@ type Finding struct {
 // failed, so that the seller has not had theirs; a refund or payout was sent and not recorded
 // (ErrUnrecorded); an overdue shipment was not canceled, so that the buyer has neither the goods
 // nor the money; or a payout run stopped at its limit (ErrRunCapped), so that sellers may go
-// unpaid. What is unfinished is tried again, by its workflow or the next pass.
+// unpaid; or reconciliation gave up handing it back (ErrGivenUp). What is unfinished is tried
+// again, by its workflow or the next pass.
 func (f Finding) NeedsPerson() bool {
 	return f.Event != "" || f.Status == payments.Capturing ||
 		f.RefundStatus == payments.RefundDeclined || f.PayoutStatus == ledger.PayoutFailed ||
 		f.Suborder != platform.PublicID{} ||
 		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded) ||
-		errors.Is(f.Err, ErrRunCapped)
+		errors.Is(f.Err, ErrRunCapped) || errors.Is(f.Err, ErrGivenUp)
 }
 
 // ErrHandedBack is the error of a finding of a payment, refund or payout whose work had stopped,
 // which a pass handed back to a new workflow (named in the error).
 var ErrHandedBack = errors.New("app: no answer was recorded about it for too long: handed back")
 
+// ErrGivenUp is the error of a finding of a payment, refund or payout whose work stopped again,
+// with no answer recorded since a pass handed it back: it is reported once and not handed back
+// again until an attempt records an answer about it, or a person resets its handbacks (as the
+// application, in its marketplace's scope). Its workflows may still be waiting for the provider.
+var ErrGivenUp = errors.New("app: no answer was recorded about it since it was handed back: " +
+	"given up")
+
 // Tally counts what a pass came across: payments, refunds and payouts whose work had stopped,
-// which it handed back, disputed notifications, and declined refunds nobody has resolved.
-type Tally struct{ HandedBack, Disputed, Declined int }
+// which it handed back, or gave up handing back, disputed notifications, and declined refunds
+// nobody has resolved.
+type Tally struct{ HandedBack, GivenUp, Disputed, Declined int }
 
 // Reconcile is one pass over what is left over, in every marketplace; it asks the provider nothing.
 // Every disputed notification, and every declined refund that nobody has resolved (the operator,
@@ -80,15 +90,17 @@ type Tally struct{ HandedBack, Disputed, Declined int }
 // to an executor that is gone, or none), is handed back to a new workflow and reported
 // (ErrHandedBack): a payment not final Grace after its window, a refund or payout still requested,
 // about which no attempt has recorded an answer for Idle. The workflow takes it on under the rules
-// of every attempt, and is safe beside one that is still alive; each stop is handed back once,
-// however many passes meet it (payments.Ops.HandBack). found is called with each finding.
+// of every attempt, and is safe beside one that is still alive. Each is handed back once between
+// two answers, however many passes meet it: one that stops again is given up and reported once
+// (ErrGivenUp), so that none has more than two live workflows (payments.Ops.HandBack). found is
+// called with each finding.
 //
 // control is the control plane's database (platform.RoleOperator), which is only read: a page of
 // every list in one round trip at a time. What is handed back is handed back in its tenant's scope,
 // as the application (the operator has no rights on DBOS's tables), in one round trip for each
-// marketplace and kind (payment, refund, payout) with any, Page at a time. A pass ends early with
-// ctx, or when control or a hand-back fails, which changes nothing of what that round trip was to
-// hand back.
+// marketplace and kind (payment, refund, payout) with any, at most Page of them: the next pass
+// hands back the rest. A pass ends early with ctx, or when control or a hand-back fails, which
+// changes nothing of what that round trip was to hand back.
 func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconciliation,
 	found func(Finding)) (Tally, error) {
 	var tally Tally
@@ -96,9 +108,14 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		return tally, fmt.Errorf("app: %+v: want a Grace of 0 or more, an Idle of a microsecond "+
 			"or more and a Page of 1 to %d", r, MaxReconciliationPage)
 	}
-	handed := func(f Finding, workflow string) {
-		f.Err = fmt.Errorf("%w to workflow %s", ErrHandedBack, workflow)
-		tally.HandedBack++
+	handed := func(f Finding, workflow *string) {
+		if workflow == nil {
+			f.Err = ErrGivenUp
+			tally.GivenUp++
+		} else {
+			f.Err = fmt.Errorf("%w to workflow %s", ErrHandedBack, *workflow)
+			tally.HandedBack++
+		}
 		found(f)
 	}
 	disputes := pages(func(p *sqlgen.Pipeline,
@@ -130,7 +147,7 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		return payments.Across(p).StalledPayments(r.Grace, r.Idle, after, r.Page)
 	}, func(st payments.Stall) error {
 		t := platform.TenantID(st.TenantID)
-		return handBack(ctx, s.db, t, r.Page, func(
+		return handBack(ctx, s.db, t, func(
 			p *sqlgen.Pipeline) *sqlgen.SliceFuture[payments.HandedBack] {
 			return payments.In(p, t).HandBack(st, r.Page)
 		}, func(h payments.HandedBack) {
@@ -143,7 +160,7 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		return payments.Across(p).StalledRefunds(r.Idle, after, r.Page)
 	}, func(st payments.RefundStall) error {
 		t := platform.TenantID(st.TenantID)
-		return handBack(ctx, s.db, t, r.Page, func(
+		return handBack(ctx, s.db, t, func(
 			p *sqlgen.Pipeline) *sqlgen.SliceFuture[payments.HandedBackRefund] {
 			return payments.In(p, t).HandBackRefunds(st, r.Page)
 		}, func(h payments.HandedBackRefund) {
@@ -156,7 +173,7 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		return ledger.Across(p).StalledPayouts(r.Idle, after, r.Page)
 	}, func(st ledger.PayoutStall) error {
 		t := platform.TenantID(st.TenantID)
-		return handBack(ctx, s.db, t, r.Page, func(
+		return handBack(ctx, s.db, t, func(
 			p *sqlgen.Pipeline) *sqlgen.SliceFuture[ledger.HandedBackPayout] {
 			return ledger.In(p, t).HandBackPayouts(st, r.Page)
 		}, func(h ledger.HandedBackPayout) {
@@ -170,29 +187,24 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 }
 
 // handBack hands back the tenant's work of a kind that had stopped by a stall's cutoffs (queue),
-// in its scope, a page of at most size in each round trip, until a page is short; and reports each
-// thing handed back. What it hands back is attempted after the cutoffs, so it ends.
-func handBack[T any](ctx context.Context, db *platform.DB, tenant platform.TenantID, size int,
+// in its scope and one round trip, and reports each thing handed back or given up.
+func handBack[T any](ctx context.Context, db *platform.DB, tenant platform.TenantID,
 	queue func(*sqlgen.Pipeline) *sqlgen.SliceFuture[T], report func(T)) error {
-	for {
-		var rows *sqlgen.SliceFuture[T]
-		if err := db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
-			rows = queue(p)
-			return nil
-		}); err != nil {
-			return fmt.Errorf("app: hand back the work of tenant %d: %w", tenant, err)
-		}
-		handed, err := rows.Get()
-		if err != nil {
-			return fmt.Errorf("app: hand back the work of tenant %d: %w", tenant, err)
-		}
-		for _, h := range handed {
-			report(h)
-		}
-		if len(handed) < size {
-			return nil
-		}
+	var rows *sqlgen.SliceFuture[T]
+	if err := db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
+		rows = queue(p)
+		return nil
+	}); err != nil {
+		return fmt.Errorf("app: hand back the work of tenant %d: %w", tenant, err)
 	}
+	handed, err := rows.Get()
+	if err != nil {
+		return fmt.Errorf("app: hand back the work of tenant %d: %w", tenant, err)
+	}
+	for _, h := range handed {
+		report(h)
+	}
+	return nil
 }
 
 // list is a control-plane query that a pass reads a page at a time, each page after the last row

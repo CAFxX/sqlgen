@@ -78,14 +78,15 @@ func (c Control) DeclinedRefunds(after *DeclinedRefund,
 }
 
 // HandedBack is a payment Ops.HandBack handed back: which, where it stands, and the id of the
-// workflow it was handed back to.
+// workflow it was handed back to (nil: it was given up).
 type HandedBack = paymentsdb.HandedBack
 
 // HandBack queues the hand-back of at most limit of the tenant's payments that had stopped by the
 // cutoffs of the stall (StalledPayments) to a new workflow each, which begins as the checkout's
 // does (WorkflowInput). A payment is marked attempted as it is handed back, so that it is handed
-// back once however many passes meet it, and not again before its new workflow stops too; the
-// workflow's id adds to WorkflowID's the attempt the payment was idle since. Rows another
+// back once however many passes meet it; the workflow's id adds to WorkflowID's the attempt the
+// payment was idle since. One that stops again before an attempt records an answer about it is
+// given up instead (no workflow), so that it has at most two live workflows. Rows another
 // transaction holds are skipped: someone is on them.
 func (o Ops) HandBack(s Stall, limit int) *sqlgen.SliceFuture[HandedBack] {
 	return o.pl.HandBack(paymentsdb.HandBackParams{TenantID: o.tenant, Ended: s.Ended,
@@ -93,7 +94,8 @@ func (o Ops) HandBack(s Stall, limit int) *sqlgen.SliceFuture[HandedBack] {
 		Version: WorkflowInputVersion})
 }
 
-// HandedBackRefund is a refund Ops.HandBackRefunds handed back, and the payment it is of.
+// HandedBackRefund is a refund Ops.HandBackRefunds handed back, or gave up, and the payment it is
+// of.
 type HandedBackRefund = paymentsdb.HandedBackRefund
 
 // HandBackRefunds is HandBack of the tenant's refunds still requested (StalledRefunds), to a new

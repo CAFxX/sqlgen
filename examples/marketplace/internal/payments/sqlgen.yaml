@@ -146,11 +146,11 @@ statements:
       FROM moved m
 
   # Says that an attempt recorded an answer about the payment, whatever it meant: its workflow is
-  # alive, so reconciliation leaves it alone (HandBack).
+  # alive, so reconciliation leaves it alone, and may hand it back once again (HandBack).
   - name: Attempted
     kind: exec
     sql: |
-      UPDATE payments.intents SET attempted_at = statement_timestamp()
+      UPDATE payments.intents SET attempted_at = statement_timestamp(), handbacks = 0
       WHERE tenant_id = :tenant_id:int64 AND public_id = :payment:platform.PublicID
 
   # The payment, and what its next attempt asks (next_call): authorize while it waits for an
@@ -214,42 +214,48 @@ statements:
   # that gave up or that DBOS marked failed, one left to an executor that is gone, or none),
   # nothing is read of DBOS. A row another transaction holds is skipped: someone is on it. Each is
   # marked attempted in the statement that enqueues its workflow, so that a concurrent pass, which
-  # skips the row or reads it after this one, finds it attempted since and hands it back no more
-  # (after :quiet even if the clock went back, so that the caller's pages end);
+  # skips the row or reads it after this one, finds it attempted since and hands it back no more;
   # and the workflow's id names the attempt the payment was idle since (in microseconds since the
-  # epoch), so that two hand-backs of one stop would still make one workflow, and the next stop
-  # another. The input is HandOver's: the workflow begins by reading the payment.
+  # epoch), so that two hand-backs of one stop would still make one workflow. The input is
+  # HandOver's: the workflow begins by reading the payment.
+  #
+  # A payment is handed back once between two answers (handbacks, which Attempted resets): one that
+  # stops again with no answer is given up instead (workflow_id NULL, handbacks 2), and is not
+  # looked at again until an attempt records an answer about it or a person resets handbacks. So
+  # it has at most two live workflows, its own and the one handed it, however long a provider is
+  # away or an attempt fails before it gets an answer.
   - name: HandBack
     kind: many
     args: struct
     result_type: HandedBack
     sql: |
       WITH due AS (
-        SELECT i.id, i.attempted_at FROM payments.intents i
+        SELECT i.id, i.attempted_at, i.handbacks FROM payments.intents i
         WHERE i.tenant_id = :tenant_id:int64
           AND i.status IN ('requires_authorization', 'authorization_pending', 'authorized',
                 'capturing')
           AND i.expires_at <= :ended:time.Time AND i.attempted_at <= :quiet:time.Time
+          AND i.handbacks < 2
         ORDER BY i.expires_at, i.id
         LIMIT :limit:int64
         FOR NO KEY UPDATE OF i SKIP LOCKED
       ), handed AS (
         UPDATE payments.intents i
-        SET attempted_at = greatest(statement_timestamp(),
-              CAST(:quiet AS timestamptz) + interval '1 microsecond')
+        SET attempted_at = statement_timestamp(), handbacks = d.handbacks + 1
         FROM due d
         WHERE i.tenant_id = :tenant_id AND i.id = d.id
         RETURNING i.tenant_id, i.public_id, i.status, i.expires_at,
-                  (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since
+                  (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,
+                  d.handbacks AS before
       )
       SELECT h.public_id:platform.PublicID, h.status:string,
-             dbos.enqueue_workflow(
+             CASE WHEN h.before = 0 THEN dbos.enqueue_workflow(
                workflow_name => :workflow:string,
                queue_name => :queue:string,
                positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
                  'tenant', h.tenant_id, 'payment', h.public_id)],
-               workflow_id => 'pay:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)
-               AS workflow_id:string
+               workflow_id => 'pay:' || h.tenant_id || ':' || h.public_id || ':r' || h.since) END
+               AS workflow_id:*string
       FROM handed h
       ORDER BY h.expires_at, h.public_id
 
@@ -403,7 +409,7 @@ statements:
   - name: RefundAttempted
     kind: exec
     sql: |
-      UPDATE payments.refunds SET attempted_at = statement_timestamp()
+      UPDATE payments.refunds SET attempted_at = statement_timestamp(), handbacks = 0
       WHERE tenant_id = :tenant_id:int64 AND public_id = :refund:platform.PublicID
 
   # Hands the refunds still requested that no attempt has recorded an answer about since :quiet
@@ -415,29 +421,30 @@ statements:
     result_type: HandedBackRefund
     sql: |
       WITH due AS (
-        SELECT r.id, r.attempted_at FROM payments.refunds r
+        SELECT r.id, r.attempted_at, r.handbacks FROM payments.refunds r
         WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'requested'
           AND r.attempted_at <= :quiet:time.Time
+          AND r.handbacks < 2
         ORDER BY r.attempted_at, r.id
         LIMIT :limit:int64
         FOR NO KEY UPDATE OF r SKIP LOCKED
       ), handed AS (
         UPDATE payments.refunds r
-        SET attempted_at = greatest(statement_timestamp(),
-              CAST(:quiet AS timestamptz) + interval '1 microsecond')
+        SET attempted_at = statement_timestamp(), handbacks = d.handbacks + 1
         FROM due d
         WHERE r.tenant_id = :tenant_id AND r.id = d.id
         RETURNING r.tenant_id, r.id, r.public_id, r.intent_id,
-                  (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since
+                  (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,
+                  d.handbacks AS before
       )
       SELECT h.public_id:platform.PublicID, i.public_id AS payment:platform.PublicID,
-             dbos.enqueue_workflow(
+             CASE WHEN h.before = 0 THEN dbos.enqueue_workflow(
                workflow_name => :workflow:string,
                queue_name => :queue:string,
                positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
                  'tenant', h.tenant_id, 'refund', h.public_id)],
-               workflow_id => 'refund:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)
-               AS workflow_id:string
+               workflow_id => 'refund:' || h.tenant_id || ':' || h.public_id || ':r' || h.since) END
+               AS workflow_id:*string
       FROM handed h
       JOIN payments.intents i ON i.tenant_id = h.tenant_id AND i.id = h.intent_id
       ORDER BY h.id
@@ -539,7 +546,7 @@ statements:
       JOIN payments.intents i ON i.expires_at <= w.ended
       WHERE i.status IN ('requires_authorization', 'authorization_pending', 'authorized',
               'capturing')
-        AND i.attempted_at <= w.quiet AND i.tenant_id > :after_tenant:int64
+        AND i.attempted_at <= w.quiet AND i.handbacks < 2 AND i.tenant_id > :after_tenant:int64
       ORDER BY i.tenant_id
       LIMIT :limit:int64
 
@@ -574,7 +581,7 @@ statements:
       FROM (SELECT statement_timestamp()
                      - CAST(:idle_us:int64 AS bigint) * interval '1 microsecond' AS quiet) AS w
       JOIN payments.refunds r ON r.attempted_at <= w.quiet
-      WHERE r.status = 'requested' AND r.tenant_id > :after_tenant:int64
+      WHERE r.status = 'requested' AND r.handbacks < 2 AND r.tenant_id > :after_tenant:int64
       ORDER BY r.tenant_id
       LIMIT :limit:int64
 

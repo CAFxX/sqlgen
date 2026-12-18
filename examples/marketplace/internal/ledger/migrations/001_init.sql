@@ -96,15 +96,16 @@ CREATE TABLE ledger.payouts (
         CHECK (status IN ('requested', 'paid', 'failed')),
     created_at   timestamptz NOT NULL DEFAULT now(),
     updated_at   timestamptz NOT NULL DEFAULT now(),
-    -- when an attempt last recorded an answer about it, or reconciliation last handed it back
+    -- as payments.intents'
     attempted_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    handbacks    smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 2),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
     CONSTRAINT payouts_numbered_once UNIQUE (tenant_id, seller_id, number),
     FOREIGN KEY (tenant_id, seller_id) REFERENCES sellers.sellers (tenant_id, id)
 );
 GRANT UPDATE (status, updated_at) ON ledger.payouts TO marketplace_app, marketplace_operator;
-GRANT UPDATE (attempted_at) ON ledger.payouts TO marketplace_app;
+GRANT UPDATE (attempted_at, handbacks) ON ledger.payouts TO marketplace_app;
 -- Also what reconciliation reads, across the marketplaces and in a marketplace's scope. No index
 -- holds attempted_at, which every attempt that records an answer sets, so that its updates can be
 -- heap-only.

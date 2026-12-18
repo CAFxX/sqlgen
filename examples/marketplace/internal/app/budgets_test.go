@@ -164,6 +164,9 @@ var budgets = map[string]trips{
 	// passes over every marketplace: a page of every list in one round trip of the control plane,
 	// and a pass hands back what of a kind stopped in a marketplace in one of the marketplace's
 	"Reconcile: nothing to do":                {control: 1},
+	"Reconcile: 10 payments attempted lately": {control: 1},
+	"Reconcile: 10 payments stopped again":    {app: 1, control: 1},
+	"Reconcile: 10 payments given up":         {control: 1},
 	"Reconcile: 10 payments never authorized": {app: 1, control: 1},
 	"Reconcile: 10 authorized payments":       {app: 1, control: 1},
 	"Reconcile: 10 refunds":                   {app: 1, control: 1},
@@ -903,10 +906,8 @@ func TestBudgetsOfPasses(t *testing.T) {
 	t.Parallel()
 	m := newMeter(t, testpg.Fresh(t))
 	ignore := func(app.Finding) {}
-	// what each row stalls is handed back, and a worker then ends it
-	reconcile := func(row string, want app.Tally) {
+	pass := func(row string, want app.Tally) {
 		t.Helper()
-		m.stall(t)
 		m.succeeds(t, row, func() error {
 			got, err := m.pay.Reconcile(ctx, m.control,
 				app.Reconciliation{Idle: time.Hour, Page: 100}, ignore)
@@ -915,6 +916,12 @@ func TestBudgetsOfPasses(t *testing.T) {
 			}
 			return err
 		})
+	}
+	// what each row stalls is handed back, and a worker then ends it
+	reconcile := func(row string, want app.Tally) {
+		t.Helper()
+		m.stall(t)
+		pass(row, want)
 		if n := m.work(t); n != want.HandedBack {
 			t.Errorf("%s: %d workflows ran", row, n)
 		}
@@ -939,7 +946,16 @@ func TestBudgetsOfPasses(t *testing.T) {
 		}
 	}
 	ten(func(s sale) { m.overdue(t, s) })
-	reconcile("Reconcile: 10 payments never authorized", app.Tally{HandedBack: 10})
+	pass("Reconcile: 10 payments attempted lately", app.Tally{}) // no marketplace to hand back in
+	m.stall(t)
+	pass("Reconcile: 10 payments never authorized", app.Tally{HandedBack: 10})
+	m.stall(t) // their new workflows stopped too
+	pass("Reconcile: 10 payments stopped again", app.Tally{GivenUp: 10})
+	m.stall(t)
+	pass("Reconcile: 10 payments given up", app.Tally{}) // no marketplace to hand back in
+	if n := m.work(t); n != 10 {
+		t.Errorf("%d workflows ran", n)
+	}
 	ten(func(s sale) {
 		m.advance(t, s)
 		m.overdue(t, s)

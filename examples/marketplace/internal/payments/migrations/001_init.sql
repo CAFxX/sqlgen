@@ -46,8 +46,11 @@ CREATE TABLE payments.intents (
     expires_at          timestamptz NOT NULL,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
-    -- when an attempt last recorded an answer about it, or reconciliation last handed it back
+    -- when an attempt last recorded an answer about it, or reconciliation last handed it back;
+    -- handbacks is what reconciliation did since that answer: 0 nothing, 1 handed it back, 2 gave
+    -- up handing it back (a person's to look at), which bounds its workflows
     attempted_at        timestamptz NOT NULL DEFAULT statement_timestamp(),
+    handbacks           smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 2),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
     UNIQUE (tenant_id, order_id),
@@ -61,7 +64,7 @@ CREATE TABLE payments.intents (
 );
 GRANT UPDATE (status, version, refunded_minor, provider, provider_payment_id, updated_at)
     ON payments.intents TO marketplace_app, marketplace_operator;
-GRANT UPDATE (attempted_at) ON payments.intents TO marketplace_app;
+GRANT UPDATE (attempted_at, handbacks) ON payments.intents TO marketplace_app;
 
 -- The history, numbered from 1 per intent. provider_event_id is set when a notification of the
 -- provider made the change.
@@ -102,6 +105,7 @@ CREATE TABLE payments.refunds (
     updated_at   timestamptz NOT NULL DEFAULT statement_timestamp(),
     -- as the intent's
     attempted_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    handbacks    smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 2),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
     UNIQUE (tenant_id, reference),
@@ -111,7 +115,7 @@ CREATE TABLE payments.refunds (
         resolution IS NULL OR status = 'declined')
 );
 GRANT UPDATE (status, updated_at) ON payments.refunds TO marketplace_app, marketplace_operator;
-GRANT UPDATE (attempted_at) ON payments.refunds TO marketplace_app;
+GRANT UPDATE (attempted_at, handbacks) ON payments.refunds TO marketplace_app;
 GRANT UPDATE (resolution) ON payments.refunds TO marketplace_operator;
 
 -- What the provider notified: the payment it names (which may name none of this marketplace), what

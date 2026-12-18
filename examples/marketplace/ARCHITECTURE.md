@@ -1052,9 +1052,15 @@ back to DBOS's queue.
   statement, its row is marked attempted and a new workflow of the current name is enqueued
   (`dbos.enqueue_workflow`), told what the first one was. Whatever stopped the first (it gave up, DBOS marked it
   failed, its executor is gone, or there was none), the new one runs the same steps from the record. Its id is the
-  first one's plus the attempt the item was idle since (`pay:<tenant>:<payment>:r<µs>`), so each stop is handed back
-  once: a concurrent pass skips the locked row (`SKIP LOCKED`), or finds it attempted since; and the next stop, to
-  another. Each is reported at Warn, a `capturing` payment, whose money may have been taken, at Error.
+  first one's plus the attempt the item was idle since (`pay:<tenant>:<payment>:r<µs>`), and a concurrent pass skips
+  the locked row (`SKIP LOCKED`) or finds it attempted since. Each is reported at Warn, a `capturing` payment, whose
+  money may have been taken, at Error.
+- **Given up**: an item is handed back once between two answers (`handbacks`, which the hand-back sets to 1 and every
+  recorded answer resets to 0). One that goes another `Idle` with no answer is given up (`handbacks` 2), reported
+  once at Error (`app.ErrGivenUp`) and not looked at again until an attempt records an answer about it, or a person
+  resets `handbacks` (as the application, in the marketplace's scope). So an item has at most two live workflows, its
+  own and the one handed it, however long the provider is away or an attempt fails before it gets an answer
+  (`TestAHandBackIsBoundedThroughAnOutage`); each repeats the call under the same key, and no money moves twice.
 
 What needs a person (`Finding.NeedsPerson`: money held or moved that the record does not settle, such as
 `app.ErrUnconfirmed`, a payment still `capturing`, money sent back or out and not recorded, `app.ErrUnrecorded`, a
@@ -1066,8 +1072,8 @@ A pass reads the disputes, the declined refunds and the marketplaces with stoppe
 of the control plane (`payments.Across`, which fails on a role that row-level security binds rather than find
 nothing), a keyset page of each list over partial indexes that hold only what is left over, and pages on while a list
 is full. It hands back in each marketplace's own scope, one round trip per marketplace and kind with stopped work (at
-most `Page` items each, the rest by further round trips), as the application: the operator has no rights on DBOS's
-tables, and gets none. No provider is called and no connection is held for long, so a pass stays short when a
+most `Page` items each, the rest by the next pass), as the application: the operator has no rights on DBOS's tables,
+and gets none. No provider is called and no connection is held for long, so a pass stays short when a
 provider is away.
 
 It is a timer of the worker and not a DBOS scheduled workflow: a schedule would need write access to
@@ -1078,11 +1084,11 @@ Consequences to know: a payment whose workflow died is looked at only after its 
 ended too, so an authorization that was not yet secured is voided and the sale lost rather than risked. A workflow
 handed something back runs only on a worker whose queue runs, and a notification wakes only the first workflow of a
 payment: one handed back moves on at its next attempt (`RetryMax` at most). An attempt the provider does not answer
-records nothing, so while a provider is away every open item looks stopped once per `Idle` and is handed back: the
-workflows of an item pile up, one per `Idle` of the outage, all repeating the call under the same key (no money
-moves twice) until it answers, when all but one find the item ended. The workflow rows of a retired executor id
-stay `PENDING`; should the id return, they find their payment final and end. Provider settlement against the
-marketplace's records (money moved
+records nothing, so an outage longer than `Idle` hands every open item back, and one longer than twice that gives
+them all up: a person is told of each once, and the items need nothing of them once the provider answers again. A
+provider that answers and then goes away again for longer than `Idle`, repeatedly, adds a workflow per item each
+time (each lives `Attempts` waits at most). The workflow rows of a retired executor id stay `PENDING`; should the id
+return, they find their payment final and end. Provider settlement against the marketplace's records (money moved
 that no notification and no answer ever told of) is not looked for (stages 5 and 6).
 
 ### 7.11 The payment endpoints
