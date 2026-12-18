@@ -3105,20 +3105,92 @@ func (pl *Pipeline) Conclude(status string, tenantID int64, order sqlgen.Query) 
 }
 
 type paramsLockOrderOf struct {
-	TenantID int64
-	Suborder sqlgen.Query
+	TenantID  int64
+	Suborder  sqlgen.Query
+	Suborders string
+	blocks    uint64
+}
+
+// LockOrderOfOption is an option of LockOrderOf: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by Among. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
+type LockOrderOfOption interface {
+	LockOrderOfPipelineOption
+	isLockOrderOfOption()
+}
+
+// LockOrderOfPipelineOption is an option of the Pipeline method of LockOrderOf: every LockOrderOfOption, and the <Block>Arg
+// constructors, which take values forwarded from earlier operations of the pipeline.
+type LockOrderOfPipelineOption interface {
+	isLockOrderOfPipelineOption()
+}
+
+// newParamsLockOrderOf returns p with the options of a call of LockOrderOf applied.
+func newParamsLockOrderOf(p paramsLockOrderOf, opts []LockOrderOfOption) (paramsLockOrderOf, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_Among:
+			if p.blocks&(1<<0) != 0 {
+				return p, genrt.ArgumentError("ordersdb.LockOrderOf", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Suborders = o_.suborders_
+		default:
+			return p, genrt.ArgumentError("ordersdb.LockOrderOf", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
+}
+
+// forwardedLockOrderOf holds the Arg[T] values of the blocks of a pipeline operation of LockOrderOf.
+type forwardedLockOrderOf struct {
+	Suborders sqlgen.Arg[string]
+}
+
+// newPipelineParamsLockOrderOf returns p with the options of a call of LockOrderOf applied.
+func newPipelineParamsLockOrderOf(p paramsLockOrderOf, opts []LockOrderOfPipelineOption) (paramsLockOrderOf, forwardedLockOrderOf, error) {
+	var f_ forwardedLockOrderOf
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_Among:
+			if p.blocks&(1<<0) != 0 {
+				return p, f_, genrt.ArgumentError("ordersdb.LockOrderOf", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Suborders = o_.suborders_
+			f_.Suborders = sqlgen.Val(o_.suborders_)
+		case block_AmongArg:
+			if p.blocks&(1<<0) != 0 {
+				return p, f_, genrt.ArgumentError("ordersdb.LockOrderOf", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			f_.Suborders = o_.suborders_
+		default:
+			return p, f_, genrt.ArgumentError("ordersdb.LockOrderOf", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, f_, nil
 }
 
 var descLockOrderOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "LockOrderOf",
-	Package:  "ordersdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT 1 ", "FROM orders.suborders s\nJOIN orders.orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id\nWHERE s.tenant_id = ", "\n  AND s.id IN (SELECT x.suborder_id FROM (", ") AS x\n               WHERE x.tenant_id = ", ")\n", "FOR NO KEY UPDATE OF o"},
+	Name:        "LockOrderOf",
+	Package:     "ordersdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"o.id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT 1 ", "FROM orders.suborders s\nJOIN orders.orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id\nWHERE s.tenant_id = ", "\n  AND s.id IN (SELECT x.suborder_id FROM (", ") AS x\n               WHERE x.tenant_id = ", "\n                 ", ")\n", "ORDER BY o.id\nFOR NO KEY UPDATE OF o"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
+			Segments: []string{" AND x.suborder_id = ANY (CAST(", " AS bigint[]))"},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
+			},
+		}},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
 	NumSubs: 1,
@@ -3132,27 +3204,47 @@ func expandLockOrderOfParams(dst *[]any, dialect genrt.Dialect, p paramsLockOrde
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, p.Suborders)
+	}
+	return nil
+}
+
+func expandLockOrderOfPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsLockOrderOf, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "ordersdb.LockOrderOf", "Suborder"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, genrt.BindArg(h, "ordersdb.LockOrderOf", "Suborders", fwd0))
+	}
 	return nil
 }
 
 func computeLockOrderOfKey(p paramsLockOrderOf) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
+	flagMask := p.blocks
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
+	approxArgs := 7
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Suborder)
 	vk := genrt.MakeVariantKey(descLockOrderOf.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) LockOrderOf(ctx context.Context, tenantID int64, suborder sqlgen.Query) (sql.Result, error) {
-	p := paramsLockOrderOf{
+func (q *Queries) LockOrderOf(ctx context.Context, tenantID int64, suborder sqlgen.Query, opts ...LockOrderOfOption) (sql.Result, error) {
+	p, optErr := newParamsLockOrderOf(paramsLockOrderOf{
 		TenantID: tenantID,
 		Suborder: suborder,
+	}, opts)
+	if optErr != nil {
+		return nil, optErr
 	}
 	vk, colMask, flagMask, approxArgs := computeLockOrderOfKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
@@ -3170,14 +3262,17 @@ func (q *Queries) LockOrderOf(ctx context.Context, tenantID int64, suborder sqlg
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descLockOrderOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descLockOrderOf, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) LockOrderOf(tenantID int64, suborder sqlgen.Query) *sqlgen.ExecFuture {
-	p := paramsLockOrderOf{
+func (pl *Pipeline) LockOrderOf(tenantID int64, suborder sqlgen.Query, opts ...LockOrderOfPipelineOption) *sqlgen.ExecFuture {
+	p, bfwd, optErr := newPipelineParamsLockOrderOf(paramsLockOrderOf{
 		TenantID: tenantID,
 		Suborder: suborder,
-	}
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeLockOrderOfKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandLockOrderOfParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandLockOrderOfPipelineParams(argBuf, sqlDialect, p, pl.p, bfwd.Suborders)
+	}
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
 	in := genrt.RenderInput{
@@ -3186,13 +3281,77 @@ func (pl *Pipeline) LockOrderOf(tenantID int64, suborder sqlgen.Query) *sqlgen.E
 		Subs:     subsBuf[:],
 	}
 	fut := pl.p.QueueExec(descLockOrderOf.StmtID, descLockOrderOf, in, vk, nil, argBuf, expandErr)
+	pl.p.BindForwarded()
 	return (*sqlgen.ExecFuture)(fut)
 }
 
 type paramsRecord struct {
-	Kind     string
-	TenantID int64
-	Suborder sqlgen.Query
+	Kind      string
+	TenantID  int64
+	Suborder  sqlgen.Query
+	Suborders string
+	blocks    uint64
+}
+
+// RecordOption is an option of Record: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by Among. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
+type RecordOption interface {
+	RecordPipelineOption
+	isRecordOption()
+}
+
+// RecordPipelineOption is an option of the Pipeline method of Record: every RecordOption, and the <Block>Arg
+// constructors, which take values forwarded from earlier operations of the pipeline.
+type RecordPipelineOption interface {
+	isRecordPipelineOption()
+}
+
+// newParamsRecord returns p with the options of a call of Record applied.
+func newParamsRecord(p paramsRecord, opts []RecordOption) (paramsRecord, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_Among:
+			if p.blocks&(1<<0) != 0 {
+				return p, genrt.ArgumentError("ordersdb.Record", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Suborders = o_.suborders_
+		default:
+			return p, genrt.ArgumentError("ordersdb.Record", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
+}
+
+// forwardedRecord holds the Arg[T] values of the blocks of a pipeline operation of Record.
+type forwardedRecord struct {
+	Suborders sqlgen.Arg[string]
+}
+
+// newPipelineParamsRecord returns p with the options of a call of Record applied.
+func newPipelineParamsRecord(p paramsRecord, opts []RecordPipelineOption) (paramsRecord, forwardedRecord, error) {
+	var f_ forwardedRecord
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_Among:
+			if p.blocks&(1<<0) != 0 {
+				return p, f_, genrt.ArgumentError("ordersdb.Record", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Suborders = o_.suborders_
+			f_.Suborders = sqlgen.Val(o_.suborders_)
+		case block_AmongArg:
+			if p.blocks&(1<<0) != 0 {
+				return p, f_, genrt.ArgumentError("ordersdb.Record", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			f_.Suborders = o_.suborders_
+		default:
+			return p, f_, genrt.ArgumentError("ordersdb.Record", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, f_, nil
 }
 
 var descRecord = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
@@ -3200,12 +3359,18 @@ var descRecord = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:   "ordersdb",
 	StmtVerb:  genrt.VerbInsert,
 	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO orders.order_events (tenant_id, order_id, suborder_id, sequence, kind,\n  occurred_at)\nSELECT s.tenant_id, s.order_id, s.id,\n       (SELECT max(e.sequence) + 1 FROM orders.order_events e\n        WHERE e.tenant_id = s.tenant_id AND e.order_id = s.order_id),\n       ", ", statement_timestamp()\nFROM orders.suborders s\nWHERE s.tenant_id = ", "\n  AND s.id IN (SELECT x.suborder_id FROM (", ") AS x\n               WHERE x.tenant_id = ", ")"},
+	Segments:  []string{"INSERT INTO orders.order_events (tenant_id, order_id, suborder_id, sequence, kind,\n  occurred_at)\nSELECT s.tenant_id, s.order_id, s.id,\n       (SELECT max(e.sequence) FROM orders.order_events e\n        WHERE e.tenant_id = s.tenant_id AND e.order_id = s.order_id)\n         + row_number() OVER (PARTITION BY s.order_id ORDER BY s.id),\n       ", ", statement_timestamp()\nFROM orders.suborders s\nWHERE s.tenant_id = ", "\n  AND s.id IN (SELECT x.suborder_id FROM (", ") AS x\n               WHERE x.tenant_id = ", "\n                 ", ")"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
+			Segments: []string{" AND x.suborder_id = ANY (CAST(", " AS bigint[]))"},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
+			},
+		}},
 	},
 	NumSubs: 1,
 })
@@ -3219,28 +3384,49 @@ func expandRecordParams(dst *[]any, dialect genrt.Dialect, p paramsRecord) error
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, p.Suborders)
+	}
+	return nil
+}
+
+func expandRecordPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsRecord, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Kind)
+	*dst = append(*dst, p.TenantID)
+	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "ordersdb.Record", "Suborder"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, genrt.BindArg(h, "ordersdb.Record", "Suborders", fwd0))
+	}
 	return nil
 }
 
 func computeRecordKey(p paramsRecord) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
+	flagMask := p.blocks
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 7
+	approxArgs := 8
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Suborder)
 	vk := genrt.MakeVariantKey(descRecord.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) Record(ctx context.Context, kind string, tenantID int64, suborder sqlgen.Query) (sql.Result, error) {
-	p := paramsRecord{
+func (q *Queries) Record(ctx context.Context, kind string, tenantID int64, suborder sqlgen.Query, opts ...RecordOption) (sql.Result, error) {
+	p, optErr := newParamsRecord(paramsRecord{
 		Kind:     kind,
 		TenantID: tenantID,
 		Suborder: suborder,
+	}, opts)
+	if optErr != nil {
+		return nil, optErr
 	}
 	vk, colMask, flagMask, approxArgs := computeRecordKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
@@ -3258,15 +3444,18 @@ func (q *Queries) Record(ctx context.Context, kind string, tenantID int64, subor
 	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descRecord.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descRecord, &in, (*argBuf)...)
 }
 
-func (pl *Pipeline) Record(kind string, tenantID int64, suborder sqlgen.Query) *sqlgen.ExecFuture {
-	p := paramsRecord{
+func (pl *Pipeline) Record(kind string, tenantID int64, suborder sqlgen.Query, opts ...RecordPipelineOption) *sqlgen.ExecFuture {
+	p, bfwd, optErr := newPipelineParamsRecord(paramsRecord{
 		Kind:     kind,
 		TenantID: tenantID,
 		Suborder: suborder,
-	}
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeRecordKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandRecordParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandRecordPipelineParams(argBuf, sqlDialect, p, pl.p, bfwd.Suborders)
+	}
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
 	in := genrt.RenderInput{
@@ -3275,6 +3464,7 @@ func (pl *Pipeline) Record(kind string, tenantID int64, suborder sqlgen.Query) *
 		Subs:     subsBuf[:],
 	}
 	fut := pl.p.QueueExec(descRecord.StmtID, descRecord, in, vk, nil, argBuf, expandErr)
+	pl.p.BindForwarded()
 	return (*sqlgen.ExecFuture)(fut)
 }
 
@@ -3744,3 +3934,37 @@ func DemandQuery(tenantID int64, buyer int64, offers sqlgen.Query) sqlgen.Query 
 	}
 	return genrt.NewQuery(descDemand, in, p, expandDemandArgs)
 }
+
+type block_Among struct {
+	suborders_ string
+}
+
+// Among switches on the optional block {?Among: ...} of LockOrderOf, Record.
+func Among(suborders string) interface {
+	LockOrderOfOption
+	RecordOption
+} {
+	return block_Among{suborders_: suborders}
+}
+
+func (block_Among) isLockOrderOfOption()         {}
+func (block_Among) isLockOrderOfPipelineOption() {}
+func (block_Among) isRecordOption()              {}
+func (block_Among) isRecordPipelineOption()      {}
+
+type block_AmongArg struct {
+	suborders_ sqlgen.Arg[string]
+}
+
+// AmongArg is Among for the Pipeline method: an Arg[T] parameter takes a sqlgen.Arg[T], a value
+// (sqlgen.Val, or sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
+// unset Arg fails the pipeline.
+func AmongArg(suborders sqlgen.Arg[string]) interface {
+	LockOrderOfPipelineOption
+	RecordPipelineOption
+} {
+	return block_AmongArg{suborders_: suborders}
+}
+
+func (block_AmongArg) isLockOrderOfPipelineOption() {}
+func (block_AmongArg) isRecordPipelineOption()      {}

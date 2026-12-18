@@ -347,6 +347,16 @@ func (o Ops) Release(holder sqlgen.Query, seller int64) *sqlgen.SliceFuture[Sett
 	return o.settle(o.held(holder, seller), "released")
 }
 
+// ReleaseHeld is Release of a set of holders, each at one seller: held is a query with the columns
+// tenant_id, key (bigint), holder and seller_id (another module's contract, which takes its tenant
+// predicate from the statement), of which the rows of the keys are released; keys is the text of a
+// bigint[], a value the pipeline may compute. It returns the ids it released.
+func (o Ops) ReleaseHeld(held sqlgen.Query, keys sqlgen.Arg[string]) *sqlgen.SliceFuture[Settled] {
+	o.requireReadCommitted()
+	locked := o.pl.LockHeld(keys, held, o.tenant, MaxLines).Arg()
+	return o.pl.Settle("released", o.tenant, locked)
+}
+
 // Confirm confirms the n holds (the lines of its order, a value the pipeline may compute) of the
 // holder that holder names (as for Release): from then on they do not expire, and their units,
 // those not received yet included, stay promised until they ship or are released. It is all or

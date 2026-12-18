@@ -96,8 +96,8 @@ type Config struct {
 	// workflow ends in error and the payment, refund or payout stays where it is, for
 	// reconciliation.
 	Attempts int
-	// AttemptTimeout bounds one attempt, the provider's calls included, one step of the sweep and
-	// one round trip of a payout run (30s), not the wait for its step's turn.
+	// AttemptTimeout bounds one attempt, the provider's calls included, one round trip of the
+	// sweep and one of a payout run (30s), not the wait for its step's turn.
 	AttemptTimeout time.Duration
 	// Concurrency bounds the steps under way at a time (1000). A waiting workflow takes none of
 	// it, and nothing here bounds how many wait: each open payment, refund and payout is held in
@@ -315,6 +315,8 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 			what = "a refund"
 		case f.Payout != platform.PublicID{}:
 			what = "a payout"
+		case errors.Is(f.Err, app.ErrNotSwept):
+			what = "a marketplace's sweep"
 		case f.Payment == platform.PublicID{} && f.Status == "" && f.Event == "":
 			what = "a payout run"
 		}

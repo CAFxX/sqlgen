@@ -76,9 +76,17 @@ func (w *till) returned(t testing.TB, s sale, p part, u units) fulfillment.Retur
 	return get(w.takeBack(t, p, r.ID))(t)
 }
 
-// expire is what the sweep does with a return it found overdue.
+// expire is what a sweep of the till's marketplace does with the return, and with nothing else:
+// errLeftAlone when it does not expire it.
 func (w *till) expire(id platform.PublicID) error {
-	return app.ExpireOverdue(w.ful, ctx, w.Tenant, id)
+	var internal int64
+	if err := w.super.QueryRow(`SELECT id FROM fulfillment.returns
+		WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, id).Scan(&internal); err != nil &&
+		!errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return leftAlone(app.SweepOf(w.ful, ctx, w.Tenant,
+		pastDue(&fulfillment.Late{Returns: []int64{internal}})))
 }
 
 // late lets the time a return has to arrive pass.
@@ -970,12 +978,22 @@ func TestAReturnIsOpenedAndEndedOnce(t *testing.T) {
 		w.late(t, id)
 		receive := func() error { _, err := w.takeBack(t, p, id, 0); return err }
 		expire := func() error { return w.expire(id) }
-		steps := []func() error{receive, expire, receive, expire}
-		if round == 1 {
-			steps = []func() error{expire, receive, expire, receive}
+		// the receipts take turns; the sweep does not wait for them: it leaves alone a return
+		// that one holds, and takes one that nobody does
+		if round == 0 {
+			tx, _ := testpg.BeginScoped(t, w.DB(), w.Tenant, nil)
+			if _, err := tx.Exec(returnLock, w.Tenant, id); err != nil {
+				t.Fatal(err)
+			}
+			w.refused(t, "not allowed", expire())
+			if err := tx.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			w.once(t, returnLock, []any{w.Tenant, id}, receive, receive)
+		} else if err := expire(); err != nil {
+			t.Fatal(err)
 		}
-		w.once(t, `SELECT 1 FROM fulfillment.returns WHERE tenant_id = $1 AND public_id = $2
-			FOR UPDATE`, []any{w.Tenant, id}, steps...)
+		w.refused(t, "not allowed", receive(), expire())
 		w.check(t)
 	}
 	var returns int

@@ -270,6 +270,17 @@ func (d *DB) PlatformBoundingWork(tb testing.TB) *platform.DB {
 	}))
 }
 
+// PlatformAboveSecurity is the application's Platform on sessions of the server's superuser, whom
+// row-level security does not bind: for a test that shows that a statement keeps to its tenant by
+// its own predicates.
+func (d *DB) PlatformAboveSecurity(tb testing.TB) *platform.DB {
+	tb.Helper()
+	return wired(tb, d.open(tb, platform.RoleApp, true, func(cfg *pgx.ConnConfig) {
+		cfg.User = d.base.User.Username()
+		cfg.Password, _ = d.base.User.Password()
+	}))
+}
+
 // wired is the *platform.DB over db: pipelines must take the single-round-trip path.
 func wired(tb testing.TB, db *sql.DB) *platform.DB {
 	p := platform.New(db, sqlgen.WithWire(sqlgen.WireRequired))

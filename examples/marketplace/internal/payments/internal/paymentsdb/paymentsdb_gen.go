@@ -1947,12 +1947,75 @@ func (pl *Pipeline) EventsOf(tenantID int64, payment platform.PublicID, limit in
 }
 
 type paramsOpenRefund struct {
-	Suborder  sqlgen.Query
+	What      sqlgen.Query
 	TenantID  int64
-	Reference string
+	Suborders string
+	Cause     string
 	Workflow  string
 	Queue     string
 	Version   int32
+	blocks    uint64
+}
+
+// OpenRefundOption is an option of OpenRefund: it switches on one optional block of its SQL, with the block's values.
+// Its values are made by Among. A block without its option is
+// off. Passing a block twice, or a nil option, fails the call with sqlgen.ErrInvalidArgument.
+type OpenRefundOption interface {
+	OpenRefundPipelineOption
+	isOpenRefundOption()
+}
+
+// OpenRefundPipelineOption is an option of the Pipeline method of OpenRefund: every OpenRefundOption, and the <Block>Arg
+// constructors, which take values forwarded from earlier operations of the pipeline.
+type OpenRefundPipelineOption interface {
+	isOpenRefundPipelineOption()
+}
+
+// newParamsOpenRefund returns p with the options of a call of OpenRefund applied.
+func newParamsOpenRefund(p paramsOpenRefund, opts []OpenRefundOption) (paramsOpenRefund, error) {
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_Among:
+			if p.blocks&(1<<0) != 0 {
+				return p, genrt.ArgumentError("paymentsdb.OpenRefund", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Suborders = o_.suborders_
+		default:
+			return p, genrt.ArgumentError("paymentsdb.OpenRefund", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, nil
+}
+
+// forwardedOpenRefund holds the Arg[T] values of the blocks of a pipeline operation of OpenRefund.
+type forwardedOpenRefund struct {
+	Suborders sqlgen.Arg[string]
+}
+
+// newPipelineParamsOpenRefund returns p with the options of a call of OpenRefund applied.
+func newPipelineParamsOpenRefund(p paramsOpenRefund, opts []OpenRefundPipelineOption) (paramsOpenRefund, forwardedOpenRefund, error) {
+	var f_ forwardedOpenRefund
+	for _, opt_ := range opts {
+		switch o_ := opt_.(type) {
+		case block_Among:
+			if p.blocks&(1<<0) != 0 {
+				return p, f_, genrt.ArgumentError("paymentsdb.OpenRefund", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			p.Suborders = o_.suborders_
+			f_.Suborders = sqlgen.Val(o_.suborders_)
+		case block_AmongArg:
+			if p.blocks&(1<<0) != 0 {
+				return p, f_, genrt.ArgumentError("paymentsdb.OpenRefund", "Among", "option passed twice")
+			}
+			p.blocks |= 1 << 0
+			f_.Suborders = o_.suborders_
+		default:
+			return p, f_, genrt.ArgumentError("paymentsdb.OpenRefund", "opts", "nil option, or a value no option constructor of this package made")
+		}
+	}
+	return p, f_, nil
 }
 
 var descOpenRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
@@ -1960,33 +2023,64 @@ var descOpenRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "paymentsdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 4, WithEnd: 260, WithMain: 261,
+	HoistWith:  true, WithSeg: 6, WithEnd: 388, WithMain: 389,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH sale AS MATERIALIZED (\n  SELECT i.tenant_id, i.id AS intent_id, s.suborder_id, s.total_minor\n  FROM (", ") AS s\n  JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id\n  WHERE i.tenant_id = ", " AND i.status = 'captured'\n), refund AS (\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", ", total_minor\n  FROM sale WHERE total_minor > 0\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + 1,\n      updated_at = statement_timestamp()\n  FROM refund r\n  WHERE i.tenant_id = ", " AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version, r.amount_minor\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT tenant_id, id, version, 'refund_requested', amount_minor FROM reserved\n)\nSELECT (SELECT dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', r.tenant_id, 'refund', r.public_id)],\n         workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id)\n       FROM refund r) AS workflow_id\n", "FROM sale", ""},
+	Segments:  []string{"WITH sale AS MATERIALIZED (\n  SELECT w.tenant_id, w.suborder_id, w.total_minor, w.public_id, i.id AS intent_id\n  FROM (", ") AS w\n  LEFT JOIN payments.intents i ON i.tenant_id = w.tenant_id AND i.order_id = w.order_id\n    AND i.status = 'captured'\n  WHERE w.tenant_id = ", "\n    ", "\n), held AS MATERIALIZED (\n  SELECT i.id FROM payments.intents i\n  WHERE i.tenant_id = ", " AND i.id IN (SELECT intent_id FROM sale)\n  ORDER BY i.id\n  FOR NO KEY UPDATE\n), refund AS (\n  -- the count reads every lock of held before the first refund, and so before reserved\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", " || ':' || public_id, total_minor\n  FROM sale, (SELECT count(*) FROM held) AS h\n  WHERE intent_id IS NOT NULL AND total_minor > 0\n  ORDER BY intent_id, suborder_id\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + r.n,\n      updated_at = statement_timestamp()\n  FROM (SELECT intent_id, sum(amount_minor)::bigint AS amount_minor, count(*)::int AS n\n        FROM refund GROUP BY intent_id) AS r\n  WHERE i.tenant_id = ", " AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version - r.n AS version\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT v.tenant_id, v.id,\n         v.version + row_number() OVER (PARTITION BY f.intent_id ORDER BY f.id),\n         'refund_requested', f.amount_minor\n  FROM reserved v JOIN refund f ON f.intent_id = v.id\n)\nSELECT count(e.workflow_id) AS opened\n", "FROM (SELECT dbos.enqueue_workflow(\n        workflow_name => ", ",\n        queue_name => ", ",\n        positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n          'tenant', r.tenant_id, 'refund', r.public_id)],\n        workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id) AS workflow_id\n      FROM refund r) AS e\nHAVING ", "NOT EXISTS (SELECT 1 FROM sale WHERE intent_id IS NULL)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
+			Segments: []string{" AND w.suborder_id = ANY (CAST(", " AS bigint[]))"},
+			Slots: []genrt.Slot{
+				{Kind: genrt.SlotScalar},
+			},
+		}},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardOpen},
+		{Kind: genrt.SlotSelectGuardClose},
 	},
-	ResultCols: []string{"workflow_id"},
-	ResultExpr: "(SELECT dbos.enqueue_workflow(\n         workflow_name => ,\n         queue_name => ,\n         positional_args => ARRAY[json_build_object('v', CAST( AS int),\n           'tenant', r.tenant_id, 'refund', r.public_id)],\n         workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id)\n       FROM refund r)",
+	ResultCols: []string{"opened"},
+	ResultExpr: "count(e.workflow_id)",
 	NumSubs:    1,
 })
 
 func expandOpenRefundParams(dst *[]any, dialect genrt.Dialect, p paramsOpenRefund) error {
 	_ = dialect
 	_ = p
-	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "paymentsdb.OpenRefund", "Suborder"); err != nil {
+	if err := genrt.AppendQueryArgs(&p.What, dst, sqlEngine, "paymentsdb.OpenRefund", "What"); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.Reference)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, p.Suborders)
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Cause)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Workflow)
+	*dst = append(*dst, p.Queue)
+	*dst = append(*dst, p.Version)
+	return nil
+}
+
+func expandOpenRefundPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsOpenRefund, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	if err := genrt.AppendQueryArgs(&p.What, dst, sqlEngine, "paymentsdb.OpenRefund", "What"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	if p.blocks&(1<<0) != 0 {
+		*dst = append(*dst, genrt.BindArg(h, "paymentsdb.OpenRefund", "Suborders", fwd0))
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Cause)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Workflow)
 	*dst = append(*dst, p.Queue)
@@ -2001,30 +2095,33 @@ func expandOpenRefundArgs(dst *[]any, dialect genrt.Dialect, params any) error {
 func computeOpenRefundKey(p paramsOpenRefund) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
-	var flagMask uint64
+	flagMask := p.blocks
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 10
+	approxArgs := 11
 	var d0 uint64
-	d0 = genrt.QueryShapeTag(p.Suborder)
+	d0 = genrt.QueryShapeTag(p.What)
 	vk := genrt.MakeVariantKey(descOpenRefund.StmtID, colMask, flagMask, orderKey, d0)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // OpenRefundQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func OpenRefundQuery(suborder sqlgen.Query, tenantID int64, reference string, workflow string, queue string, version int32) sqlgen.Query {
-	p := paramsOpenRefund{
-		Suborder:  suborder,
-		TenantID:  tenantID,
-		Reference: reference,
-		Workflow:  workflow,
-		Queue:     queue,
-		Version:   version,
+func OpenRefundQuery(what sqlgen.Query, tenantID int64, cause string, workflow string, queue string, version int32, opts ...OpenRefundOption) sqlgen.Query {
+	p, optErr := newParamsOpenRefund(paramsOpenRefund{
+		What:     what,
+		TenantID: tenantID,
+		Cause:    cause,
+		Workflow: workflow,
+		Queue:    queue,
+		Version:  version,
+	}, opts)
+	if optErr != nil {
+		return genrt.NewInvalidQuery(optErr)
 	}
 	_, colMask, flagMask, _ := computeOpenRefundKey(p)
 	var subsBuf [1]sqlgen.Query
-	subsBuf[0] = p.Suborder
+	subsBuf[0] = p.What
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2033,9 +2130,9 @@ func OpenRefundQuery(suborder sqlgen.Query, tenantID int64, reference string, wo
 	return genrt.NewQuery(descOpenRefund, in, p, expandOpenRefundArgs)
 }
 
-func scanOpenRefundRow(scanner interface{ Scan(...any) error }, dst **string, colMask uint64) error {
+func scanOpenRefundRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
 	_ = colMask
-	var item *string
+	var item int64
 	scanDest := [1]any{&item}
 	scanSlice := scanDest[:1]
 	if err := scanner.Scan(scanSlice...); err != nil {
@@ -2045,15 +2142,18 @@ func scanOpenRefundRow(scanner interface{ Scan(...any) error }, dst **string, co
 	return nil
 }
 
-func (q *Queries) OpenRefund(ctx context.Context, suborder sqlgen.Query, tenantID int64, reference string, workflow string, queue string, version int32) (*string, error) {
-	var zero *string
-	p := paramsOpenRefund{
-		Suborder:  suborder,
-		TenantID:  tenantID,
-		Reference: reference,
-		Workflow:  workflow,
-		Queue:     queue,
-		Version:   version,
+func (q *Queries) OpenRefund(ctx context.Context, what sqlgen.Query, tenantID int64, cause string, workflow string, queue string, version int32, opts ...OpenRefundOption) (int64, error) {
+	var zero int64
+	p, optErr := newParamsOpenRefund(paramsOpenRefund{
+		What:     what,
+		TenantID: tenantID,
+		Cause:    cause,
+		Workflow: workflow,
+		Queue:    queue,
+		Version:  version,
+	}, opts)
+	if optErr != nil {
+		return zero, optErr
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenRefundKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
@@ -2063,7 +2163,7 @@ func (q *Queries) OpenRefund(ctx context.Context, suborder sqlgen.Query, tenantI
 	}
 	_ = colMask
 	var subsBuf [1]sqlgen.Query
-	subsBuf[0] = p.Suborder
+	subsBuf[0] = p.What
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -2074,7 +2174,7 @@ func (q *Queries) OpenRefund(ctx context.Context, suborder sqlgen.Query, tenantI
 	if err != nil {
 		return zero, err
 	}
-	var item *string
+	var item int64
 	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanOpenRefundRow(sqlRow, &item, colMask))
 	if err != nil {
 		return zero, err
@@ -2082,29 +2182,33 @@ func (q *Queries) OpenRefund(ctx context.Context, suborder sqlgen.Query, tenantI
 	return item, nil
 }
 
-func (pl *Pipeline) OpenRefund(suborder sqlgen.Query, tenantID int64, reference string, workflow string, queue string, version int32) *sqlgen.RowFuture[*string] {
-	p := paramsOpenRefund{
-		Suborder:  suborder,
-		TenantID:  tenantID,
-		Reference: reference,
-		Workflow:  workflow,
-		Queue:     queue,
-		Version:   version,
-	}
+func (pl *Pipeline) OpenRefund(what sqlgen.Query, tenantID int64, cause string, workflow string, queue string, version int32, opts ...OpenRefundPipelineOption) *sqlgen.RowFuture[int64] {
+	p, bfwd, optErr := newPipelineParamsOpenRefund(paramsOpenRefund{
+		What:     what,
+		TenantID: tenantID,
+		Cause:    cause,
+		Workflow: workflow,
+		Queue:    queue,
+		Version:  version,
+	}, opts)
 	vk, colMask, flagMask, approxArgs := computeOpenRefundKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandOpenRefundParams(argBuf, sqlDialect, p)
+	expandErr := optErr
+	if expandErr == nil {
+		expandErr = expandOpenRefundPipelineParams(argBuf, sqlDialect, p, pl.p, bfwd.Suborders)
+	}
 	var subsBuf [1]sqlgen.Query
-	subsBuf[0] = p.Suborder
+	subsBuf[0] = p.What
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
 	fut := genrt.QueueRow(pl.p, descOpenRefund.StmtID, descOpenRefund, in, vk, nil, argBuf, expandErr,
-		func(rs genrt.RowScanner, dst **string) error { return scanOpenRefundRow(rs, dst, colMask) },
+		func(rs genrt.RowScanner, dst *int64) error { return scanOpenRefundRow(rs, dst, colMask) },
 	)
-	return (*sqlgen.RowFuture[*string])(fut)
+	pl.p.BindForwarded()
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 // ReadRefundCols selects output columns of ReadRefund: OR the ReadRefundCol<X> constants together. The zero value
@@ -3961,6 +4065,66 @@ func HolderOfQuery(suborder sqlgen.Query, tenantID int64) sqlgen.Query {
 	return genrt.NewQuery(descHolderOf, in, p, expandHolderOfArgs)
 }
 
+type paramsHolders struct {
+	Suborders sqlgen.Query
+}
+
+var descHolders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "Holders",
+	Package:  "paymentsdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT s.tenant_id, s.suborder_id AS key, s.seller_id, i.checkout_reference AS holder\n", "FROM (", ") AS s\nJOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	NumSubs: 1,
+})
+
+func expandHoldersParams(dst *[]any, dialect genrt.Dialect, p paramsHolders) error {
+	_ = dialect
+	_ = p
+	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "paymentsdb.Holders", "Suborders"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandHoldersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandHoldersParams(dst, dialect, params.(paramsHolders))
+}
+
+func computeHoldersKey(p paramsHolders) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Suborders)
+	vk := genrt.MakeVariantKey(descHolders.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// HoldersQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func HoldersQuery(suborders sqlgen.Query) sqlgen.Query {
+	p := paramsHolders{
+		Suborders: suborders,
+	}
+	_, colMask, flagMask, _ := computeHoldersKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descHolders, in, p, expandHoldersArgs)
+}
+
 type paramsHeldSuborders struct {
 	TenantID int64
 }
@@ -4184,3 +4348,28 @@ func CaptureOfQuery(tenantID int64, payment platform.PublicID) sqlgen.Query {
 	}
 	return genrt.NewQuery(descCaptureOf, in, p, expandCaptureOfArgs)
 }
+
+type block_Among struct {
+	suborders_ string
+}
+
+// Among switches on the optional block {?Among: ...} of OpenRefund.
+func Among(suborders string) OpenRefundOption {
+	return block_Among{suborders_: suborders}
+}
+
+func (block_Among) isOpenRefundOption()         {}
+func (block_Among) isOpenRefundPipelineOption() {}
+
+type block_AmongArg struct {
+	suborders_ sqlgen.Arg[string]
+}
+
+// AmongArg is Among for the Pipeline method: an Arg[T] parameter takes a sqlgen.Arg[T], a value
+// (sqlgen.Val, or sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline. An
+// unset Arg fails the pipeline.
+func AmongArg(suborders sqlgen.Arg[string]) OpenRefundPipelineOption {
+	return block_AmongArg{suborders_: suborders}
+}
+
+func (block_AmongArg) isOpenRefundPipelineOption() {}

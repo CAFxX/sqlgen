@@ -5,20 +5,31 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/fulfillment"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
 
-// CancelOverdue is what Sweep does with one shipment it found past its time.
-var CancelOverdue = (*Fulfillment).cancelOverdue
-
-// ExpireOverdue is what Sweep does with one return it found past its time.
-var ExpireOverdue = (*Fulfillment).expire
+// SweepOf is one pipeline of a sweep of the tenant, of what pick picks, with no isolation of a
+// row the database refuses.
+func SweepOf(f *Fulfillment, ctx context.Context, tenant platform.TenantID,
+	pick fulfillment.Pick) (Swept, error) {
+	return f.sweepPage(ctx, tenant, pick, time.Minute)
+}
 
 // CapRuns lowers the pages of s's payout runs (MaxRunPages).
 func CapRuns(s *Payments, pages int) { s.runPages = pages }
+
+// CapSweeps lowers the pages of f's sweep of a marketplace (MaxRunPages).
+func CapSweeps(f *Fulfillment, pages int) { f.sweepPages = pages }
+
+// Isolable and Held are what a sweep takes apart, and what of it it leaves to the next.
+var Isolable, Held = isolable, held
+
+// SetSweepLockWait sets how long f's sweep waits for a lock (SweepLockWait).
+func SetSweepLockWait(f *Fulfillment, wait time.Duration) { f.lockWait = wait }
 
 // QueueCheckout queues the script of Checkout on p, for a test that measures its statements, and
 // returns the read of the order placed under the request's key.

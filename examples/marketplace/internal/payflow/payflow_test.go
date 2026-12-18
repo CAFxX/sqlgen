@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
@@ -743,12 +744,16 @@ func TestFindingsSayWhatTheyAreAbout(t *testing.T) {
 		`level=ERROR msg="payflow: a refund needs a person"`: {Refund: id,
 			RefundStatus: payments.RefundDeclined},
 		`level=ERROR msg="payflow: an overdue shipment needs a person"`: {Suborder: id},
-		`level=WARN msg="payflow: an overdue return is not ended"`:      {Return: id},
+		`level=ERROR msg="payflow: an overdue return needs a person"`:   {Return: id},
+		`level=WARN msg="payflow: an overdue shipment is not ended"`: {Suborder: id,
+			Err: errors.Join(app.ErrHeld, &pgconn.PgError{Code: "55P03"})},
 		`level=WARN msg="payflow: a payout is not ended"`: {Payout: id,
 			PayoutStatus: ledger.PayoutRequested},
 		`level=ERROR msg="payflow: a payout needs a person"`: {Payout: id,
 			PayoutStatus: ledger.PayoutFailed},
 		`level=WARN msg="payflow: a payout run is not ended" tenant=8`: {Tenant: 8},
+		`level=ERROR msg="payflow: a marketplace's sweep needs a person" tenant=9`: {Tenant: 9,
+			Err: errors.Join(app.ErrNotSwept, context.DeadlineExceeded)},
 		`level=ERROR msg="payflow: a refund needs a person" tenant=7`: {Tenant: 7, Refund: id,
 			RefundStatus: payments.RefundRequested, Err: app.ErrUnrecorded},
 	} {

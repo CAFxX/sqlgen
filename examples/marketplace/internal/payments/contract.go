@@ -47,6 +47,18 @@ func HolderOf(tenant platform.TenantID, suborder platform.PublicID) sqlgen.Query
 	return paymentsdb.HolderOfQuery(orders.SuborderNamed(suborder), int64(tenant))
 }
 
+// Holders is who the stock of each suborder's order is held for, at the suborder's seller
+// (inventory.Ops.ReleaseHeld), keyed by the suborder: one row per suborder that has a payment. It
+// takes its tenant predicate from the statement it is composed into, as orders.Suborders does.
+//
+// Columns:
+//
+//	tenant_id bigint
+//	key       bigint  the suborder's id
+//	seller_id bigint
+//	holder    text
+func Holders() sqlgen.Query { return paymentsdb.HoldersQuery(orders.Suborders()) }
+
 // RefundedOf is the fact that a refund's money was returned, for the module that records it
 // (ledger.Ops.PostRefund): one row when the refund is refunded, none otherwise, as CaptureOf. It
 // carries the tenant predicate itself and is not an access boundary.

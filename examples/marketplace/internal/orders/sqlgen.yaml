@@ -402,9 +402,11 @@ statements:
 
   # What happens to a seller's part of an order takes two statements: the first holds the order's
   # row, so that the writers of its history take turns, and the second, which sees what a writer it
-  # waited for committed (READ COMMITTED), numbers the event after the last. The suborder is the one
+  # waited for committed (READ COMMITTED), numbers the event after the last. The suborders are those
   # :suborder names (a query with the columns tenant_id and suborder_id: SuborderNamed, or another
-  # module's fact about it, such as payments.RefundedOf).
+  # module's fact about it, such as payments.RefundedOf) or, with Among, those of its rows in
+  # :suborders (the text of a bigint[], a value the pipeline may compute): the events of the
+  # suborders of one order are numbered in the order of their ids, and the orders locked in theirs.
   - name: LockOrderOf
     kind: exec
     sql: |
@@ -412,7 +414,9 @@ statements:
       JOIN orders.orders o ON o.tenant_id = s.tenant_id AND o.id = s.order_id
       WHERE s.tenant_id = :tenant_id:int64
         AND s.id IN (SELECT x.suborder_id FROM (:suborder:sqlgen.Query) AS x
-                     WHERE x.tenant_id = :tenant_id)
+                     WHERE x.tenant_id = :tenant_id
+                       {?Among: AND x.suborder_id = ANY (CAST(:suborders:Arg[string] AS bigint[]))})
+      ORDER BY o.id
       FOR NO KEY UPDATE OF o
 
   - name: Record
@@ -421,13 +425,15 @@ statements:
       INSERT INTO orders.order_events (tenant_id, order_id, suborder_id, sequence, kind,
         occurred_at)
       SELECT s.tenant_id, s.order_id, s.id,
-             (SELECT max(e.sequence) + 1 FROM orders.order_events e
-              WHERE e.tenant_id = s.tenant_id AND e.order_id = s.order_id),
+             (SELECT max(e.sequence) FROM orders.order_events e
+              WHERE e.tenant_id = s.tenant_id AND e.order_id = s.order_id)
+               + row_number() OVER (PARTITION BY s.order_id ORDER BY s.id),
              :kind:string, statement_timestamp()
       FROM orders.suborders s
       WHERE s.tenant_id = :tenant_id:int64
         AND s.id IN (SELECT x.suborder_id FROM (:suborder:sqlgen.Query) AS x
-                     WHERE x.tenant_id = :tenant_id)
+                     WHERE x.tenant_id = :tenant_id
+                       {?Among: AND x.suborder_id = ANY (CAST(:suborders:Arg[string] AS bigint[]))})
 
   # How many things the order (:order, a query with a column order_id) bought, as stock counts them:
   # the listings of a seller that offer one variant are one. As many reservations were made for it.

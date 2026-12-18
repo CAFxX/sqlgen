@@ -121,12 +121,6 @@ func (o Ops) ReceiveReturn(seller int64, id platform.PublicID, r Restock) {
 		AssertFound().Label(labelRestock)
 }
 
-// ExpireReturn queues the expiry of a requested return past its time, or fails the pipeline
-// (NotAllowed).
-func (o Ops) ExpireReturn(id platform.PublicID) {
-	o.pl.ExpireReturn(o.tenant, id).AssertRows(1).Label(labelStep)
-}
-
 // UnderReading is the future of the return of a buyer's suborder asked for under a key.
 type UnderReading struct {
 	row *sqlgen.RowFuture[fulfillmentdb.UnderRow]
@@ -181,18 +175,4 @@ func (o Ops) Return(seller int64, id platform.PublicID) ReturnReading {
 func (o Ops) Release(before *time.Time, held sqlgen.Query, limit int) sqlgen.Arg[string] {
 	locked := o.pl.LockReleasable(o.tenant, before, held, int64(limit)).Arg()
 	return o.pl.Release(o.tenant, locked, held).Arg()
-}
-
-// OverdueReturn is a return requested past its time: whose it is and what it is called.
-type OverdueReturn = fulfillmentdb.OverdueReturn
-
-// OverdueReturns reads at most limit returns requested past their time, paged as Overdue is.
-func (c Control) OverdueReturns(after *OverdueReturn,
-	limit int) *sqlgen.SliceFuture[OverdueReturn] {
-	p := fulfillmentdb.OverdueReturnsParams{Limit: int64(limit)}
-	if after != nil {
-		p.Before, p.AfterReceiveBy = &after.Before, after.ReceiveBy
-		p.AfterTenant, p.AfterID = after.TenantID, after.ID
-	}
-	return c.pl.OverdueReturns(p)
 }

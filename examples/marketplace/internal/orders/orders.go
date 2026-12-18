@@ -499,6 +499,14 @@ func (o Ops) Record(suborder sqlgen.Query, h Happening) {
 	o.pl.Record(string(h), int64(o.tenant), suborder).AssertRows(1)
 }
 
+// RecordEach is Record of each of the suborders (the text of a bigint[] of their ids, a value the
+// pipeline may compute), of none when it is empty.
+func (o Ops) RecordEach(suborders sqlgen.Arg[string], h Happening) {
+	among := ordersdb.AmongArg(suborders)
+	o.pl.LockOrderOf(int64(o.tenant), Suborders(), among)
+	o.pl.Record(string(h), int64(o.tenant), Suborders(), among)
+}
+
 // ItemCount reads how many things the order that order names (a query with a column order_id)
 // bought, by variant and seller: the number of reservations made for it.
 func (o Ops) ItemCount(order sqlgen.Query) *sqlgen.RowFuture[int64] {

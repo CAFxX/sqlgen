@@ -100,22 +100,20 @@ var budgets = map[string]trips{
 	"Payment: unknown":                  {app: 1},
 
 	// fulfillment and returns
-	"Ship":                              {app: 1},
-	"Ship: refused":                     {app: 1},
-	"Ship: unknown suborder":            {app: 1},
-	"Deliver":                           {app: 1},
-	"Deliver: refused":                  {app: 1},
-	"Cancel":                            {app: 1},
-	"Cancel: refused":                   {app: 1},
-	"the sweep's cancellation: refused": {app: 1},
-	"the sweep's expiry: refused":       {app: 1},
-	"RequestReturn":                     {app: 1},
-	"RequestReturn: repeated":           {app: 1},
-	"RequestReturn: refused":            {app: 1},
-	"ReceiveReturn":                     {app: 1},
-	"ReceiveReturn: refused":            {app: 1},
-	"PayOut: 10 more sellers":           {app: 1},
-	"PayOut: 10 sellers, by 5":          {app: 3},
+	"Ship":                     {app: 1},
+	"Ship: refused":            {app: 1},
+	"Ship: unknown suborder":   {app: 1},
+	"Deliver":                  {app: 1},
+	"Deliver: refused":         {app: 1},
+	"Cancel":                   {app: 1},
+	"Cancel: refused":          {app: 1},
+	"RequestReturn":            {app: 1},
+	"RequestReturn: repeated":  {app: 1},
+	"RequestReturn: refused":   {app: 1},
+	"ReceiveReturn":            {app: 1},
+	"ReceiveReturn: refused":   {app: 1},
+	"PayOut: 10 more sellers":  {app: 1},
+	"PayOut: 10 sellers, by 5": {app: 3},
 
 	// a worker's steps: from the work item, the provider's call and one write that records the
 	// answer; a second call and write when the database decides to void the payment
@@ -175,8 +173,9 @@ var budgets = map[string]trips{
 	"Reconcile: 10 refunds, handed back lately":             {control: 1},
 	"Reconcile: 10 payouts, handed back lately":             {control: 1},
 	"Reconcile: 10 declined refunds":                        {control: 1},
-	"Sweep: nothing to do":                                  {control: 2},
-	"Sweep: 10 shipments and 10 returns":                    {app: 20, control: 2},
+	"Sweep: nothing to do":                                  {control: 1},
+	"Sweep: 10 shipments and 10 returns":                    {app: 1, control: 1},
+	"Sweep: what was overdue has ended":                     {control: 1},
 	"PayOutAll: 5 marketplaces":                             {app: 5, control: 1},
 
 	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step
@@ -607,8 +606,6 @@ func TestBudgetsOfFulfillment(t *testing.T) {
 	m.refusedBy(t, "Deliver: refused", "not allowed",
 		func() error { return m.deliver(parts[1]) })
 	m.refusedBy(t, "Cancel: refused", "not allowed", func() error { return m.cancel(parts[0]) })
-	m.refusedBy(t, "the sweep's cancellation: refused", "not allowed",
-		func() error { return m.cancelDue(parts[0]) })
 
 	lines, key := m.returnLines(t, units{0: 1}), newKey(t)
 	var back platform.PublicID
@@ -629,8 +626,6 @@ func TestBudgetsOfFulfillment(t *testing.T) {
 	}
 	m.succeeds(t, "ReceiveReturn", receive)
 	m.refusedBy(t, "ReceiveReturn: refused", "not allowed", receive)
-	m.refusedBy(t, "the sweep's expiry: refused", "not allowed",
-		func() error { return m.expire(asked) })
 
 	// a marketplace of its own, whose ledger knows the ten sellers only; then ten more
 	run := tillIn(t, shopIn(t, m.d, m.db))
@@ -978,6 +973,7 @@ func TestBudgetsOfPasses(t *testing.T) {
 		m.late(t, get(m.sendBack(t, s, parts[0], units{0: 1}))(t).ID)
 	}
 	sweep("Sweep: 10 shipments and 10 returns", app.Swept{Canceled: 10, Expired: 10})
+	sweep("Sweep: what was overdue has ended", app.Swept{})
 	reconcile("Reconcile: 10 refunds", app.Tally{HandedBack: 10})
 
 	for i := range 10 {

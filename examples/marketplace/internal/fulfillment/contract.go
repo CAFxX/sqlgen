@@ -17,6 +17,7 @@ import (
 //	order_id    bigint
 //	suborder_id bigint
 //	total_minor bigint  the money of the returned units, which may be 0
+//	public_id   uuid    the return's
 func ReturnedValue(tenant platform.TenantID, id platform.PublicID) sqlgen.Query {
 	return fulfillmentdb.ReturnedValueQuery(orders.Suborders(), orders.Lines(), int64(tenant), id)
 }
