@@ -751,7 +751,12 @@ func TestFindingsSayWhatTheyAreAbout(t *testing.T) {
 			PayoutStatus: ledger.PayoutRequested},
 		`level=ERROR msg="payflow: a payout needs a person"`: {Payout: id,
 			PayoutStatus: ledger.PayoutFailed},
-		`level=WARN msg="payflow: a payout run is not ended" tenant=8`: {Tenant: 8},
+		`level=ERROR msg="payflow: a marketplace's payout run needs a person" tenant=8`: {
+			Tenant: 8, Err: errors.Join(app.ErrNotPaidOut, context.DeadlineExceeded)},
+		`level=ERROR msg="payflow: the release of a seller's money needs a person" tenant=10`: {
+			Tenant: 10, Seller: 4, Suborder: id, Err: errors.New("refused")},
+		`level=WARN msg="payflow: a seller's payout is not ended" tenant=11`: {Tenant: 11,
+			Seller: 4, Err: app.ErrHeld},
 		`level=ERROR msg="payflow: a marketplace's sweep needs a person" tenant=9`: {Tenant: 9,
 			Err: errors.Join(app.ErrNotSwept, context.DeadlineExceeded)},
 		`level=ERROR msg="payflow: a refund needs a person" tenant=7`: {Tenant: 7, Refund: id,

@@ -246,6 +246,9 @@ func (s *Payments) isolate(ctx context.Context, tenant platform.TenantID, pick *
 		},
 		found: found,
 	}.isolate(rows, failed)
+	if errors.Is(err, errNoneAlone) && len(suborders) > 0 {
+		err = nil // another run released them; the sellers are the next page's
+	}
 	return done, took, err
 }
 

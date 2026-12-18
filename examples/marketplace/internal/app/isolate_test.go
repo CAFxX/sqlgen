@@ -123,7 +123,7 @@ func TestAnIsolationFailsWhatItCannotTakeApart(t *testing.T) {
 	}{
 		{"no row left", 0, refusedRow, isolating{fails: every}, 0, "what failed is gone", 0},
 		{"refused together", 4, refusedRow, isolating{fails: together, does: nothing}, 0,
-			"none of its 4 rows alone", 0},
+			"none of its rows alone (4)", 0},
 		{"refused together, did some", 4, refusedRow, isolating{fails: together}, 4, "", 0},
 		{"held, let go", 4, heldRow, isolating{fails: failing(nil, nil), does: nothing}, 0, "",
 			0},

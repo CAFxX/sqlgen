@@ -1212,7 +1212,8 @@ requested -> received          (the seller says the units arrived: restock, refu
   by every run until a person mends it, or at Warn (`ErrHeld`), and the next run takes it. A page of sellers taken
   apart is done, and the run goes on after them, so that it opens a seller one payout at most; a page with releases is
   taken apart for those alone, and the next page pays their sellers. A marketplace whose run fails otherwise (more
-  than 64 such rows, or rows refused together and not alone) is reported at Error (`app.ErrNotPaidOut`).
+  than 64 such rows, rows refused together and not alone, or the database unreachable or slower than a page's
+  attempt) is reported at Error (`app.ErrNotPaidOut`), as a sweep's is (`app.ErrNotSwept`).
 - A run makes at most `app.MaxRunPages` (10 000) pages of a marketplace, then fails with `app.ErrRunCapped`, which is
   logged at Error. What it released and opened is done and the next run goes on with the releases, but takes the
   sellers from the first again: those past its last page are never reached until the page is larger (the worker's is

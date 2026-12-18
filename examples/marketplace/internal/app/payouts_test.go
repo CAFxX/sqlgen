@@ -255,6 +255,33 @@ func TestARunTakenApartPaysASellerOnce(t *testing.T) {
 	}
 }
 
+// A page with money to release and a seller the database refuses to pay is taken apart for the
+// releases alone: the seller they owe, whom the page could not have read before them, is paid by
+// the same run, and only the refused one is told.
+func TestARunPaysWhomItsReleasesOweAlsoBesideARefusedSeller(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	_, ps := a.paid(t, "", map[int]int64{0: 1})
+	if err := a.ship(t, ps[0]); err != nil {
+		t.Fatal(err)
+	}
+	a.closes(t, ps[0])
+	refused := a.seller(t, "refused") // after the sale's, by id
+	a.superExec(t, `INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor, status)
+		VALUES ($1, $2, $3, 1, 'failed')`, a.Tenant, refused, int64(1<<63-1))
+	a.owes(t, refused, 100)
+	var found []app.Finding
+	run, err := a.pay.PayOut(ctx, a.Tenant, 10, time.Minute,
+		func(f app.Finding) { found = append(found, f) })
+	if err != nil || run != (app.Run{Released: 1, Opened: 1}) || len(found) != 1 ||
+		found[0].Seller != refused {
+		t.Fatalf("a run did %+v (%v), found %+v", run, err, found)
+	}
+	if rows := a.payoutRows(t); len(rows) != 2 || rows[1].seller != ps[0].seller {
+		t.Fatalf("payouts %+v", rows)
+	}
+}
+
 // A suborder whose money the database refuses to release (a hand edit: what is pending for its
 // seller is more than a bigint) fails the page it is in: the run takes the page apart, releases the
 // rest and pays the seller, and tells of that suborder alone, as something for a person; so does
