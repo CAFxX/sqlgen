@@ -7,12 +7,14 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
 
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/audit"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/catalog"
@@ -74,9 +76,14 @@ type Passwords struct{ Owner, App, Operator string }
 
 // ProvisionRoles creates the three database roles when they do not exist. admin is a superuser (or
 // a role that can create roles): roles are cluster-wide, so this is provisioning, not a migration.
-// It is safe to run concurrently and repeatedly; existing roles keep their password. When every
-// role exists it costs one round trip.
+// It is safe to run repeatedly, and concurrently with admin connections to the same database (the
+// lock that serialises provisioners is the database's); existing roles keep their password. When
+// every role exists it costs one round trip on a new connection (nothing is prepared first). An
+// empty password is refused: PostgreSQL would make a role without one.
 func ProvisionRoles(ctx context.Context, admin *sql.DB, pw Passwords) error {
+	if pw.Owner == "" || pw.App == "" || pw.Operator == "" {
+		return errors.New("bootstrap: a role without a password")
+	}
 	return provision(ctx, admin, []role{
 		{platform.RoleOwner, pw.Owner, false},
 		{platform.RoleApp, pw.App, false},
@@ -116,15 +123,18 @@ func provision(ctx context.Context, admin *sql.DB, roles []role) error {
 	if ddl, err := creations(ctx, conn, roles); err != nil || len(ddl) == 0 {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", rolesLock); err != nil {
+	// statements without arguments go as simple queries: one round trip, nothing prepared
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SELECT pg_advisory_lock(%d)",
+		rolesLock)); err != nil {
 		return err
 	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", rolesLock)
+	defer conn.ExecContext(context.WithoutCancel(ctx),
+		fmt.Sprintf("SELECT pg_advisory_unlock(%d)", rolesLock))
 	ddl, err := creations(ctx, conn, roles)
 	if err != nil || len(ddl) == 0 {
 		return err
 	}
-	// statements without arguments go as one simple query: one transaction, all or none
+	// one simple query: one transaction, all or none
 	if _, err := conn.ExecContext(ctx, strings.Join(ddl, ";\n")); err != nil {
 		return fmt.Errorf("bootstrap: create roles: %w", err)
 	}
@@ -138,7 +148,8 @@ func creations(ctx context.Context, conn *sql.Conn, roles []role) ([]string, err
 	for i, r := range roles {
 		names[i], passwords[i], bypass[i] = r.name, r.password, r.bypassRLS
 	}
-	rows, err := conn.QueryContext(ctx, missingRoles, names, passwords, bypass)
+	rows, err := conn.QueryContext(ctx, missingRoles, pgx.QueryExecModeExec, names, passwords,
+		bypass)
 	if err != nil {
 		return nil, err
 	}

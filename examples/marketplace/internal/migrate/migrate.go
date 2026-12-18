@@ -17,6 +17,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Module is one module's migrations: the *.sql files directly inside Dir of FS.
@@ -41,8 +43,10 @@ CREATE TABLE IF NOT EXISTS platform.schema_migrations (
 
 // Apply runs every pending migration of mods, in order, once the database has said that no
 // migration it applied was edited since. db must connect as the role that owns the schema objects.
-// With nothing pending it costs three round trips, however many files there are: the lock with the
-// ledger's DDL, the query that compares the files with the ledger, and the unlock.
+// With nothing pending it costs three round trips on a new connection, however many files there
+// are: the lock with the ledger's DDL, the query that compares the files with the ledger, and the
+// unlock. None of them is prepared first: a deploy is a process of its own, which would prepare
+// each once.
 func Apply(ctx context.Context, db *sql.DB, mods ...Module) error {
 	var files []file
 	for _, m := range mods {
@@ -57,9 +61,11 @@ func Apply(ctx context.Context, db *sql.DB, mods ...Module) error {
 		return err
 	}
 	defer conn.Close()
-	// unlocking a lock not taken only warns: the unlock is due whether the lock or the DDL failed
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", lockKey)
-	// a statement without arguments goes as a simple query, which may hold several
+	// Statements without arguments go as simple queries (one round trip, nothing prepared), which
+	// may hold several. Unlocking a lock not taken only warns: the unlock is due whether the lock
+	// or the DDL failed.
+	defer conn.ExecContext(context.WithoutCancel(ctx),
+		fmt.Sprintf("SELECT pg_advisory_unlock(%d)", lockKey))
 	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SELECT pg_advisory_lock(%d);%s", lockKey,
 		bootstrap)); err != nil {
 		return fmt.Errorf("migrate: bootstrap: %w", err)
@@ -117,7 +123,7 @@ func unapplied(ctx context.Context, conn *sql.Conn, files []file) ([]file, error
 	for i, f := range files {
 		modules[i], versions[i], sums[i] = f.module, f.version, f.checksum
 	}
-	rows, err := conn.QueryContext(ctx, compare, modules, versions, sums)
+	rows, err := conn.QueryContext(ctx, compare, pgx.QueryExecModeExec, modules, versions, sums)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +160,8 @@ func applyFile(ctx context.Context, conn *sql.Conn, f file) error {
 		return fmt.Errorf("migrate: %s/%s: %w", f.module, f.version, err)
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO platform.schema_migrations (module, version, "+
-		"checksum) VALUES ($1, $2, $3)", f.module, f.version, f.checksum); err != nil {
+		"checksum) VALUES ($1, $2, $3)", pgx.QueryExecModeExec, f.module, f.version,
+		f.checksum); err != nil {
 		return err
 	}
 	return tx.Commit()

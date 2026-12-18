@@ -86,20 +86,20 @@ var budgets = map[string]trips{
 	"http: refused before the database": {},
 
 	// cart, checkout and the buyer's pages
-	"PutInCart":                         {app: 1},
-	"PutInCart: refused":                {app: 1},
-	"RemoveFromCart":                    {app: 1},
-	"Cart":                              {app: 1},
-	"Cart: none":                        {app: 1},
-	"Checkout":                          {app: 1},
-	"Checkout: with a coupon":           {app: 1},
-	"Checkout: repeated":                {app: 1},
-	"Checkout: refused":                 {app: 1}, // inside its block, which is rolled back
-	"Checkout: refused by a constraint": {app: 1}, // the failed transaction ends at its COMMIT
-	"Order":                             {app: 1},
-	"Order: unknown":                    {app: 1},
-	"Payment":                           {app: 1},
-	"Payment: unknown":                  {app: 1},
+	"PutInCart":                        {app: 1},
+	"PutInCart: refused":               {app: 1},
+	"RemoveFromCart":                   {app: 1},
+	"Cart":                             {app: 1},
+	"Cart: none":                       {app: 1},
+	"Checkout":                         {app: 1},
+	"Checkout: with a coupon":          {app: 1},
+	"Checkout: repeated":               {app: 1},
+	"Checkout: refused":                {app: 1}, // inside its block, which is rolled back
+	"Checkout: refused, the tx failed": {app: 1}, // the failed transaction ends at its COMMIT
+	"Order":                            {app: 1},
+	"Order: unknown":                   {app: 1},
+	"Payment":                          {app: 1},
+	"Payment: unknown":                 {app: 1},
 
 	// fulfillment and returns
 	"Ship":                     {app: 1},

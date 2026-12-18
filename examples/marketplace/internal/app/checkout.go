@@ -99,7 +99,7 @@ type Placed struct {
 //     the currency the buyer agreed to, and enqueues the durable workflow that takes it;
 //  2. orders reads the order placed under the key, and fails the transaction with KeyReused when
 //     it was placed for another request (the database compares their fingerprints); payments
-//     reads its payment and, when there is none, orders what the cart costs now (for
+//     reads its payment and, when no order was found, orders reads what the cart costs now (for
 //     PriceChanged to say).
 //
 // The block is where a failure is a business answer, not an error: a retry fails the guard that the

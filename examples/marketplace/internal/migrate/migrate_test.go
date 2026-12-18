@@ -83,16 +83,19 @@ func TestApply(t *testing.T) {
 	if regclass(t, owner, "public.mig_c").Valid {
 		t.Fatal("the failing migration left its table behind")
 	}
-	// three round trips with nothing to do (the lock with the ledger's DDL, the comparison with the
-	// ledger, the unlock), and four more a pending file (BEGIN, the file, its record, COMMIT)
+	// on new connections, nothing prepared first: three round trips with nothing to do (the lock
+	// with the ledger's DDL, the comparison with the ledger, the unlock), and four more a pending
+	// file (BEGIN, the file, its record, COMMIT)
 	counted, turns := testpg.DeployCounting(t, d.DSN(platform.RoleOwner))
-	if err := migrate.Apply(ctx, counted, mod(good)); err != nil || turns.Count() != 3 {
-		t.Fatalf("re-applying the applied files: %v, %d round trips, want 3", err, turns.Count())
+	trips := func() int64 { return turns.Count() + turns.Setups() }
+	if err := migrate.Apply(ctx, counted, mod(good)); err != nil || trips() != 3 {
+		t.Fatalf("re-applying the applied files: %v, %d round trips, want 3", err, trips())
 	}
 	next := map[string]string{"001_a.sql": good["001_a.sql"], "002_b.sql": good["002_b.sql"],
 		"004_e.sql": `CREATE TABLE public.mig_e (n int);`}
-	if err := migrate.Apply(ctx, counted, mod(next)); err != nil || turns.Count() != 3+7 {
-		t.Fatalf("applying one more file: %v, %d round trips in all, want 10", err, turns.Count())
+	if err := migrate.Apply(ctx, counted, mod(next)); err != nil || trips() != 3+3+4 {
+		t.Fatalf("applying one more file: %v, %d round trips over both runs, want 3+3+4", err,
+			trips())
 	}
 }
 

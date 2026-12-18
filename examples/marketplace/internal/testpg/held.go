@@ -91,6 +91,18 @@ func WaitBlockedBy[T any](tb testing.TB, db *sql.DB, pid, n int, done <-chan T) 
 	})
 }
 
+// WaitBlockedOn returns when the backend waiter waits for a lock the backend holder holds: it
+// fails the test as WaitBlockedBy does.
+func WaitBlockedOn[T any](tb testing.TB, db *sql.DB, waiter, holder int, done <-chan T) {
+	tb.Helper()
+	pollUntil(tb, "a blocked backend", done, func(ctx context.Context) (bool, error) {
+		var blocked bool
+		err := db.QueryRowContext(ctx, `SELECT $2::int = ANY(pg_blocking_pids($1))`, waiter,
+			holder).Scan(&blocked)
+		return blocked, err
+	})
+}
+
 // Deadlocks is the number of deadlocks the server has detected in the database: on a database of
 // the test's own (Fresh), the test's. The application's Write runs a transaction that a deadlock
 // ended again, which hides the deadlock from its caller, so a test that claims there is none

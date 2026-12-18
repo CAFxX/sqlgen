@@ -368,8 +368,9 @@ func ours(t *testing.T, listed []string) []string {
 }
 
 // Deploying again over a deployed database costs the same few round trips however many roles and
-// migrations there are: the roles are right (one query), and every migration is applied unedited
-// (the lock with the ledger's DDL, one query, the unlock).
+// migrations there are, on new connections as a deploy job opens them (nothing is prepared first):
+// the roles are right (one query), and every migration is applied unedited (the lock with the
+// ledger's DDL, one query, the unlock). DBOS's own migration is not counted.
 func TestDeployingAgainCostsAFewRoundTrips(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -378,14 +379,14 @@ func TestDeployingAgainCostsAFewRoundTrips(t *testing.T) {
 	if err := bootstrap.ProvisionRoles(ctx, admin, testpg.Passwords); err != nil {
 		t.Fatal(err)
 	}
-	if n := turns.Count(); n != 1 {
+	if n := trips(turns); n != 1 {
 		t.Errorf("provisioning the roles again: %d round trips, want 1", n)
 	}
 	owner, turns := testpg.DeployCounting(t, d.DSN(platform.RoleOwner))
 	if err := migrate.Apply(ctx, owner, bootstrap.Migrations()...); err != nil {
 		t.Fatal(err)
 	}
-	if n := turns.Count(); n != 3 {
+	if n := trips(turns); n != 3 {
 		t.Errorf("migrating again: %d round trips, want 3", n)
 	}
 }
@@ -393,8 +394,8 @@ func TestDeployingAgainCostsAFewRoundTrips(t *testing.T) {
 // Provisioning creates the roles that are missing as asked (login, no superuser, row-level security
 // bypassed by the one that asks it), and leaves an existing role and its password alone. The
 // database quotes the names and the passwords: a quote, a backslash or a semicolon in them is
-// data. Creating costs five round trips (ask, lock, ask again, create, unlock), finding every role
-// there one.
+// data, and an empty password is refused. Creating costs five round trips (ask, lock, ask again,
+// create, unlock), finding every role there one.
 func TestProvisioningCreatesTheMissingRoles(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
@@ -425,13 +426,19 @@ func TestProvisioningCreatesTheMissingRoles(t *testing.T) {
 			t.Errorf("%s with password %q: %v", c.role, c.password, err)
 		}
 	}
+	for _, pw := range []bootstrap.Passwords{{App: "a", Operator: "o"}, {Owner: "o", Operator: "o"},
+		{Owner: "o", App: "a"}} {
+		if err := bootstrap.ProvisionRoles(ctx, super, pw); err == nil {
+			t.Errorf("provisioned with an empty password: %+v", pw)
+		}
+	}
 	admin, turns := testpg.DeployCounting(t, d.SuperuserDSN())
 	for i, want := range []int64{5, 6} { // created, then found
 		if err := bootstrap.Provision(ctx, admin, []bootstrap.Role{bootstrap.NewRole(counted, "pw",
 			false)}); err != nil {
 			t.Fatal(err)
 		}
-		if n := turns.Count(); n != want {
+		if n := trips(turns); n != want {
 			t.Errorf("provisioning %d: %d round trips in all, want %d", i+1, n, want)
 		}
 	}
@@ -442,7 +449,7 @@ func TestProvisioningCreatesTheMissingRoles(t *testing.T) {
 func TestOfTwoProvisionersOneCreatesTheRole(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
 	super := d.OpenSuperuser(t)
 	raced := scratchRoles(t, super, "raced")[0]
 	other, err := super.Conn(ctx) // the other provisioner, which holds the lock
@@ -450,17 +457,26 @@ func TestOfTwoProvisionersOneCreatesTheRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	var pid int
+	var holder int
 	if err := other.QueryRowContext(ctx, `SELECT pg_backend_pid()
-		FROM (SELECT pg_advisory_lock($1)) AS l`, bootstrap.RolesLock).Scan(&pid); err != nil {
+		FROM (SELECT pg_advisory_lock($1)) AS l`, bootstrap.RolesLock).Scan(&holder); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
+	waiter, turns := testpg.DeployCounting(t, d.SuperuserDSN())
+	waiter.SetMaxOpenConns(1) // the provisioner runs on the backend asked for its pid
+	var waiting int
+	if err := waiter.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&waiting); err != nil {
+		t.Fatal(err)
+	}
+	before := trips(turns)
+	done, exited := make(chan error, 1), make(chan struct{})
+	t.Cleanup(func() { cancel(); <-exited }) // before the role is dropped
 	go func() {
-		done <- bootstrap.Provision(ctx, super,
+		defer close(exited)
+		done <- bootstrap.Provision(ctx, waiter,
 			[]bootstrap.Role{bootstrap.NewRole(raced, "mine", false)})
 	}()
-	testpg.WaitBlockedBy(t, super, pid, 1, done)
+	testpg.WaitBlockedOn(t, super, waiting, holder, done)
 	createRole(t, other, raced, "theirs")
 	_, err = other.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, bootstrap.RolesLock)
 	if err != nil {
@@ -469,10 +485,17 @@ func TestOfTwoProvisionersOneCreatesTheRole(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("the provisioner that waited: %v", err)
 	}
+	if n := trips(turns) - before; n != 4 {
+		t.Errorf("the provisioner that waited: %d round trips, want 4 (ask, lock, ask, unlock)", n)
+	}
 	if err := login(ctx, d, raced, "theirs"); err != nil {
 		t.Fatalf("the role is not as the other created it: %v", err)
 	}
 }
+
+// trips is what a pool counted so far, the turns that only prepared statements included: a deploy
+// is a process of its own, whose connections prepare each statement they use.
+func trips(turns *testpg.Turns) int64 { return turns.Count() + turns.Setups() }
 
 // scratchRoles returns names of roles of the test's own, dropped when it ends: roles are the
 // cluster's, so the names have a prefix of their own.

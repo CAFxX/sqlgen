@@ -646,8 +646,9 @@ func TestAKeyIsNotFoundFromAnotherMarketplace(t *testing.T) {
 // Every refusal of a checkout, or of a change of the cart, is typed, costs its round-trip budget,
 // and leaves nothing behind in any module: no order, no event, no hold, no redemption, and the cart
 // as it was. A refusal in the checkout's block is rolled back to its savepoint and the transaction
-// goes on to commit; one that fails the whole transaction (a constraint, or an assertion outside a
-// block: the cart's) is rolled back by the batch's COMMIT, in the same round trip.
+// goes on to commit; one that fails the whole transaction (a constraint, an assertion outside a
+// block: the cart's, or KeyReused's abort after the block) is rolled back by the batch's COMMIT,
+// in the same round trip.
 func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
@@ -686,7 +687,7 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 	}
 	const (
 		refusedInBlock = "Checkout: refused"
-		refusedWhole   = "Checkout: refused by a constraint"
+		refusedWhole   = "Checkout: refused, the tx failed"
 		refusedByCart  = "PutInCart: refused"
 	)
 	for name, c := range map[string]struct {
@@ -785,7 +786,7 @@ func TestEveryRefusalIsTypedAndLeavesNothing(t *testing.T) {
 			s.put(t, buyer, mug, 1)
 			r := s.ask(t, buyer, "same", "")
 			return checkout(buyer, r)
-		}, key: "same", want: orders.KeyReused, budget: refusedInBlock},
+		}, key: "same", want: orders.KeyReused, budget: refusedWhole},
 		"a listing not on sale": {prepare: func(t *testing.T, buyer int64) act {
 			return put(buyer, paused[2])
 		}, want: orders.NotOnSale, budget: refusedByCart},
