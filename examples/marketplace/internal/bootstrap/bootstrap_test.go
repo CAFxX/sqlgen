@@ -489,54 +489,138 @@ func refusals(t *testing.T, err error) []bootstrap.RoleAttributeError {
 
 // An existing role is accepted exactly when each attribute is what the design needs, whatever its
 // password: every combination of attributes that differ, for a role that must bypass row-level
-// security and for one that must not, fails with an error for each, naming the role and the
-// attribute as it is and as it should be. A failure creates nothing (a missing role next to the
-// bad one stays missing) and leaves the role as it found it: provisioning never alters a role it
-// did not create. Without a difference the missing role is created.
+// security and for one that must not, fails with an error for each, in order, naming the role and
+// the attribute as it is and as it should be. A failure creates nothing (a missing role next to
+// the bad ones stays missing) and leaves the roles as it found them: provisioning never alters a
+// role it did not create. Without a difference the missing role is created.
 func TestProvisioningRefusesAnExistingRoleWithOtherAttributes(t *testing.T) {
 	t.Parallel()
 	d := testpg.Get(t)
 	ctx := context.Background()
 	super := d.OpenSuperuser(t)
-	names := scratchRoles(t, super, "existing", "missing")
-	existing, missing := pgx.Identifier{names[0]}.Sanitize(), pgx.Identifier{names[1]}.Sanitize()
-	createRole(t, super, names[0], "pw", "")
-	state := `SELECT format('%s %s %s %s %s %s', rolcanlogin, rolsuper, rolcreaterole,
-		rolcreatedb, rolreplication, rolbypassrls) FROM pg_roles
-		WHERE rolname = ` + quoted(names[0])
-	created := `SELECT count(*)::text FROM pg_roles WHERE rolname = ` + quoted(names[1])
+	suffixes := []string{"missing"}
+	for flips := range 1 << len(roleAttributes) {
+		suffixes = append(suffixes, fmt.Sprintf("flips%02d", flips))
+	}
+	names := scratchRoles(t, super, suffixes...)
+	missing, existing := names[0], names[1:]
+	// the attributes each existing role has: the design's for a role that does not bypass, with
+	// the attributes of the bits of flips inverted
+	has := make([][]bool, len(existing))
+	for flips, name := range existing {
+		has[flips] = []bool{true, false, false, false, false, false}
+		var alter strings.Builder
+		for i, attribute := range roleAttributes {
+			has[flips][i] = has[flips][i] != (flips&(1<<i) != 0)
+			alter.WriteString(" " + attributeWord(attribute, has[flips][i]))
+		}
+		createRole(t, super, name, "pw", "")
+		if _, err := super.ExecContext(context.Background(), "ALTER ROLE "+
+			pgx.Identifier{name}.Sanitize()+alter.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := fmt.Sprintf(`SELECT string_agg(format('%%s %%s %%s %%s %%s %%s %%s', rolname,
+		rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls), ','
+		ORDER BY rolname) FROM pg_roles WHERE rolname IN (%s)`, quoted(existing...))
 	for _, bypass := range []bool{false, true} {
-		right := []bool{true, false, false, false, false, bypass}
-		for flips := range 1 << len(roleAttributes) {
-			var alter strings.Builder
-			var want []bootstrap.RoleAttributeError
+		var roles []bootstrap.Role
+		var want []bootstrap.RoleAttributeError
+		for flips, name := range existing {
+			roles = append(roles, bootstrap.NewRole(name, "other", bypass))
 			for i, attribute := range roleAttributes {
-				has := right[i] != (flips&(1<<i) != 0)
-				alter.WriteString(" " + attributeWord(attribute, has))
-				if has != right[i] {
-					want = append(want, refusal(names[0], attribute, has))
+				if needed := i == 0 || (i == 5 && bypass); has[flips][i] != needed {
+					want = append(want, refusal(name, attribute, has[flips][i]))
 				}
 			}
-			for _, ddl := range []string{"ALTER ROLE " + existing + alter.String(),
-				"DROP ROLE IF EXISTS " + missing} {
-				if _, err := super.ExecContext(ctx, ddl); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := column(t, super, state)
-			err := bootstrap.Provision(ctx, super, []bootstrap.Role{
-				bootstrap.NewRole(names[0], "other", bypass),
-				bootstrap.NewRole(names[1], "pw", false)})
-			what := fmt.Sprintf("role%s (bypass %v)", alter.String(), bypass)
-			if got := refusals(t, err); !slices.Equal(got, want) {
-				t.Errorf("%s: refused %v, want %v", what, got, want)
-			}
-			if after := column(t, super, state); !slices.Equal(after, before) {
-				t.Errorf("%s: provisioning altered it: %q, was %q", what, after, before)
-			}
-			if made := column(t, super, created)[0] == "1"; made != (len(want) == 0) {
-				t.Errorf("%s: the missing role is created: %v, %d refused", what, made, len(want))
-			}
+		}
+		roles = append(roles, bootstrap.NewRole(missing, "pw", false))
+		if _, err := super.ExecContext(ctx, "DROP ROLE IF EXISTS "+
+			pgx.Identifier{missing}.Sanitize()); err != nil {
+			t.Fatal(err)
+		}
+		before := column(t, super, state)
+		err := bootstrap.Provision(ctx, super, roles)
+		if got := refusals(t, err); !slices.Equal(got, want) {
+			t.Errorf("bypass %v: refused %v, want %v", bypass, got, want)
+		}
+		if after := column(t, super, state); !slices.Equal(after, before) {
+			t.Errorf("bypass %v: provisioning altered the roles: %q, was %q", bypass, after,
+				before)
+		}
+		if n := column(t, super, `SELECT count(*)::text FROM pg_roles WHERE rolname = `+
+			quoted(missing)); n[0] != "0" {
+			t.Errorf("bypass %v: the missing role is created next to refused roles", bypass)
+		}
+	}
+	// alone, the missing role is created
+	if err := bootstrap.Provision(ctx, super, []bootstrap.Role{
+		bootstrap.NewRole(missing, "pw", false)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A role is refused also for what it is a member of, however right its attributes: it can do what
+// the role does (a role with BYPASSRLS, the owner of the tables, a predefined role), and for a
+// default tenant set for it, which every connection of the role then carries. Settings of the role
+// that no policy reads are accepted, in a database or not.
+func TestProvisioningRefusesAMembershipAndADefaultTenant(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	super := d.OpenSuperuser(t)
+	names := scratchRoles(t, super, "app", "group", "plain")
+	app, group, plain := pgx.Identifier{names[0]}.Sanitize(), pgx.Identifier{names[1]}.Sanitize(),
+		pgx.Identifier{names[2]}.Sanitize()
+	createRole(t, super, names[0], "pw", "")
+	createRole(t, super, names[1], "pw", "BYPASSRLS")
+	createRole(t, super, names[2], "pw", "")
+	db := pgx.Identifier{column(t, super, `SELECT current_database()`)[0]}.Sanitize()
+	refused := func(have, want string) bootstrap.RoleAttributeError {
+		return bootstrap.RoleAttributeError{Role: names[0], Have: have, Want: want}
+	}
+	member := func(role string) bootstrap.RoleAttributeError {
+		return refused("membership of "+role, "no membership")
+	}
+	tenant := refused("a default app.tenant_id", "none")
+	for _, tc := range []struct {
+		name, set, unset string
+		want             []bootstrap.RoleAttributeError
+	}{
+		{"nothing", "SELECT 1", "SELECT 1", nil},
+		{"a role with BYPASSRLS", "GRANT " + group + " TO " + app,
+			"REVOKE " + group + " FROM " + app, []bootstrap.RoleAttributeError{member(names[1])}},
+		{"a predefined role", "GRANT pg_read_all_data TO " + app,
+			"REVOKE pg_read_all_data FROM " + app,
+			[]bootstrap.RoleAttributeError{member("pg_read_all_data")}},
+		{"a role with no power", "GRANT " + plain + " TO " + app,
+			"REVOKE " + plain + " FROM " + app, []bootstrap.RoleAttributeError{member(names[2])}},
+		{"a default tenant", "ALTER ROLE " + app + " SET app.tenant_id = '42'",
+			"ALTER ROLE " + app + " RESET app.tenant_id", []bootstrap.RoleAttributeError{tenant}},
+		{"a default tenant in a database", "ALTER ROLE " + app + " IN DATABASE " + db +
+			" SET app.tenant_id = '42'", "ALTER ROLE " + app + " IN DATABASE " + db +
+			" RESET app.tenant_id", []bootstrap.RoleAttributeError{tenant}},
+		{"another setting", "ALTER ROLE " + app + " SET statement_timeout = '1min'",
+			"ALTER ROLE " + app + " RESET statement_timeout", nil},
+		{"another setting of the namespace", "ALTER ROLE " + app + " SET app.tenant_idx = '42'",
+			"ALTER ROLE " + app + " RESET app.tenant_idx", nil},
+		{"all of them, in order",
+			"ALTER ROLE " + app + " SUPERUSER; GRANT " + group + " TO " + app + "; GRANT " + plain +
+				" TO " + app + "; ALTER ROLE " + app + " SET app.tenant_id = '42'",
+			"ALTER ROLE " + app + " NOSUPERUSER; ALTER ROLE " + app + " RESET app.tenant_id; " +
+				"REVOKE " + group + ", " + plain + " FROM " + app,
+			[]bootstrap.RoleAttributeError{refusal(names[0], "SUPERUSER", true), member(names[1]),
+				member(names[2]), tenant}},
+	} {
+		if _, err := super.Exec(tc.set); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		err := bootstrap.Provision(context.Background(), super,
+			[]bootstrap.Role{bootstrap.NewRole(names[0], "pw", false)})
+		if got := refusals(t, err); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: refused %v, want %v", tc.name, got, tc.want)
+		}
+		if _, err := super.Exec(tc.unset); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
 		}
 	}
 }
@@ -546,7 +630,7 @@ func TestARefusalNamesTheRoleAndTheAttribute(t *testing.T) {
 	t.Parallel()
 	err := &bootstrap.RoleAttributeError{Role: "marketplace_app", Have: "BYPASSRLS",
 		Want: "NOBYPASSRLS"}
-	for _, want := range []string{`"marketplace_app"`, "BYPASSRLS", "NOBYPASSRLS", "ALTER ROLE"} {
+	for _, want := range []string{`"marketplace_app"`, "BYPASSRLS", "NOBYPASSRLS", "never alters"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%q does not say %q", err, want)
 		}
