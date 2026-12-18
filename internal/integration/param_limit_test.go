@@ -111,24 +111,31 @@ func TestRealEngineParamLimitIsUniform(t *testing.T) {
 		wireDB.SetMaxOpenConns(1) // a refused call must leave the one connection usable
 
 		for path, api := range apis {
-			past := map[string]error{
-				"two lists":            api.two(ctx, seq(limit), seq(1)),            // limit+1 parameters
-				"one list":             api.one(ctx, seq(limit)),                    // limit+1 (the score)
-				"pipeline":             api.pipeTwo(ctx, seq(limit), seq(1), false), // limit+2
-				"PipelineTx":           api.pipeTwo(ctx, seq(limit), seq(1), true),
-				"pipeline's condition": api.pipeCond(ctx, seq(limit)), // limit+1, with the condition's
+			const kindOne, two = "a kind: one statement is never chunked", "CountByTwoLists"
+			past := map[string]struct {
+				err          error
+				stmt, reason string
+				items        int
+			}{
+				"two lists":            {api.two(ctx, seq(limit), seq(1)), two, kindOne, limit + 2},
+				"one list":             {api.one(ctx, seq(limit)), "CountByIDs", kindOne, limit + 1},
+				"pipeline":             {api.pipeTwo(ctx, seq(limit), seq(1), false), two, kindOne, limit + 2},
+				"PipelineTx":           {api.pipeTwo(ctx, seq(limit), seq(1), true), two, kindOne, limit + 2},
+				"pipeline's condition": {api.pipeCond(ctx, seq(limit)), "ItemsByIDs", "it uses ORDER BY", limit + 1},
 			}
-			for name, err := range past {
+			for name, c := range past {
 				var tl *sqlgen.CollectionTooLargeError
-				if !errors.As(err, &tl) || !tl.Params || tl.Limit != limit || tl.Items <= limit {
-					t.Errorf("%s, %s: err = %v, want a *sqlgen.CollectionTooLargeError of the parameter limit",
-						path, name, err)
+				if !errors.As(c.err, &tl) || !tl.Params || tl.Limit != limit || tl.Items != c.items ||
+					tl.Statement != c.stmt || tl.Reason != c.reason {
+					t.Errorf("%s, %s: err = %+v, want the *sqlgen.CollectionTooLargeError of %s, %d parameters",
+						path, name, c.err, c.stmt, c.items)
 				}
 			}
 			at := map[string]error{
 				"two lists":            api.two(ctx, seq(limit-2), seq(1)),
 				"one list":             api.one(ctx, seq(limit-1)),
 				"pipeline":             api.pipeTwo(ctx, seq(limit-2), seq(1), false),
+				"PipelineTx":           api.pipeTwo(ctx, seq(limit-2), seq(1), true),
 				"pipeline's condition": api.pipeCond(ctx, seq(limit-1)),
 			}
 			for name, err := range at {

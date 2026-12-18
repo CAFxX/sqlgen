@@ -237,6 +237,21 @@ func TestWithRawArgHint(t *testing.T) {
 	if !strings.Contains(single, "from $3, a []byte sent as raw binary") || strings.Contains(single, " is a []byte") {
 		t.Errorf("singular form: %v", single)
 	}
+	// PostgreSQL names the parameter it could not read: the hint only when it is a raw one, naming it alone.
+	other := &pgconn.PgError{Code: "22P02", Where: "unnamed portal parameter $3 = '...'"}
+	if withRawArgHint(other, []int{2, 5}) != error(other) {
+		t.Error("hint on an error the context puts on another parameter")
+	}
+	raw := &pgconn.PgError{Code: "XX000", Where: `portal "p" parameter $5`}
+	if got := withRawArgHint(raw, []int{2, 5}).Error(); !strings.Contains(got, "may come from $5, a []byte") {
+		t.Errorf("named raw parameter: %v", got)
+	}
+	for where, want := range map[string]int{"unnamed portal parameter $12 = 'x'": 12, "parameter $7": 7,
+		"parameter $": 0, "parameter $0": 0, "SQL function \"f\"": 0, "": 0} {
+		if n, ok := failedParam(where); n != want || ok != (want > 0) {
+			t.Errorf("failedParam(%q) = %d, %v; want %d", where, n, ok, want)
+		}
+	}
 	// no hint without raw arguments, for unrelated server errors, or for non-server errors
 	if withRawArgHint(pgErr, nil) != error(pgErr) {
 		t.Error("hint without raw arguments")

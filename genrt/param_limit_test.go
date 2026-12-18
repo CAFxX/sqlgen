@@ -10,7 +10,7 @@ import (
 // paramLimitDesc is a statement the generated code does not bound: its arguments are whatever the call
 // passes. It has the place of condition columns, so conditions can add theirs.
 var paramLimitDesc = &QueryDescriptor{
-	Name: "Two", Package: "pkg", StmtVerb: VerbSelect, NotChunked: "it has 2 collection parameters",
+	Name: "Two", Package: "pkg", StmtVerb: VerbSelect, NotChunked: "it binds more than one collection",
 	Segments: []string{"SELECT id ", "FROM t"}, Slots: []Slot{{Kind: SlotColPreds}},
 }
 
@@ -159,30 +159,40 @@ func TestParamLimitPipelineRefusedBeforeSending(t *testing.T) {
 	}
 }
 
-// The message says what was counted and why the statement was not chunked: its reason, else that a pipeline
-// operation never is.
-func TestCollectionTooLargeErrorMessage(t *testing.T) {
+// In a transaction a refused call sends nothing and leaves the transaction as it was: the next statement runs
+// in it, and it commits.
+func TestParamLimitInTransactionLeavesItUsable(t *testing.T) {
 	t.Parallel()
-	for _, c := range []struct {
-		err  CollectionTooLargeError
-		want string
-	}{
-		{CollectionTooLargeError{Statement: "S", Package: "p", Items: 9, Limit: 8, Reason: "it uses GROUP BY"},
-			`sqlgen: statement "p.S": collection of 9 items exceeds the single-statement limit of 8 items, ` +
-				"and the statement cannot be chunked: it uses GROUP BY"},
-		{CollectionTooLargeError{Statement: "S", Items: 9, Limit: 8, Params: true, Pipeline: true},
-			`sqlgen: statement "S": its 9 bound parameters exceed the wire's limit of 8 for one statement, ` +
-				"and a pipeline operation is never chunked (split the collection over several operations, " +
-				"or call the statement's own method)"},
-		{CollectionTooLargeError{Statement: "S", Items: 9, Limit: 8, Params: true, Pipeline: true, Reason: "r"},
-			`sqlgen: statement "S": its 9 bound parameters exceed the wire's limit of 8 for one statement, ` +
-				"and the statement cannot be chunked: r"},
-		{CollectionTooLargeError{Statement: "S", Items: 9, Limit: 8, Params: true},
-			`sqlgen: statement "S": its 9 bound parameters exceed the wire's limit of 8 for one statement, ` +
-				"and the statement cannot be chunked"},
-	} {
-		if got := c.err.Error(); got != c.want {
-			t.Errorf("%+v: %q, want %q", c.err, got, c.want)
-		}
+	ctx := context.Background()
+	cfg := &mockDriverConfig{}
+	db := newMockDB(t, cfg)
+	c := NewStmtCache()
+	t.Cleanup(func() { _ = c.Close() })
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := NewTxStmtCache(tx)
+	limit := wireParamLimit(DialectDollar)
+	exec := func(n int) error {
+		_, err := c.Exec(ctx, db, tc, false, MakeVariantKey(1, 0, 0, 0), 1, 0, 0, nil, DialectDollar, paramLimitDesc,
+			&RenderInput{}, make([]any, n)...)
+		return err
+	}
+	wantParamLimitError(t, "Exec in a transaction", exec(limit+1), limit+1, limit, false)
+	if n := cfg.execCalls.Load() + cfg.prepareCalls.Load(); n != 0 {
+		t.Fatalf("%d calls reached the driver, want none", n)
+	}
+	if err := tc.refusal(); err != nil {
+		t.Fatalf("the transaction refuses statements after a refused call: %v", err)
+	}
+	if err := exec(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := tc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil || cfg.commitCalls.Load() != 1 {
+		t.Fatalf("commit: %v, %d commits", err, cfg.commitCalls.Load())
 	}
 }

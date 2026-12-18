@@ -692,8 +692,8 @@ type CollectionTooLargeError struct {
 	Statement    string
 	Package      string // the name of the generated package that owns the statement
 	Items, Limit int
-	// Reason says why the statement's own method does not chunk it ("it uses GROUP BY", "it has 2 collection
-	// parameters", ...); empty for a statement its method chunks (then only a pipeline operation fails).
+	// Reason says why the statement's own method does not chunk it ("it uses GROUP BY", "a kind: one statement
+	// is never chunked", ...); empty for a statement its method chunks (then only a pipeline operation fails).
 	Reason string
 	// Pipeline is set when the collection was queued as a pipeline operation, which is never chunked
 	// (whether or not the statement's own method would chunk it).
