@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -192,8 +193,9 @@ const (
 	// MaxSweepPage bounds the page of Sweep.
 	MaxSweepPage = 1000
 	// SweepLockWait bounds a sweep's wait for a lock on a payment, stock or order that what it
-	// takes touches: past it, the shipment or return waits for the next sweep (ErrHeld).
-	SweepLockWait = time.Second
+	// takes touches, at each of Write's attempts: past it, the shipment or return waits for the
+	// next sweep (ErrHeld).
+	SweepLockWait = 200 * time.Millisecond
 	// maxLeftOut bounds the rows a sweep of a marketplace leaves out, refused or held: past it,
 	// what fails is not a row but the marketplace's sweep (ErrNotSwept).
 	maxLeftOut = 64
@@ -209,7 +211,7 @@ var (
 	// there waits for the next sweep.
 	ErrNotSwept = errors.New("app: the sweep of a marketplace failed")
 	// ErrHeld is the error of a finding of a shipment or return a sweep left to the next for
-	// another transaction (a lock held past SweepLockWait, a deadlock, a serialization failure).
+	// another transaction (a lock held past SweepLockWait, or a deadlock its retries met again).
 	ErrHeld = errors.New("app: held by another transaction")
 )
 
@@ -222,14 +224,14 @@ var (
 // next sweep, and what was shipped, received or canceled meanwhile as it is.
 //
 // A page the database refuses (a row that breaks an invariant: a bug, or a hand edit), or that
-// meets another transaction (it waits longer than SweepLockWait for a lock on what a row touches,
-// or deadlocks: a page is not retried), is read and run in halves, and halves of the halves that
+// meets another transaction (at each attempt it waits longer than SweepLockWait for a lock on what
+// a row touches, or deadlocks), is read and run in halves, and halves of the halves that
 // fail, a round trip each, until each is done or is one row, which is left out of the rest of the
 // sweep and told to found: with the database's error, at every sweep until a person mends it, or
 // with ErrHeld, until the next sweep takes it. A marketplace whose sweep fails otherwise, leaves
 // out more than 64 rows or makes MaxRunPages pages is told to found (ErrNotSwept), and the sweep
-// goes on with the next. One whose failed page has no row left to fail (another sweep took them)
-// is done until the next sweep.
+// goes on with the next. One whose failed page has no row left (another sweep took them) is done
+// until the next sweep.
 // A sweep is of what was overdue when it began; it ends early with ctx or when control fails.
 func (f *Fulfillment) Sweep(ctx context.Context, control *platform.DB, page int,
 	attempt time.Duration, found func(Finding)) (swept Swept, err error) {
@@ -265,7 +267,7 @@ func (f *Fulfillment) sweepIn(ctx context.Context, tenant platform.TenantID,
 		done, err := f.sweepPage(ctx, tenant, pick, attempt)
 		refused := isolable(err)
 		if refused {
-			done, err = f.isolate(ctx, tenant, &pick, attempt, found)
+			done, err = f.isolate(ctx, tenant, &pick, attempt, found, err)
 		}
 		swept.add(done)
 		if errors.Is(err, errGone) {
@@ -287,7 +289,7 @@ func (f *Fulfillment) sweepPage(ctx context.Context, tenant platform.TenantID,
 		canceled *sqlgen.RowFuture[string]
 		expired  *sqlgen.RowFuture[int64]
 	)
-	if err := f.db.WriteOnce(ctx, tenant, func(p *sqlgen.Pipeline) error {
+	if err := f.db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 		ful := fulfillment.In(p, tenant)
 		ful.WaitForLocks(f.lockWait)
 		canceled = ful.CancelOverdue(pick)
@@ -304,9 +306,11 @@ func (f *Fulfillment) sweepPage(ctx context.Context, tenant platform.TenantID,
 
 // isolate is the error path of a page that failed for a row (isolable): it reads what the page
 // would take and runs it in halves (split). Each row that fails alone is left out of the pick from
-// then on. A page in which no row is done or fails alone has none left to fail: errGone.
+// then on. A page with no row left is errGone; one in which no row is done or fails alone did not
+// fail for a row: its error (failed).
 func (f *Fulfillment) isolate(ctx context.Context, tenant platform.TenantID,
-	pick *fulfillment.Pick, attempt time.Duration, found func(Finding)) (Swept, error) {
+	pick *fulfillment.Pick, attempt time.Duration, found func(Finding), failed error) (Swept,
+	error) {
 	read, cancel := context.WithTimeout(ctx, attempt)
 	defer cancel()
 	var due *sqlgen.SliceFuture[fulfillment.Due]
@@ -317,18 +321,19 @@ func (f *Fulfillment) isolate(ctx context.Context, tenant platform.TenantID,
 		return Swept{}, err
 	}
 	late, err := due.Get()
-	if err != nil {
-		return Swept{}, err
+	if err != nil || len(late) == 0 {
+		return Swept{}, cmp.Or(err, errGone)
 	}
 	left := leftOut(pick)
 	swept, err := f.split(ctx, tenant, pick, late, attempt, found)
 	if err == nil && swept == (Swept{}) && leftOut(pick) == left {
-		err = errGone
+		err = fmt.Errorf("app: a page failed, and none of its %d rows alone: %w", len(late),
+			failed)
 	}
 	return swept, err
 }
 
-// errGone is the error of isolate when what failed is no longer there, or held, to fail again: a
+// errGone is the error of isolate when nothing of what failed is left (overdue, and not held): a
 // sweep beside this one took it.
 var errGone = errors.New("app: what failed is gone")
 
@@ -390,10 +395,10 @@ func isolable(err error) bool {
 }
 
 // held reports that a pipeline met another transaction: a lock waited for past lock_timeout
-// (WaitForLocks), a deadlock or a serialization failure.
+// (WaitForLocks), or a deadlock, at every attempt of Write.
 func held(err error) bool {
 	switch platform.SQLState(err) {
-	case "55P03", "40P01", "40001":
+	case "55P03", "40P01":
 		return true
 	}
 	return false

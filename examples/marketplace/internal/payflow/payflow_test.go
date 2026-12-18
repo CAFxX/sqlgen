@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
@@ -745,7 +746,7 @@ func TestFindingsSayWhatTheyAreAbout(t *testing.T) {
 		`level=ERROR msg="payflow: an overdue shipment needs a person"`: {Suborder: id},
 		`level=ERROR msg="payflow: an overdue return needs a person"`:   {Return: id},
 		`level=WARN msg="payflow: an overdue shipment is not ended"`: {Suborder: id,
-			Err: errors.Join(app.ErrHeld, context.DeadlineExceeded)},
+			Err: errors.Join(app.ErrHeld, &pgconn.PgError{Code: "55P03"})},
 		`level=WARN msg="payflow: a payout is not ended"`: {Payout: id,
 			PayoutStatus: ledger.PayoutRequested},
 		`level=ERROR msg="payflow: a payout needs a person"`: {Payout: id,

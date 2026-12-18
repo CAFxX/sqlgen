@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/CAFxX/sqlgen"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/app"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/fulfillment"
@@ -828,6 +830,30 @@ func TestTheSweepLeavesWhatWaitsTooLongToTheNext(t *testing.T) {
 		t.Errorf("%d refunds open, want one of each canceled shipment", open)
 	}
 	a.check(t)
+}
+
+// What a sweep takes apart is a pipeline that failed for a row, wrapped or not: one the database
+// refused for what it holds, or one that met another transaction (held); nothing else.
+func TestASweepTakesApartWhatFailedForARow(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		err            error
+		isolable, held bool
+	}{
+		{&pgconn.PgError{Code: "23514"}, true, false},
+		{&pgconn.PgError{Code: "22003"}, true, false},
+		{&pgconn.PgError{Code: "55P03"}, true, true},
+		{fmt.Errorf("a page: %w", &pgconn.PgError{Code: "40P01"}), true, true},
+		{&pgconn.PgError{Code: "40001"}, false, false},
+		{&pgconn.PgError{Code: "42P01"}, false, false},
+		{&pgconn.PgError{Code: "57014"}, false, false},
+		{context.DeadlineExceeded, false, false},
+		{sqlgen.ErrArgUnresolved, false, false},
+	} {
+		if app.Isolable(c.err) != c.isolable || app.Held(c.err) != c.held {
+			t.Errorf("%v: isolable %v, held %v", c.err, app.Isolable(c.err), app.Held(c.err))
+		}
+	}
 }
 
 // One pipeline cancels every part of an order at once: a refund of each, reserved on the one

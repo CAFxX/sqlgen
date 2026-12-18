@@ -25,6 +25,9 @@ func CapRuns(s *Payments, pages int) { s.runPages = pages }
 // CapSweeps lowers the pages of f's sweep of a marketplace (MaxRunPages).
 func CapSweeps(f *Fulfillment, pages int) { f.sweepPages = pages }
 
+// Isolable and Held are what a sweep takes apart, and what of it it leaves to the next.
+var Isolable, Held = isolable, held
+
 // SetSweepLockWait sets how long f's sweep waits for a lock (SweepLockWait).
 func SetSweepLockWait(f *Fulfillment, wait time.Duration) { f.lockWait = wait }
 
