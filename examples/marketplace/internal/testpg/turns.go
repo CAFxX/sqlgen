@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/wire/pgxwire"
@@ -288,6 +289,24 @@ func (d *DB) OpenCounting(tb testing.TB, role string) (*sql.DB, *Turns) {
 		tb.Fatal(err)
 	}
 	db := pgxwire.OpenDBConfig(cfg)
+	tb.Cleanup(func() { db.Close() })
+	turns.noRepeats(tb)
+	return db, turns
+}
+
+// DeployCounting returns a pool of dsn opened as a deploy job opens one (bootstrap.Migrate:
+// sql.Open("pgx"), pgx's own driver with its defaults), whose turns are counted.
+func DeployCounting(tb testing.TB, dsn string) (*sql.DB, *Turns) {
+	tb.Helper()
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	turns := new(Turns)
+	if err := turns.count(&cfg.Config); err != nil {
+		tb.Fatal(err)
+	}
+	db := stdlib.OpenDB(*cfg)
 	tb.Cleanup(func() { db.Close() })
 	turns.noRepeats(tb)
 	return db, turns

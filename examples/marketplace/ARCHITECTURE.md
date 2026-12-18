@@ -144,7 +144,11 @@ it (an order line cannot point at a listing of another marketplace).
   `marketplace_app` is what the application connects as: it owns nothing, has DML only (no TRUNCATE, no REFERENCES,
   no DDL), and no BYPASSRLS; `marketplace_operator` is the control plane (tenant provisioning, seeding,
   reconciliation's listing of what is left over, later cross-tenant reporting), non-owner, `BYPASSRLS`. Roles are
-  cluster-wide, so `bootstrap.ProvisionRoles` is provisioning, not a migration. The `tenants.tenants` table has a read
+  cluster-wide, so `bootstrap.ProvisionRoles` is provisioning, not a migration: one query asks the database which
+  roles are missing and has it write their `CREATE ROLE` (it quotes the names and the passwords), so a deploy that
+  finds them all costs one round trip; a missing one is asked again under an advisory lock and created in a second
+  query. That second query exists because `CREATE ROLE` has no `IF NOT EXISTS`, and making it conditional in the
+  database would take a `DO` block, code this example does not run. The `tenants.tenants` table has a read
   policy for the own row and no INSERT policy: only the control plane creates a marketplace, and only through
   `app.ProvisionMarketplace`, which writes the tenant and its ledger's terms in one transaction (the tenants module
   does not write the ledger; `TestOnlyTheApplicationProvisionsMarketplaces`).
@@ -461,7 +465,11 @@ rule is enforced by one of three things, and it is said which:
 Plain ordered SQL files per module, embedded in the module (`//go:embed migrations/*.sql`), applied by
 `internal/migrate` in the dependency order of `internal/bootstrap`: one transaction per file, a checksum recorded in
 `platform.schema_migrations (module, version)`, an advisory lock so concurrent deployers serialise, and an error
-when an applied file was edited. No new dependency. Files are forward-only; a module that needs to change a table
+when an applied file was edited. One query compares every file with the ledger and returns the pending and the edited
+ones, before anything runs: an edited file fails the deploy with nothing applied, and a deploy with nothing to do
+costs three round trips however many files there are (the lock with the ledger's DDL, the comparison, the unlock;
+`TestDeployingAgainCostsAFewRoundTrips`). A pending file is DDL of its own and runs in its own transaction. No new
+dependency. Files are forward-only; a module that needs to change a table
 adds `002_...sql`. The migration role is `marketplace_owner`; `GRANT`s to the other roles are
 `ALTER DEFAULT PRIVILEGES` in the module's first file, so later tables inherit them. The
 example is unreleased: files may still change, and a database made by an earlier version of it is recreated, not

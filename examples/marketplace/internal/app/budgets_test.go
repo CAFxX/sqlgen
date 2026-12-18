@@ -34,7 +34,9 @@ import (
 // (testpg.PlatformCounting and testpg.PoolCounting). A count above its row is a regression; a
 // count below it fails too, and the change that saves a round trip lowers the row.
 //
-// Deploying (bootstrap, migrate, seed) has no row. No row holds what no operation determines:
+// Deploying (bootstrap, migrate, seed) has no row: a test of bootstrap counts a deploy over a
+// deployed database (TestDeployingAgainCostsAFewRoundTrips). No row holds what no operation
+// determines:
 //   - connecting, which depends on how many callers run at once;
 //   - the first use of a statement (a describe or a prepare), once per process or per connection.
 //     It never recurs, though: testpg fails a pool that sets a statement up again on a connection

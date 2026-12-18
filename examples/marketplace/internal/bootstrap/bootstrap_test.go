@@ -2,13 +2,20 @@ package bootstrap_test
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/bootstrap"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/migrate"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/testpg"
 )
@@ -358,6 +365,169 @@ func ours(t *testing.T, listed []string) []string {
 		listed = slices.Delete(listed, i, i+1)
 	}
 	return listed
+}
+
+// Deploying again over a deployed database costs the same few round trips however many roles and
+// migrations there are: the roles are right (one query), and every migration is applied unedited
+// (the lock with the ledger's DDL, one query, the unlock).
+func TestDeployingAgainCostsAFewRoundTrips(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	ctx := context.Background()
+	admin, turns := testpg.DeployCounting(t, d.SuperuserDSN())
+	if err := bootstrap.ProvisionRoles(ctx, admin, testpg.Passwords); err != nil {
+		t.Fatal(err)
+	}
+	if n := turns.Count(); n != 1 {
+		t.Errorf("provisioning the roles again: %d round trips, want 1", n)
+	}
+	owner, turns := testpg.DeployCounting(t, d.DSN(platform.RoleOwner))
+	if err := migrate.Apply(ctx, owner, bootstrap.Migrations()...); err != nil {
+		t.Fatal(err)
+	}
+	if n := turns.Count(); n != 3 {
+		t.Errorf("migrating again: %d round trips, want 3", n)
+	}
+}
+
+// Provisioning creates the roles that are missing as asked (login, no superuser, row-level security
+// bypassed by the one that asks it), and leaves an existing role and its password alone. The
+// database quotes the names and the passwords: a quote, a backslash or a semicolon in them is
+// data. Creating costs five round trips (ask, lock, ask again, create, unlock), finding every role
+// there one.
+func TestProvisioningCreatesTheMissingRoles(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	ctx := context.Background()
+	super := d.OpenSuperuser(t)
+	names := scratchRoles(t, super, "kept", "plain", `odd "Name"; --`, "counted")
+	kept, plain, odd, counted := names[0], names[1], names[2], names[3]
+	createRole(t, super, kept, "kept password")
+	if err := bootstrap.Provision(ctx, super, []bootstrap.Role{
+		bootstrap.NewRole(kept, "new password", false),
+		bootstrap.NewRole(plain, `it's a \ password`, false),
+		bootstrap.NewRole(odd, "pw';--", true)}); err != nil {
+		t.Fatal(err)
+	}
+	got := column(t, super, fmt.Sprintf(`SELECT format('%%s %%s %%s %%s', rolname, rolcanlogin,
+		rolsuper, rolbypassrls) FROM pg_roles WHERE rolname IN (%s) ORDER BY rolname`,
+		quoted(kept, plain, odd)))
+	want := []string{kept + " t f f", odd + " t f t", plain + " t f f"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("roles:\n%q\nwant:\n%q", got, want)
+	}
+	for _, c := range []struct {
+		role, password string
+		in             bool
+	}{{kept, "kept password", true}, {kept, "new password", false},
+		{plain, `it's a \ password`, true}, {odd, "pw';--", true}} {
+		if err := login(ctx, d, c.role, c.password); (err == nil) != c.in {
+			t.Errorf("%s with password %q: %v", c.role, c.password, err)
+		}
+	}
+	admin, turns := testpg.DeployCounting(t, d.SuperuserDSN())
+	for i, want := range []int64{5, 6} { // created, then found
+		if err := bootstrap.Provision(ctx, admin, []bootstrap.Role{bootstrap.NewRole(counted, "pw",
+			false)}); err != nil {
+			t.Fatal(err)
+		}
+		if n := turns.Count(); n != want {
+			t.Errorf("provisioning %d: %d round trips in all, want %d", i+1, n, want)
+		}
+	}
+}
+
+// Of two provisioners that find a role missing, the one that waited for the other's lock finds it
+// created when it asks again, and leaves it as the other created it.
+func TestOfTwoProvisionersOneCreatesTheRole(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	ctx := context.Background()
+	super := d.OpenSuperuser(t)
+	raced := scratchRoles(t, super, "raced")[0]
+	other, err := super.Conn(ctx) // the other provisioner, which holds the lock
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	var pid int
+	if err := other.QueryRowContext(ctx, `SELECT pg_backend_pid()
+		FROM (SELECT pg_advisory_lock($1)) AS l`, bootstrap.RolesLock).Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- bootstrap.Provision(ctx, super,
+			[]bootstrap.Role{bootstrap.NewRole(raced, "mine", false)})
+	}()
+	testpg.WaitBlockedBy(t, super, pid, 1, done)
+	createRole(t, other, raced, "theirs")
+	_, err = other.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, bootstrap.RolesLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("the provisioner that waited: %v", err)
+	}
+	if err := login(ctx, d, raced, "theirs"); err != nil {
+		t.Fatalf("the role is not as the other created it: %v", err)
+	}
+}
+
+// scratchRoles returns names of roles of the test's own, dropped when it ends: roles are the
+// cluster's, so the names have a prefix of their own.
+func scratchRoles(t *testing.T, super *sql.DB, suffixes ...string) []string {
+	t.Helper()
+	var b [6]byte
+	rand.Read(b[:])
+	names := make([]string, len(suffixes))
+	for i, suffix := range suffixes {
+		names[i] = "mkt_scratch_" + hex.EncodeToString(b[:]) + "_" + suffix
+	}
+	t.Cleanup(func() {
+		for _, name := range names {
+			_, err := super.Exec("DROP ROLE IF EXISTS " + pgx.Identifier{name}.Sanitize())
+			if err != nil {
+				t.Errorf("role %s is left behind: %v", name, err)
+			}
+		}
+	})
+	return names
+}
+
+// createRole creates the login role with the password, as another provisioner would.
+func createRole(t *testing.T, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, name, password string) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(), "CREATE ROLE "+
+		pgx.Identifier{name}.Sanitize()+" LOGIN PASSWORD "+quoted(password)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// quoted is the SQL list of the strings as literals.
+func quoted(values ...string) string {
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = "'" + strings.ReplaceAll(v, "'", "''") + "'"
+	}
+	return strings.Join(out, ", ")
+}
+
+// login connects to d as role with the password.
+func login(ctx context.Context, d *testpg.DB, role, password string) error {
+	u, err := url.Parse(d.SuperuserDSN())
+	if err != nil {
+		return err
+	}
+	u.User = url.UserPassword(role, password)
+	db, err := sql.Open("pgx", u.String())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return db.PingContext(ctx)
 }
 
 // Migrations are declarative: tables, constraints, indexes, generated columns, policies, privileges

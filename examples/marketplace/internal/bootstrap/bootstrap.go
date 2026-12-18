@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/dbos-inc/dbos-transact-golang/dbos"
 
@@ -73,48 +74,82 @@ type Passwords struct{ Owner, App, Operator string }
 
 // ProvisionRoles creates the three database roles when they do not exist. admin is a superuser (or
 // a role that can create roles): roles are cluster-wide, so this is provisioning, not a migration.
-// It is safe to run concurrently and repeatedly; existing roles keep their password.
+// It is safe to run concurrently and repeatedly; existing roles keep their password. When every
+// role exists it costs one round trip.
 func ProvisionRoles(ctx context.Context, admin *sql.DB, pw Passwords) error {
+	return provision(ctx, admin, []role{
+		{platform.RoleOwner, pw.Owner, false},
+		{platform.RoleApp, pw.App, false},
+		{platform.RoleOperator, pw.Operator, true},
+	})
+}
+
+// role is a login role to provision: its name, its password and whether it bypasses row-level
+// security. None is a superuser.
+type role struct {
+	name, password string
+	bypassRLS      bool
+}
+
+// rolesLock serialises provisioners that found roles missing.
+const rolesLock int64 = 0x6d6b74_726f6c
+
+// missingRoles is the DDL that creates the roles of the arrays that do not exist, one statement a
+// row: the database decides which are missing, and quotes the names and the passwords (role DDL
+// takes no placeholders).
+const missingRoles = `
+SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER %s PASSWORD %L', r.name,
+              CASE WHEN r.bypass THEN 'BYPASSRLS' ELSE 'NOBYPASSRLS' END, r.password)
+FROM unnest($1::text[], $2::text[], $3::bool[]) WITH ORDINALITY AS r(name, password, bypass, n)
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = r.name)
+ORDER BY r.n`
+
+// provision creates the roles that do not exist. The first question needs no lock: a role, once
+// there, stays. When some are missing it asks again under a lock, so that of two provisioners one
+// creates them and the other finds them.
+func provision(ctx context.Context, admin *sql.DB, roles []role) error {
 	conn, err := admin.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	const lock = 0x6d6b74_726f6c
-	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", int64(lock)); err != nil {
+	if ddl, err := creations(ctx, conn, roles); err != nil || len(ddl) == 0 {
 		return err
 	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", int64(lock))
-	for _, r := range []struct{ name, pw, attrs string }{
-		{platform.RoleOwner, pw.Owner, "NOSUPERUSER NOBYPASSRLS"},
-		{platform.RoleApp, pw.App, "NOSUPERUSER NOBYPASSRLS"},
-		{platform.RoleOperator, pw.Operator, "NOSUPERUSER BYPASSRLS"},
-	} {
-		var exists bool
-		if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = "+
-			"$1)", r.name).Scan(&exists); err != nil {
-			return err
-		}
-		if exists {
-			continue
-		}
-		// Role DDL takes no placeholders: the names are constants of this package, the password is
-		// quoted.
-		if _, err := conn.ExecContext(ctx, fmt.Sprintf("CREATE ROLE %s LOGIN %s PASSWORD %s",
-			r.name, r.attrs, quoteLiteral(r.pw))); err != nil {
-			return fmt.Errorf("bootstrap: create role %s: %w", r.name, err)
-		}
+	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", rolesLock); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", rolesLock)
+	ddl, err := creations(ctx, conn, roles)
+	if err != nil || len(ddl) == 0 {
+		return err
+	}
+	// statements without arguments go as one simple query: one transaction, all or none
+	if _, err := conn.ExecContext(ctx, strings.Join(ddl, ";\n")); err != nil {
+		return fmt.Errorf("bootstrap: create roles: %w", err)
 	}
 	return nil
 }
 
-func quoteLiteral(s string) string {
-	out := []byte{'\''}
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\'' {
-			out = append(out, '\'')
-		}
-		out = append(out, s[i])
+// creations returns the DDL of missingRoles for roles.
+func creations(ctx context.Context, conn *sql.Conn, roles []role) ([]string, error) {
+	names, passwords, bypass := make([]string, len(roles)), make([]string, len(roles)),
+		make([]bool, len(roles))
+	for i, r := range roles {
+		names[i], passwords[i], bypass[i] = r.name, r.password, r.bypassRLS
 	}
-	return string(append(out, '\''))
+	rows, err := conn.QueryContext(ctx, missingRoles, names, passwords, bypass)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ddl []string
+	for rows.Next() {
+		var stmt string
+		if err := rows.Scan(&stmt); err != nil {
+			return nil, err
+		}
+		ddl = append(ddl, stmt)
+	}
+	return ddl, rows.Err()
 }
