@@ -1,6 +1,7 @@
 package repolint_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -54,22 +55,15 @@ func TestDocsOnlyPathsAreReadByNoEngineJob(t *testing.T) {
 	}
 	scanned := 0
 	forEachGoFile(t, func(file, module string, src []byte) {
-		test := strings.HasSuffix(file, "_test.go")
-		if module == "." && test {
-			return
-		}
-		scanned++
-		refs, err := markdownRefs(file, src)
+		reads, runs, err := goFileReads(file, module, src, docs)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, ref := range refs {
-			for _, doc := range docs {
-				if mayRead(file, module, ref, doc, test) {
-					t.Errorf("%s may read %s (%q), which %s lists as read by no engine job", file, doc, ref,
-						enginesWorkflow)
-				}
-			}
+		if runs {
+			scanned++
+		}
+		for _, r := range reads {
+			t.Errorf("%s, which %s lists as read by no engine job", r, enginesWorkflow)
 		}
 	})
 	if scanned == 0 {
@@ -81,22 +75,49 @@ func TestDocsOnlyPathsAreReadByNoEngineJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range append(steps, scripts...) {
-		text := string(readFile(t, f))
-		for _, doc := range docs {
-			if strings.Contains(text, doc) {
-				t.Errorf("%s mentions %s, which %s lists as read by no engine job", f, doc, enginesWorkflow)
-			}
+		for _, doc := range mentions(string(readFile(t, f)), docs) {
+			t.Errorf("%s mentions %s, which %s lists as read by no engine job", f, doc, enginesWorkflow)
 		}
 	}
 	for name, job := range readCI(t).Jobs {
 		for _, s := range job.Steps {
-			for _, doc := range docs {
-				if strings.Contains(s.Run, doc) {
-					t.Errorf("job %s mentions %s, which %s lists as read by no engine job", name, doc, enginesWorkflow)
-				}
+			for _, doc := range mentions(s.Run, docs) {
+				t.Errorf("job %s mentions %s, which %s lists as read by no engine job", name, doc, enginesWorkflow)
 			}
 		}
 	}
+}
+
+// goFileReads returns how a Go file may read each of docs, and whether an engine job runs it at all (a test of the
+// root module it does not: only ci.yml runs those).
+func goFileReads(file, module string, src []byte, docs []string) (reads []string, runs bool, err error) {
+	test := strings.HasSuffix(file, "_test.go")
+	if module == "." && test {
+		return nil, false, nil
+	}
+	refs, err := markdownRefs(file, src)
+	if err != nil {
+		return nil, true, err
+	}
+	for _, ref := range refs {
+		for _, doc := range docs {
+			if mayRead(file, module, ref, doc, test) {
+				reads = append(reads, fmt.Sprintf("%s may read %s (%q)", file, doc, ref))
+			}
+		}
+	}
+	return reads, true, nil
+}
+
+// mentions returns the docs that text names.
+func mentions(text string, docs []string) []string {
+	var out []string
+	for _, doc := range docs {
+		if strings.Contains(text, doc) {
+			out = append(out, doc)
+		}
+	}
+	return out
 }
 
 // markdownRefs returns what in a Go file may name markdown files: its string literals that hold ".md" and no space
@@ -136,15 +157,19 @@ func markdownRefs(file string, src []byte) ([]string, error) {
 func isSpace(r rune) bool { return r == ' ' || r == '\t' || r == '\n' }
 
 // mayRead reports whether ref, a markdown reference in the Go file file of module, may read doc (a path from the
-// repository's root). A test runs in its package's directory, so a path in a test resolves from there; code that is
-// not a test runs wherever its caller does, so only the file name counts there, as it does for a bare name, which the
-// code may join to any directory. A pattern (or an extension alone, such as ".md") reads every markdown file in its
-// directory or, without one, in the whole module.
+// repository's root). A test runs in its package's directory, so a path in a test resolves from there, or from the
+// root through a helper; code that is not a test runs wherever its caller does, so only the file name counts there,
+// as it does for a bare name, which the code may join to any directory. A pattern (or an extension alone, such as
+// ".md") reads every markdown file in its directory or, without one, in the whole module; outside a test, in the
+// whole repository.
 func mayRead(file, module, ref, doc string, test bool) bool {
 	dir, name := path.Dir(file), path.Base(ref)
 	if strings.ContainsAny(name, "*?[%{") || strings.HasPrefix(name, ".") {
 		scope := module
-		if strings.Contains(ref, "/") {
+		switch {
+		case !test:
+			scope = "."
+		case strings.Contains(ref, "/"):
 			scope = path.Join(dir, path.Dir(ref))
 		}
 		return scope == "." || strings.HasPrefix(doc, scope+"/")
@@ -152,7 +177,7 @@ func mayRead(file, module, ref, doc string, test bool) bool {
 	if !test || !strings.Contains(ref, "/") {
 		return strings.EqualFold(name, path.Base(doc))
 	}
-	return path.Join(dir, ref) == doc
+	return path.Join(dir, ref) == doc || path.Clean(ref) == doc
 }
 
 func TestMayRead(t *testing.T) {
@@ -176,7 +201,10 @@ func TestMayRead(t *testing.T) {
 		{"examples/mp/l_test.go", "examples/mp", "../*.md", "examples/README.md", true, true},
 		{"examples/mp/l_test.go", "examples/mp", "../*.md", "docs/SPEC.md", true, false},
 		{"cmd/v/m.go", "cmd/v", "%s.md", "cmd/v/docs/x.md", false, true},
-		{"cmd/v/m.go", "cmd/v", "%s.md", "DOCS.md", false, false},
+		{"cmd/v/m.go", "cmd/v", "%s.md", "DOCS.md", false, true},
+		{"cmd/v/m.go", "cmd/v", "docs/*.md", "docs/SPEC.md", false, true},
+		{"cmd/v/m_test.go", "cmd/v", "%s.md", "DOCS.md", true, false},
+		{"internal/it/x_test.go", "internal/it", "docs/SPEC.md", "docs/SPEC.md", true, true},
 		{"cmd/v/m_test.go", "cmd/v", "../../docs/*.md", "docs/SPEC.md", true, true},
 		{"a.go", ".", "*.md", "docs/design/cross-package.md", false, true},
 	} {
@@ -200,5 +228,36 @@ func TestMarkdownRefs(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("markdownRefs = %q, want %q", got, want)
+	}
+}
+
+// The scan flags what an engine job may read, and nothing that only ci.yml runs.
+func TestDocsOnlyScan(t *testing.T) {
+	t.Parallel()
+	docs := []string{"DOCS.md", "docs/SPEC.md"}
+	src := func(lit string) []byte { return []byte("package p\n\nconst f = " + strconv.Quote(lit) + "\n") }
+	for _, c := range []struct {
+		file, module, lit string
+		runs              bool
+		reads             int
+	}{
+		{"x_test.go", ".", "docs/SPEC.md", false, 0},
+		{"genrt/x.go", ".", "docs/*.md", true, 2},
+		{"internal/it/x_test.go", "internal/it", "../../docs/SPEC.md", true, 1},
+		{"internal/it/x_test.go", "internal/it", "docs/SPEC.md", true, 1},
+		{"internal/it/x_test.go", "internal/it", "../../README.md", true, 0},
+		{"wire/w/x.go", "wire/w", "see DOCS.md", true, 0},
+	} {
+		reads, runs, err := goFileReads(c.file, c.module, src(c.lit), docs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runs != c.runs || len(reads) != c.reads {
+			t.Errorf("%s (%s) with %q: runs %v, reads %q; want %v, %d", c.file, c.module, c.lit, runs, reads, c.runs,
+				c.reads)
+		}
+	}
+	if got := mentions("cd x && go test ./... # see docs/SPEC.md", docs); !slices.Equal(got, []string{"docs/SPEC.md"}) {
+		t.Errorf("mentions = %q, want docs/SPEC.md", got)
 	}
 }

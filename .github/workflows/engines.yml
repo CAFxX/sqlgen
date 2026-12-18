@@ -2,10 +2,12 @@ name: engines
 
 # The suites that need a real engine, apart from ci.yml (the hermetic suites, gofmt and vet, the generated code, the
 # documentation's checks) only so that a pull request that changes nothing they read can skip them (below). Every
-# push to main runs them, and ci.yml's notes on the cache and the time budgets hold here too.
+# push to main runs them (and so does a manual run, of any branch), and ci.yml's notes on the cache and the time
+# budgets hold here too.
 on:
   push:
     branches: [main]
+  workflow_dispatch:
   # A pull request that changes only these files runs ci.yml alone, which checks them. They are files that no test
   # or step of this workflow reads (internal/repolint's TestDocsOnlyPathsAreReadByNoEngineJob checks it), named one by
   # one: a new file counts as code until it is added here. (README.md is not one: internal/integration checks its

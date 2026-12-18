@@ -704,16 +704,26 @@ func TestCIGoCacheScript(t *testing.T) {
 	if out, code := run(); code != 1 || !strings.Contains(out, "usage") {
 		t.Errorf("no argument: exit %d, %q; want 1 and the usage", code, out)
 	}
-	restored := []string{
-		"gocache/00/used-a", "gocache/00/unused-a", "gocache/00/unused-d",
-		"mod/ex.com/m@v1/x.go", "mod/cache/download/ex.com/m/@v/v1.zip", "mod/cache/download/ex.com/m/@v/v1.ziphash",
-		"mod/cache/download/ex.com/m/@v/v1.mod",
-	}
-	// as the restore leaves them: dated as they were saved, by a run of main minutes before, often
-	saved := time.Now().Add(-10 * time.Minute)
 	if err := os.Mkdir(temp, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if out, code := run("trim"); code == 0 || !strings.Contains(out, "mark") {
+		t.Errorf("trim before mark: exit %d, %q; want a failure that says to mark", code, out)
+	}
+	if out, code := run("mark"); code != 0 { // a cold cache: no build cache yet
+		t.Fatalf("mark with no build cache: exit %d: %s", code, out)
+	}
+	// Entries are GOCACHE/xx/<hash>-a or -d; a -d of `go run` is the directory of the executable, which Go dates
+	// when it uses it (markUsed in Go's cmd/go/internal/cache). GOCACHE's own files sit at its top.
+	restored := []string{
+		"gocache/README", "gocache/trim.txt", "gocache/00/used-a", "gocache/00/unused-a", "gocache/00/unused-d",
+		"gocache/01/used-d/prog", "gocache/01/unused-d/prog",
+		"mod/ex.com/m@v1/x.go", "mod/cache/download/ex.com/m/@v/v1.zip", "mod/cache/download/ex.com/m/@v/v1.ziphash",
+		"mod/cache/download/ex.com/m/@v/v1.mod",
+	}
+	entries := []string{"00/used-a", "00/unused-a", "00/unused-d", "01/used-d", "01/unused-d"}
+	// as the restore leaves them: dated as they were saved, by a run of main minutes before, often
+	saved := time.Now().Add(-10 * time.Minute)
 	for _, f := range restored {
 		p := filepath.Join(dir, f)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -722,21 +732,20 @@ func TestCIGoCacheScript(t *testing.T) {
 		if err := os.WriteFile(p, []byte(f), 0o444); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(p, saved, saved); err != nil {
+	}
+	for _, f := range append(restored, "gocache/01/used-d", "gocache/01/unused-d") {
+		if err := os.Chtimes(filepath.Join(dir, f), saved, saved); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if out, code := run("trim"); code == 0 || !strings.Contains(out, "mark") {
-		t.Errorf("trim before mark: exit %d, %q; want a failure that says to mark", code, out)
 	}
 	if out, code := run("mark"); code != 0 {
 		t.Fatalf("mark: exit %d: %s", code, out)
 	}
 	// Go dates an entry it uses to the present only if it is dated over an hour back (mtimeInterval in Go's
 	// cmd/go/internal/cache), so every entry must be by now.
-	for _, f := range restored[:3] {
-		if info, err := os.Stat(filepath.Join(dir, f)); err != nil || time.Since(info.ModTime()) <= time.Hour {
-			t.Errorf("after mark, %s is not dated over an hour back: %v", f, err)
+	for _, e := range entries {
+		if info, err := os.Stat(filepath.Join(gocache, e)); err != nil || time.Since(info.ModTime()) <= time.Hour {
+			t.Errorf("after mark, %s is not dated over an hour back: %v", e, err)
 		}
 	}
 	// The note is dated back so that what the job does next is newer than it however coarse the clock.
@@ -744,10 +753,12 @@ func TestCIGoCacheScript(t *testing.T) {
 	if err := os.Chtimes(note, time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	// the job: Go uses an entry (dating it to the present) and writes one
+	// the job: Go uses an entry and an executable (dating them to the present) and writes an entry
 	now := time.Now()
-	if err := os.Chtimes(filepath.Join(gocache, "00/used-a"), now, now); err != nil {
-		t.Fatal(err)
+	for _, e := range []string{"00/used-a", "01/used-d"} {
+		if err := os.Chtimes(filepath.Join(gocache, e), now, now); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(gocache, "00/new-o"), nil, 0o644); err != nil {
 		t.Fatal(err)
@@ -756,8 +767,8 @@ func TestCIGoCacheScript(t *testing.T) {
 		t.Fatalf("trim: exit %d: %s", code, out)
 	}
 	want := []string{
-		"gocache/00/new-o", "gocache/00/used-a", "mod/cache/download/ex.com/m/@v/v1.mod",
-		"mod/cache/download/ex.com/m/@v/v1.ziphash", "mod/ex.com/m@v1/x.go",
+		"gocache/00/new-o", "gocache/00/used-a", "gocache/01/used-d/prog", "gocache/README", "gocache/trim.txt",
+		"mod/cache/download/ex.com/m/@v/v1.mod", "mod/cache/download/ex.com/m/@v/v1.ziphash", "mod/ex.com/m@v1/x.go",
 	}
 	var got []string
 	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
