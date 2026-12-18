@@ -1,4 +1,5 @@
-# Time budgets of the jobs of ci.yml in seconds, from the job's clock (after the checkout) to its last test step;
+# Time budgets of the jobs of ci.yml and engines.yml in seconds,
+# from the job's clock (after the checkout) to its last test step;
 # scripts/ci-budget.sh fails a job that exceeds its budget (and only warns when there was no build cache). A budget is
 # 1.6 times the longest recorded duration (rounded up to 10 s), and no less than two minutes, so that a slow runner or
 # image pull does not trip it, while a suite that starts running serially again does (the jobs of PostgreSQL 18, kept

@@ -1,6 +1,6 @@
 # sqlgen
 
-[![ci](https://github.com/CAFxX/sqlgen/actions/workflows/ci.yml/badge.svg)](https://github.com/CAFxX/sqlgen/actions/workflows/ci.yml)
+[![ci](https://github.com/CAFxX/sqlgen/actions/workflows/ci.yml/badge.svg)](https://github.com/CAFxX/sqlgen/actions/workflows/ci.yml) [![engines](https://github.com/CAFxX/sqlgen/actions/workflows/engines.yml/badge.svg)](https://github.com/CAFxX/sqlgen/actions/workflows/engines.yml)
 
 `sqlgen` compiles a `sqlgen.yaml` file of annotated SQL into strongly typed, idiomatic Go code on top of
 `database/sql`, backed by a small zero-reflection runtime.

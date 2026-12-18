@@ -61,17 +61,35 @@ type ciJob struct {
 
 type ciStep struct{ Name, ID, Run, Uses, If string }
 
+// ciWorkflows are the workflows that run on every push: the hermetic suites and the engines'.
+var ciWorkflows = []string{".github/workflows/ci.yml", ".github/workflows/engines.yml"}
+
+// readCI returns the jobs of every workflow of ciWorkflows, as one workflow.
 func readCI(t *testing.T) ciWorkflow {
 	t.Helper()
-	raw, err := os.ReadFile(".github/workflows/ci.yml")
+	all := ciWorkflow{Jobs: map[string]ciJob{}}
+	for _, file := range ciWorkflows {
+		var w ciWorkflow
+		if err := yaml.Unmarshal(readFile(t, file), &w); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		for name, job := range w.Jobs {
+			if _, twice := all.Jobs[name]; twice {
+				t.Fatalf("%s: job %s is also a job of another workflow", file, name)
+			}
+			all.Jobs[name] = job
+		}
+	}
+	return all
+}
+
+func readFile(t *testing.T, file string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var w ciWorkflow
-	if err := yaml.Unmarshal(raw, &w); err != nil {
-		t.Fatal(err)
-	}
-	return w
+	return raw
 }
 
 // engines returns the engines of a job's matrix, in either of its lists.
@@ -329,8 +347,8 @@ func TestRaceJobRunsEveryHermeticSuite(t *testing.T) {
 	}
 }
 
-// Every job of ci.yml times itself against a recorded budget, and every budget belongs to a job. What is measured is
-// what scripts/ci-budgets.txt defines: from the job's clock to its last test step.
+// Every job of ciWorkflows times itself against a recorded budget, and every budget belongs to a job. What is
+// measured is what scripts/ci-budgets.txt defines: from the job's clock to its last test step.
 func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(budgetsFile)
@@ -339,7 +357,7 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	}
 	const definition = "from the job's clock (after the checkout) to its last test step"
 	if !strings.Contains(string(raw), definition) {
-		t.Errorf("%s no longer says a budget is measured %q: change what ci.yml measures, and this test, with it",
+		t.Errorf("%s no longer says a budget is measured %q: change what the workflows measure, and this test, with it",
 			budgetsFile, definition)
 	}
 	var jobs []string
@@ -374,7 +392,7 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	}
 	for j := range budgets {
 		if !slices.Contains(jobs, j) {
-			t.Errorf("%s: %s is not a job of ci.yml", budgetsFile, j)
+			t.Errorf("%s: %s is not a job of %s", budgetsFile, j, ciWorkflows)
 		}
 	}
 }
@@ -418,7 +436,7 @@ func checkBudgetSteps(t *testing.T, name, label string, job ciJob) {
 func TestCIBudgetScript(t *testing.T) {
 	t.Parallel()
 	if info, err := os.Stat("scripts/ci-budget.sh"); err != nil || info.Mode()&0o100 == 0 {
-		t.Fatalf("ci.yml runs scripts/ci-budget.sh directly, so it must be an executable file: %v", err)
+		t.Fatalf("the workflows run scripts/ci-budget.sh directly, so it must be an executable file: %v", err)
 	}
 	budgets := filepath.Join(t.TempDir(), "budgets.txt")
 	if err := os.WriteFile(budgets, []byte("# job seconds\nquick 1000 # recorded 1\nslow 5\n"), 0o600); err != nil {
@@ -508,7 +526,7 @@ func TestCIBudgetScript(t *testing.T) {
 func TestCIEnginesScript(t *testing.T) {
 	t.Parallel()
 	if info, err := os.Stat("scripts/ci-engines.sh"); err != nil || info.Mode()&0o100 == 0 {
-		t.Fatalf("ci.yml runs scripts/ci-engines.sh directly, so it must be an executable file: %v", err)
+		t.Fatalf("engines.yml runs scripts/ci-engines.sh directly, so it must be an executable file: %v", err)
 	}
 	for _, tool := range []string{"setsid", "mkfifo"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -656,5 +674,119 @@ func TestMarketplacePartsPartitionItsPackages(t *testing.T) {
 	slices.Sort(union)
 	if all := list(""); !slices.Equal(union, slices.Sorted(slices.Values(all))) {
 		t.Errorf("the parts list %v, want every package once: %v", union, all)
+	}
+}
+
+// cache.sh trim keeps of the restored caches what the next run needs: the build cache entries Go used or wrote (Go
+// dates them to the present, cache.sh mark having dated them back), and the modules but their zips.
+func TestCIGoCacheScript(t *testing.T) {
+	t.Parallel()
+	script, err := filepath.Abs(".github/actions/go/cache.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(script); err != nil || info.Mode()&0o100 == 0 {
+		t.Fatalf("action.yml and ci.yml run %s directly, so it must be an executable file: %v", script, err)
+	}
+	dir := t.TempDir()
+	gocache, modcache, temp := filepath.Join(dir, "gocache"), filepath.Join(dir, "mod"), filepath.Join(dir, "tmp")
+	run := func(args ...string) (string, int) {
+		cmd := exec.Command(script, args...)
+		cmd.Env = append(os.Environ(), "GOCACHE="+gocache, "GOMODCACHE="+modcache, "RUNNER_TEMP="+temp)
+		out, err := cmd.CombinedOutput()
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return string(out), exitErr.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return string(out), 0
+	}
+	if out, code := run(); code != 1 || !strings.Contains(out, "usage") {
+		t.Errorf("no argument: exit %d, %q; want 1 and the usage", code, out)
+	}
+	if err := os.Mkdir(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run("trim"); code == 0 || !strings.Contains(out, "mark") {
+		t.Errorf("trim before mark: exit %d, %q; want a failure that says to mark", code, out)
+	}
+	if out, code := run("mark"); code != 0 { // a cold cache: no build cache yet
+		t.Fatalf("mark with no build cache: exit %d: %s", code, out)
+	}
+	// Entries are GOCACHE/xx/<hash>-a or -d; a -d of `go run` is the directory of the executable, which Go dates
+	// when it uses it (markUsed in Go's cmd/go/internal/cache). GOCACHE's own files sit at its top.
+	restored := []string{
+		"gocache/README", "gocache/trim.txt", "gocache/00/used-a", "gocache/00/unused-a", "gocache/00/unused-d",
+		"gocache/01/used-d/prog", "gocache/01/unused-d/prog",
+		"mod/ex.com/m@v1/x.go", "mod/cache/download/ex.com/m/@v/v1.zip", "mod/cache/download/ex.com/m/@v/v1.ziphash",
+		"mod/cache/download/ex.com/m/@v/v1.mod",
+	}
+	entries := []string{"00/used-a", "00/unused-a", "00/unused-d", "01/used-d", "01/unused-d"}
+	// as the restore leaves them: dated as they were saved, by a run of main minutes before, often
+	saved := time.Now().Add(-10 * time.Minute)
+	for _, f := range restored {
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(f), 0o444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range append(restored, "gocache/01/used-d", "gocache/01/unused-d") {
+		if err := os.Chtimes(filepath.Join(dir, f), saved, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, code := run("mark"); code != 0 {
+		t.Fatalf("mark: exit %d: %s", code, out)
+	}
+	// Go dates an entry it uses to the present only if it is dated over an hour back (mtimeInterval in Go's
+	// cmd/go/internal/cache), so every entry must be by now.
+	for _, e := range entries {
+		if info, err := os.Stat(filepath.Join(gocache, e)); err != nil || time.Since(info.ModTime()) <= time.Hour {
+			t.Errorf("after mark, %s is not dated over an hour back: %v", e, err)
+		}
+	}
+	// The note is dated back so that what the job does next is newer than it however coarse the clock.
+	note := filepath.Join(temp, "go-cache-restored")
+	if err := os.Chtimes(note, time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// the job: Go uses an entry and an executable (dating them to the present) and writes an entry
+	now := time.Now()
+	for _, e := range []string{"00/used-a", "01/used-d"} {
+		if err := os.Chtimes(filepath.Join(gocache, e), now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(gocache, "00/new-o"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run("trim"); code != 0 {
+		t.Fatalf("trim: exit %d: %s", code, out)
+	}
+	want := []string{
+		"gocache/00/new-o", "gocache/00/used-a", "gocache/01/used-d/prog", "gocache/README", "gocache/trim.txt",
+		"mod/cache/download/ex.com/m/@v/v1.mod", "mod/cache/download/ex.com/m/@v/v1.ziphash", "mod/ex.com/m@v1/x.go",
+	}
+	var got []string
+	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !strings.HasPrefix(p, temp) {
+			rel, _ := filepath.Rel(dir, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("after trim: %q\nwant %q", got, want)
+	}
+	// an executable's entry goes whole: an empty one is an invalid entry to Go
+	if _, err := os.Stat(filepath.Join(gocache, "01/unused-d")); !os.IsNotExist(err) {
+		t.Errorf("after trim, the unused executable's entry is still there: %v", err)
 	}
 }

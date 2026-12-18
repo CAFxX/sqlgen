@@ -53,6 +53,17 @@ func TestTopLevelTestsAreParallelOrSayWhyNot(t *testing.T) {
 // its content.
 func forEachTestFile(t *testing.T, fn func(path, module string, src []byte)) {
 	t.Helper()
+	forEachGoFile(t, func(path, module string, src []byte) {
+		if strings.HasSuffix(path, "_test.go") {
+			fn(path, module, src)
+		}
+	})
+}
+
+// forEachGoFile calls fn, in turn, with every Go file of every module (testModules) but testdata's, its module and
+// its content.
+func forEachGoFile(t *testing.T, fn func(path, module string, src []byte)) {
+	t.Helper()
 	var walk func(dir, module string)
 	walk = func(dir, module string) {
 		entries, err := os.ReadDir(dir)
@@ -71,7 +82,7 @@ func forEachTestFile(t *testing.T, fn func(path, module string, src []byte)) {
 			case strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata":
 			case e.IsDir():
 				walk(path, module)
-			case strings.HasSuffix(name, "_test.go"):
+			case strings.HasSuffix(name, ".go"):
 				src, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
