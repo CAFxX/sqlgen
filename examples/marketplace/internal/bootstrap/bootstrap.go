@@ -74,13 +74,17 @@ func Migrate(ctx context.Context, ownerURL string) error {
 // Passwords of the three database roles.
 type Passwords struct{ Owner, App, Operator string }
 
-// ProvisionRoles creates the three database roles when they do not exist. admin is a superuser (or
-// a role that can create roles), through pgx's database/sql driver (the queries name pgx's
-// QueryExecMode): roles are cluster-wide, so this is provisioning, not a migration.
+// ProvisionRoles creates the three database roles when they do not exist, and checks the roles
+// that do: each must have exactly the attributes the design needs (login, no superuser, no
+// CREATEROLE, CREATEDB or REPLICATION, and BYPASSRLS only for the control plane), or provisioning
+// fails with a *RoleAttributeError for each that differs, and creates nothing: it never alters a
+// role it did not create. admin is a superuser (or a role that can create roles), through pgx's
+// database/sql driver (the queries name pgx's QueryExecMode): roles are cluster-wide, so this is
+// provisioning, not a migration.
 // It is safe to run repeatedly, and concurrently with admin connections to the same database (the
 // lock that serialises provisioners is the database's); existing roles keep their password. When
-// every role exists it costs one round trip on a new connection (nothing is prepared first). An
-// empty password is refused: PostgreSQL would make a role without one.
+// every role exists as it should it costs one round trip on a new connection (nothing is prepared
+// first). An empty password is refused: PostgreSQL would make a role without one.
 func ProvisionRoles(ctx context.Context, admin *sql.DB, pw Passwords) error {
 	if pw.Owner == "" || pw.App == "" || pw.Operator == "" {
 		return errors.New("bootstrap: a role without a password")
@@ -90,6 +94,18 @@ func ProvisionRoles(ctx context.Context, admin *sql.DB, pw Passwords) error {
 		{platform.RoleApp, pw.App, false},
 		{platform.RoleOperator, pw.Operator, true},
 	})
+}
+
+// RoleAttributeError reports an existing role whose attribute is not the one the design needs:
+// Have and Want are the attribute as PostgreSQL spells it (SUPERUSER and NOSUPERUSER). A role with
+// more power than the application needs is a wall that is not there (BYPASSRLS ends the tenants'
+// isolation by row-level security), so provisioning refuses it instead of reporting it provisioned.
+type RoleAttributeError struct{ Role, Have, Want string }
+
+func (e *RoleAttributeError) Error() string {
+	return fmt.Sprintf("bootstrap: role %q is %s, the marketplace needs it %s (an existing role "+
+		"is never altered: fix it with ALTER ROLE, or drop it and provision again)", e.Role,
+		e.Have, e.Want)
 }
 
 // role is a login role to provision: its name, its password and whether it bypasses row-level
@@ -102,26 +118,41 @@ type role struct {
 // rolesLock serialises provisioners that found roles missing.
 const rolesLock int64 = 0x6d6b74_726f6c
 
-// missingRoles is the DDL that creates the roles of the arrays that do not exist, one statement a
-// row: the database decides which are missing, and quotes the names and the passwords (role DDL
-// takes no placeholders).
-const missingRoles = `
-SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER %s PASSWORD %L', r.name,
-              CASE WHEN r.bypass THEN 'BYPASSRLS' ELSE 'NOBYPASSRLS' END, r.password)
+// inspection is the one question provisioning asks, of the roles of the arrays: a row for each that
+// does not exist, with the DDL that creates it (role DDL takes no placeholders, so the database
+// quotes the names and the passwords), and a row for each attribute of an existing role that is not
+// the one the design needs, as the attribute it has and the one it should have. The database
+// decides both, so that provisioning a database whose roles are right is this one query.
+const inspection = `
+SELECT r.name,
+       CASE WHEN p.oid IS NULL THEN format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEROLE
+              NOCREATEDB NOREPLICATION %s PASSWORD %L', r.name,
+              CASE WHEN r.bypass THEN 'BYPASSRLS' ELSE 'NOBYPASSRLS' END, r.password) END,
+       CASE WHEN a.have THEN '' ELSE 'NO' END || a.attr,
+       CASE WHEN a.want THEN '' ELSE 'NO' END || a.attr
 FROM unnest($1::text[], $2::text[], $3::bool[]) WITH ORDINALITY AS r(name, password, bypass, n)
-WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = r.name)
-ORDER BY r.n`
+LEFT JOIN pg_roles p ON p.rolname = r.name
+LEFT JOIN LATERAL (VALUES (1, 'LOGIN', p.rolcanlogin, true),
+                          (2, 'SUPERUSER', p.rolsuper, false),
+                          (3, 'CREATEROLE', p.rolcreaterole, false),
+                          (4, 'CREATEDB', p.rolcreatedb, false),
+                          (5, 'REPLICATION', p.rolreplication, false),
+                          (6, 'BYPASSRLS', p.rolbypassrls, r.bypass)) AS a(ord, attr, have, want)
+       ON a.have <> a.want
+WHERE p.oid IS NULL OR a.attr IS NOT NULL
+ORDER BY r.n, a.ord`
 
-// provision creates the roles that do not exist. The first question needs no lock: a role, once
-// there, stays. When some are missing it asks again under a lock, so that of two provisioners one
-// creates them and the other finds them.
+// provision creates the roles that do not exist, and refuses those that are not as the design
+// needs. The first question needs no lock: a role, once there, stays. When some are missing it asks
+// again under a lock, so that of two provisioners one creates them and the other finds them (and
+// checks them as the other created them).
 func provision(ctx context.Context, admin *sql.DB, roles []role) error {
 	conn, err := admin.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	if ddl, err := creations(ctx, conn, roles); err != nil || len(ddl) == 0 {
+	if ddl, err := inspect(ctx, conn, roles); err != nil || len(ddl) == 0 {
 		return err
 	}
 	// statements without arguments go as simple queries: one round trip, nothing prepared
@@ -131,7 +162,7 @@ func provision(ctx context.Context, admin *sql.DB, roles []role) error {
 	}
 	defer conn.ExecContext(context.WithoutCancel(ctx),
 		fmt.Sprintf("SELECT pg_advisory_unlock(%d)", rolesLock))
-	ddl, err := creations(ctx, conn, roles)
+	ddl, err := inspect(ctx, conn, roles)
 	if err != nil || len(ddl) == 0 {
 		return err
 	}
@@ -142,26 +173,36 @@ func provision(ctx context.Context, admin *sql.DB, roles []role) error {
 	return nil
 }
 
-// creations returns the DDL of missingRoles for roles.
-func creations(ctx context.Context, conn *sql.Conn, roles []role) ([]string, error) {
+// inspect asks inspection about roles: the DDL of those to create, or the error that joins a
+// *RoleAttributeError for each attribute that is not as the design needs (nothing is created then).
+func inspect(ctx context.Context, conn *sql.Conn, roles []role) ([]string, error) {
 	names, passwords, bypass := make([]string, len(roles)), make([]string, len(roles)),
 		make([]bool, len(roles))
 	for i, r := range roles {
 		names[i], passwords[i], bypass[i] = r.name, r.password, r.bypassRLS
 	}
-	rows, err := conn.QueryContext(ctx, missingRoles, pgx.QueryExecModeExec, names, passwords,
+	rows, err := conn.QueryContext(ctx, inspection, pgx.QueryExecModeExec, names, passwords,
 		bypass)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var ddl []string
+	var wrong []error
 	for rows.Next() {
-		var stmt string
-		if err := rows.Scan(&stmt); err != nil {
+		var name string
+		var create, have, want sql.NullString
+		if err := rows.Scan(&name, &create, &have, &want); err != nil {
 			return nil, err
 		}
-		ddl = append(ddl, stmt)
+		if create.Valid {
+			ddl = append(ddl, create.String)
+		} else {
+			wrong = append(wrong, &RoleAttributeError{name, have.String, want.String})
+		}
 	}
-	return ddl, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return ddl, errors.Join(wrong...)
 }

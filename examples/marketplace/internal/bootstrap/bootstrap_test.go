@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -403,7 +404,7 @@ func TestProvisioningCreatesTheMissingRoles(t *testing.T) {
 	super := d.OpenSuperuser(t)
 	names := scratchRoles(t, super, "kept", "plain", `odd "Name"; --`, "counted")
 	kept, plain, odd, counted := names[0], names[1], names[2], names[3]
-	createRole(t, super, kept, "kept password")
+	createRole(t, super, kept, "kept password", "")
 	if err := bootstrap.Provision(ctx, super, []bootstrap.Role{
 		bootstrap.NewRole(kept, "new password", false),
 		bootstrap.NewRole(plain, `it's a \ password`, false),
@@ -444,10 +445,150 @@ func TestProvisioningCreatesTheMissingRoles(t *testing.T) {
 	}
 }
 
+// The attributes provisioning checks, in the order it reports them. The design needs each unset
+// but LOGIN, and BYPASSRLS for the control plane only.
+var roleAttributes = []string{"LOGIN", "SUPERUSER", "CREATEROLE", "CREATEDB", "REPLICATION",
+	"BYPASSRLS"}
+
+// attributeWord is how PostgreSQL spells the attribute set or not.
+func attributeWord(attribute string, set bool) string {
+	if set {
+		return attribute
+	}
+	return "NO" + attribute
+}
+
+// refusal is the error of a role that has the attribute set, or not, where the design needs the
+// opposite.
+func refusal(role, attribute string, has bool) bootstrap.RoleAttributeError {
+	return bootstrap.RoleAttributeError{Role: role, Have: attributeWord(attribute, has),
+		Want: attributeWord(attribute, !has)}
+}
+
+// refusals is the attributes err refuses, in order: nil for no error, and a failure for any error
+// that is not made of them.
+func refusals(t *testing.T, err error) []bootstrap.RoleAttributeError {
+	t.Helper()
+	if err == nil {
+		return nil
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		t.Fatalf("not an error of attributes: %v", err)
+	}
+	var out []bootstrap.RoleAttributeError
+	for _, e := range joined.Unwrap() {
+		var attr *bootstrap.RoleAttributeError
+		if !errors.As(e, &attr) {
+			t.Fatalf("not an error of an attribute: %v", e)
+		}
+		out = append(out, *attr)
+	}
+	return out
+}
+
+// An existing role is accepted exactly when each attribute is what the design needs, whatever its
+// password: every combination of attributes that differ, for a role that must bypass row-level
+// security and for one that must not, fails with an error for each, naming the role and the
+// attribute as it is and as it should be. A failure creates nothing (a missing role next to the
+// bad one stays missing) and leaves the role as it found it: provisioning never alters a role it
+// did not create. Without a difference the missing role is created.
+func TestProvisioningRefusesAnExistingRoleWithOtherAttributes(t *testing.T) {
+	t.Parallel()
+	d := testpg.Get(t)
+	ctx := context.Background()
+	super := d.OpenSuperuser(t)
+	names := scratchRoles(t, super, "existing", "missing")
+	existing, missing := pgx.Identifier{names[0]}.Sanitize(), pgx.Identifier{names[1]}.Sanitize()
+	createRole(t, super, names[0], "pw", "")
+	state := `SELECT format('%s %s %s %s %s %s', rolcanlogin, rolsuper, rolcreaterole,
+		rolcreatedb, rolreplication, rolbypassrls) FROM pg_roles
+		WHERE rolname = ` + quoted(names[0])
+	created := `SELECT count(*)::text FROM pg_roles WHERE rolname = ` + quoted(names[1])
+	for _, bypass := range []bool{false, true} {
+		right := []bool{true, false, false, false, false, bypass}
+		for flips := range 1 << len(roleAttributes) {
+			var alter strings.Builder
+			var want []bootstrap.RoleAttributeError
+			for i, attribute := range roleAttributes {
+				has := right[i] != (flips&(1<<i) != 0)
+				alter.WriteString(" " + attributeWord(attribute, has))
+				if has != right[i] {
+					want = append(want, refusal(names[0], attribute, has))
+				}
+			}
+			for _, ddl := range []string{"ALTER ROLE " + existing + alter.String(),
+				"DROP ROLE IF EXISTS " + missing} {
+				if _, err := super.ExecContext(ctx, ddl); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := column(t, super, state)
+			err := bootstrap.Provision(ctx, super, []bootstrap.Role{
+				bootstrap.NewRole(names[0], "other", bypass),
+				bootstrap.NewRole(names[1], "pw", false)})
+			what := fmt.Sprintf("role%s (bypass %v)", alter.String(), bypass)
+			if got := refusals(t, err); !slices.Equal(got, want) {
+				t.Errorf("%s: refused %v, want %v", what, got, want)
+			}
+			if after := column(t, super, state); !slices.Equal(after, before) {
+				t.Errorf("%s: provisioning altered it: %q, was %q", what, after, before)
+			}
+			if made := column(t, super, created)[0] == "1"; made != (len(want) == 0) {
+				t.Errorf("%s: the missing role is created: %v, %d refused", what, made, len(want))
+			}
+		}
+	}
+}
+
+// The error says which role, which attribute it has, which it needs, and what to do about it.
+func TestARefusalNamesTheRoleAndTheAttribute(t *testing.T) {
+	t.Parallel()
+	err := &bootstrap.RoleAttributeError{Role: "marketplace_app", Have: "BYPASSRLS",
+		Want: "NOBYPASSRLS"}
+	for _, want := range []string{`"marketplace_app"`, "BYPASSRLS", "NOBYPASSRLS", "ALTER ROLE"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q does not say %q", err, want)
+		}
+	}
+}
+
 // Of two provisioners that find a role missing, the one that waited for the other's lock finds it
-// created when it asks again, and leaves it as the other created it.
+// created when it asks again, leaves it as the other created it, and refuses it when the other
+// created it with more power than the design allows.
 func TestOfTwoProvisionersOneCreatesTheRole(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name, theirs string
+		refused      []string // the attributes of theirs that provisioning refuses
+	}{
+		{"as wanted", "", nil},
+		{"with more power", "BYPASSRLS CREATEDB", []string{"CREATEDB", "BYPASSRLS"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raced, trips, err := provisionWhileAnotherCreates(t, tc.theirs)
+			var want []bootstrap.RoleAttributeError
+			for _, attribute := range tc.refused {
+				want = append(want, refusal(raced, attribute, true))
+			}
+			if !slices.Equal(refusals(t, err), want) {
+				t.Errorf("the provisioner that waited: %v, want %v refused", err, want)
+			}
+			if trips != 4 {
+				t.Errorf("the provisioner that waited: %d round trips, want 4 (ask, lock, ask,"+
+					" unlock)", trips)
+			}
+		})
+	}
+}
+
+// provisionWhileAnotherCreates runs a provisioner of a role that is missing, which waits for the
+// lock another provisioner holds, while the other creates the role as theirs (CREATE ROLE's
+// attributes) and lets go. It returns the role, the provisioner's round trips and what it returned;
+// the role the other created is as the other created it, and can be logged in as with "theirs".
+func provisionWhileAnotherCreates(t *testing.T, theirs string) (string, int64, error) {
+	t.Helper()
 	d := testpg.Get(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	super := d.OpenSuperuser(t)
@@ -477,20 +618,16 @@ func TestOfTwoProvisionersOneCreatesTheRole(t *testing.T) {
 			[]bootstrap.Role{bootstrap.NewRole(raced, "mine", false)})
 	}()
 	testpg.WaitBlockedOn(t, super, waiting, holder, done)
-	createRole(t, other, raced, "theirs")
+	createRole(t, other, raced, "theirs", theirs)
 	_, err = other.ExecContext(ctx, `SELECT pg_advisory_unlock($1)`, bootstrap.RolesLock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
-		t.Fatalf("the provisioner that waited: %v", err)
+	err = <-done
+	if loginErr := login(ctx, d, raced, "theirs"); loginErr != nil {
+		t.Fatalf("the role is not as the other created it: %v", loginErr)
 	}
-	if n := trips(turns) - before; n != 4 {
-		t.Errorf("the provisioner that waited: %d round trips, want 4 (ask, lock, ask, unlock)", n)
-	}
-	if err := login(ctx, d, raced, "theirs"); err != nil {
-		t.Fatalf("the role is not as the other created it: %v", err)
-	}
+	return raced, trips(turns) - before, err
 }
 
 // trips is what a pool counted so far, the turns that only prepared statements included: a deploy
@@ -518,13 +655,15 @@ func scratchRoles(t *testing.T, super *sql.DB, suffixes ...string) []string {
 	return names
 }
 
-// createRole creates the login role with the password, as another provisioner would.
+// createRole creates the login role with the password and the attributes (CREATE ROLE's words,
+// "BYPASSRLS"), as another provisioner would.
 func createRole(t *testing.T, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, name, password string) {
+}, name, password, attributes string) {
 	t.Helper()
 	if _, err := db.ExecContext(context.Background(), "CREATE ROLE "+
-		pgx.Identifier{name}.Sanitize()+" LOGIN PASSWORD "+quoted(password)); err != nil {
+		pgx.Identifier{name}.Sanitize()+" LOGIN "+attributes+" PASSWORD "+
+		quoted(password)); err != nil {
 		t.Fatal(err)
 	}
 }

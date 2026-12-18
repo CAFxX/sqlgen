@@ -149,14 +149,26 @@ it (an order line cannot point at a listing of another marketplace).
   that finds them all costs one round trip; a missing one is asked again under an advisory lock (the database's:
   concurrent provisioners connect to one database) and created in a second query. That second query exists because
   `CREATE ROLE` has no `IF NOT EXISTS`, and making it conditional in the database would take a `DO` block, code this
-  example does not run. The `tenants.tenants` table has a read policy for the own row and no INSERT policy: only the
+  example does not run. The same query compares the roles that exist with the design (LOGIN; no SUPERUSER,
+  CREATEROLE, CREATEDB or REPLICATION; BYPASSRLS for the operator only), so that an existing role is no longer
+  accepted whatever its attributes: one that differs fails the deploy with a `bootstrap.RoleAttributeError` per
+  attribute (the role, the attribute it has, the one it needs), before anything is created, and is never altered
+  (the deploy did not create it: whoever did decides, with `ALTER ROLE`). Passwords of existing roles are not
+  compared. Memberships are not either (a member of the role that owns the tables has what that role has: the roles
+  are meant to be the deploy's own). The check is **deploy-time only**, by decision: the application has no
+  startup step (`platform.New` wraps a pool and does no I/O), a check at connect would cost one more round trip per
+  process or one more statement in every pipeline, and a role altered after it would pass it anyway. Running
+  `ProvisionRoles` again is the check, at one round trip. The `tenants.tenants` table has a read policy for the own
+  row and no INSERT policy: only the
   control plane creates a marketplace, and only through `app.ProvisionMarketplace`, which writes the tenant and its
   ledger's terms in one transaction (the tenants module does not write the ledger;
   `TestOnlyTheApplicationProvisionsMarketplaces`).
 - Tests: `TestRowLevelSecurity` (no context sees nothing; a tenant sees only its rows; cannot insert, update or delete
   another's; the table owner is bound by FORCE; a tenant cannot provision tenants),
   `TestTenantContextDoesNotLeakAcrossPooledConnections` (one physical connection, scoped transaction, then raw read),
-  `TestEveryTenantTableFollowsTheTenancyRules`.
+  `TestEveryTenantTableFollowsTheTenancyRules`, `TestProvisioningRefusesAnExistingRoleWithOtherAttributes` (every
+  combination of attributes that differ, for a role that bypasses RLS and one that does not),
+  `TestOfTwoProvisionersOneCreatesTheRole` (also for a role the other provisioner created with more power).
 
 ## 5. Data rules
 
