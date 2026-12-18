@@ -1,4 +1,4 @@
-# `sqlgen` User Manual & SQL DSL Cookbook
+# `sqlgen` User Manual & SQL DSL Cookbook (docs-only CI check)
 
 `sqlgen` is a compile-time Go 1.27+ SQL code generator and zero-reflection execution runtime. Write standard SQL in a YAML configuration file (`sqlgen.yaml`) using lightweight inline type annotations (`:type`, `{?Name: ...}`, `[]Tuple(...)`, `sqlgen.Seek`, `sqlgen.Order`, `sqlgen.Query`), and `sqlgen` generates strongly-typed, zero-allocation Go methods for direct execution, batching, `iter.Seq2` streaming, retryable transactions, and single-roundtrip speculative pipelines.
 

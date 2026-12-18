@@ -1,3 +1,4 @@
+<!-- throwaway docs-only CI check -->
 # `sqlgen` — Complete Production Architecture, Ergonomics & Verification Specification (`SPEC.md`)
 
 Note: the spec comes from the spec workshop on https://share.gemini.google/Nm8OXGBJD6LD
