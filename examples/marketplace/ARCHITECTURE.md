@@ -149,14 +149,32 @@ it (an order line cannot point at a listing of another marketplace).
   that finds them all costs one round trip; a missing one is asked again under an advisory lock (the database's:
   concurrent provisioners connect to one database) and created in a second query. That second query exists because
   `CREATE ROLE` has no `IF NOT EXISTS`, and making it conditional in the database would take a `DO` block, code this
-  example does not run. The `tenants.tenants` table has a read policy for the own row and no INSERT policy: only the
+  example does not run. The same query compares the roles that exist with the design, so that an existing role is no
+  longer accepted whatever it is: LOGIN; no SUPERUSER, CREATEROLE, CREATEDB or REPLICATION; BYPASSRLS for the
+  operator only; a member of no role (membership of a role with BYPASSRLS, or of the owner, is the same power one
+  `SET ROLE` away); no default `app.tenant_id` set for the role (`ALTER ROLE ... SET`: every connection would carry
+  a tenant, and the policies would show its rows to a request that names none). One that differs fails the deploy
+  with a `bootstrap.RoleAttributeError` per difference (the role, what it has, what it needs), before anything is
+  created, and is never altered (the deploy did not create it: whoever did decides). Passwords of existing roles
+  are not compared; other settings of a role are not either (`row_security = off` makes a query fail, not bypass).
+  The check is **deploy-time only**, by decision: the application has no startup step (`platform.New` wraps a pool
+  and does no I/O), and a check at connect would cost one more round trip per process or one more statement in every
+  pipeline. What it leaves open: a role altered after the deploy (until the next one: running `ProvisionRoles`
+  again is the check, at one round trip), a default tenant set for the database or the server (`ALTER DATABASE ...
+  SET`, `ALTER SYSTEM`) or by the connection (`PGOPTIONS`), and an application started with the credentials of the
+  wrong role (the operator's, say): nothing a deploy can see. The last is a deployment's configuration;
+  `platform.RequireEveryTenant` guards the opposite mistake, the control plane on the application's role, in the
+  pipelines that need it. The `tenants.tenants` table has a read policy for the own row and no INSERT policy: only the
   control plane creates a marketplace, and only through `app.ProvisionMarketplace`, which writes the tenant and its
   ledger's terms in one transaction (the tenants module does not write the ledger;
   `TestOnlyTheApplicationProvisionsMarketplaces`).
 - Tests: `TestRowLevelSecurity` (no context sees nothing; a tenant sees only its rows; cannot insert, update or delete
   another's; the table owner is bound by FORCE; a tenant cannot provision tenants),
   `TestTenantContextDoesNotLeakAcrossPooledConnections` (one physical connection, scoped transaction, then raw read),
-  `TestEveryTenantTableFollowsTheTenancyRules`.
+  `TestEveryTenantTableFollowsTheTenancyRules`, `TestProvisioningRefusesAnExistingRoleWithOtherAttributes` (every
+  combination of attributes that differ, for a role that bypasses RLS and one that does not),
+  `TestProvisioningRefusesAMembershipAndADefaultTenant`,
+  `TestOfTwoProvisionersOneCreatesTheRole` (also for a role the other provisioner created with more power).
 
 ## 5. Data rules
 
