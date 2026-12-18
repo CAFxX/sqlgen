@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS platform.schema_migrations (
 )`
 
 // Apply runs every pending migration of mods, in order, once the database has said that no
-// migration it applied was edited since. db must connect as the role that owns the schema objects.
+// migration it applied was edited since. db must connect as the role that owns the schema objects,
+// through pgx's database/sql driver (the queries name pgx's QueryExecMode).
 // With nothing pending it costs three round trips on a new connection, however many files there
 // are: the lock with the ledger's DDL, the query that compares the files with the ledger, and the
 // unlock. None of them is prepared first: a deploy is a process of its own, which would prepare

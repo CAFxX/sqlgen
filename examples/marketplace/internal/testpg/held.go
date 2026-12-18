@@ -143,7 +143,7 @@ func pollUntil[T any](tb testing.TB, what string, done <-chan T,
 		}
 		select {
 		case v := <-done:
-			tb.Fatalf("a transaction did not wait for the first (it returned %v)", v)
+			tb.Fatalf("waiting for %s: the waiter returned without waiting (%v)", what, v)
 		case <-time.After(pause):
 		}
 	}

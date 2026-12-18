@@ -75,7 +75,8 @@ func Migrate(ctx context.Context, ownerURL string) error {
 type Passwords struct{ Owner, App, Operator string }
 
 // ProvisionRoles creates the three database roles when they do not exist. admin is a superuser (or
-// a role that can create roles): roles are cluster-wide, so this is provisioning, not a migration.
+// a role that can create roles), through pgx's database/sql driver (the queries name pgx's
+// QueryExecMode): roles are cluster-wide, so this is provisioning, not a migration.
 // It is safe to run repeatedly, and concurrently with admin connections to the same database (the
 // lock that serialises provisioners is the database's); existing roles keep their password. When
 // every role exists it costs one round trip on a new connection (nothing is prepared first). An
