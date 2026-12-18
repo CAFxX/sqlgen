@@ -17,7 +17,6 @@
 package orders
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"embed"
 	"errors"
@@ -294,10 +293,6 @@ func (r Request) fingerprint() []byte {
 	return sum[:]
 }
 
-// PlacedBy reports whether the order was placed for this request (a retry of it), and not for
-// another one under the same key.
-func (r Request) PlacedBy(o Order) bool { return bytes.Equal(o.Fingerprint, r.fingerprint()) }
-
 // Ops is the view of a pipeline for one tenant: every statement it queues carries that tenant's id.
 type Ops struct {
 	pl     *ordersdb.Pipeline
@@ -437,9 +432,14 @@ func (c Checkout) Place() *sqlgen.RowFuture[*int64] {
 	return placed
 }
 
-// PlacedUnder reads the order the buyer placed under the key: no row when there is none.
-func (o Ops) PlacedUnder(buyer int64, key IdempotencyKey) *sqlgen.RowFuture[Order] {
-	return o.pl.PlacedUnder(int64(o.tenant), buyer, key.s)
+// PlacedFor reads the order the buyer placed under the request's key (no row when there is none),
+// and fails the pipeline with ErrKeyReused when it was placed for another request: the database
+// compares the request's fingerprint with the one the order records.
+func (o Ops) PlacedFor(buyer int64, r Request) *sqlgen.RowFuture[Order] {
+	placed := o.pl.PlacedUnder(int64(o.tenant), buyer, r.key.s)
+	o.pl.Runtime().If(ordersdb.PlacedUnderWhere(placed).OtherRequest(r.fingerprint()),
+		func(p *sqlgen.Pipeline) { p.Abort(ErrKeyReused) })
+	return placed
 }
 
 // ---- Orders ----

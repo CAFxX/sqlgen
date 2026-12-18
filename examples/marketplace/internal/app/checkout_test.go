@@ -625,6 +625,24 @@ func TestACheckoutChargesWhatTheBuyerWasShown(t *testing.T) {
 	}
 }
 
+// A key is the buyer's in one marketplace: from another, the order placed under it is not found
+// (the statement names the tenant, and row-level security hides the other's rows), so a request
+// there under the key and the buyer's id is neither a retry nor a reuse of the key, only a
+// checkout of a cart the buyer has not got.
+func TestAKeyIsNotFoundFromAnotherMarketplace(t *testing.T) {
+	t.Parallel()
+	s, elsewhere := newShop(t), newShop(t)
+	buyer := s.Party(t, "buyer")
+	r := request(t, "k", s.put(t, buyer, s.items(t, "Mug", 10, 1000)[0], 1), "", eur(t, 1000))
+	get(s.a.Checkout(ctx, s.Tenant, buyer, r))(t)
+	for _, again := range []orders.Request{r, request(t, "k", 1, "", eur(t, 1))} {
+		_, err := elsewhere.a.Checkout(ctx, elsewhere.Tenant, buyer, again)
+		if got := refused(err); got != orders.CartChanged {
+			t.Errorf("the key of another marketplace: refused %v (%v), want CartChanged", got, err)
+		}
+	}
+}
+
 // Every refusal of a checkout, or of a change of the cart, is typed, costs its round-trip budget,
 // and leaves nothing behind in any module: no order, no event, no hold, no redemption, and the cart
 // as it was. A refusal in the checkout's block is rolled back to its savepoint and the transaction
@@ -858,8 +876,8 @@ func TestTheCartRefusesWhatItCannotHold(t *testing.T) {
 }
 
 // The sequential path (a statement a round trip, savepoints sent one by one) places the same
-// order, answers a retry the same way and refuses the same checkouts as the wire path, the
-// PriceChanged that a statement after the block prices included.
+// order, answers a retry and another request under its key the same way and refuses the same
+// checkouts as the wire path, the PriceChanged that a statement after the block prices included.
 func TestTheSequentialPathChecksOutAsTheWirePathDoes(t *testing.T) {
 	t.Parallel()
 	s := newShop(t)
@@ -873,9 +891,10 @@ func TestTheSequentialPathChecksOutAsTheWirePathDoes(t *testing.T) {
 	if !slices.Equal(wire, sequential) {
 		t.Fatalf("the wire path told\n%v\nthe sequential path\n%v", wire, sequential)
 	}
-	want := []string{"replayed false: 3 lines", "replayed true: 3 lines"}
+	want := []string{"replayed false: 3 lines", "replayed true: 3 lines",
+		fmt.Sprintf("another request: orders.Refusal %d", orders.KeyReused)}
 	if n := len(wire); !strings.HasPrefix(wire[0], want[0]) ||
-		!strings.HasPrefix(wire[1], want[1]) ||
+		!strings.HasPrefix(wire[1], want[1]) || wire[2] != want[2] ||
 		wire[n-3] != fmt.Sprintf("stale: orders.Refusal %d", orders.CartChanged) ||
 		wire[n-2] != fmt.Sprintf("short: inventory.Refusal %d", inventory.OutOfStock) ||
 		wire[n-1] != "repriced: orders: the cart costs another amount than the buyer agreed to: "+
@@ -888,8 +907,9 @@ func TestTheSequentialPathChecksOutAsTheWirePathDoes(t *testing.T) {
 // its own: the tee has stock for the order of each.
 type story struct{ mug, tee, otherMug item }
 
-// tell checks out a cart of two sellers with a coupon, retries it, and is refused three times; it
-// tells what each step answered, without the ids the shop chose.
+// tell checks out a cart of two sellers with a coupon, retries it, sends another request under its
+// key, and is refused three times; it tells what each step answered, without the ids the shop
+// chose.
 func (its story) tell(t *testing.T, s *shop, a *app.App, who string) (story []string) {
 	t.Helper()
 	buyer := s.Party(t, who)
@@ -901,6 +921,9 @@ func (its story) tell(t *testing.T, s *shop, a *app.App, who string) (story []st
 		story = append(story, fmt.Sprintf("replayed %v: %d lines, %d - %d = %d", placed.Replayed,
 			o.LineCount, o.SubtotalMinor, o.DiscountMinor, o.TotalMinor))
 	}
+	_, err := a.Checkout(ctx, s.Tenant, buyer, request(t, "story", rev, "",
+		eur(t, 3*1999+2500+2*1800)))
+	story = append(story, fmt.Sprintf("another request: %T %v", refused(err), refused(err)))
 	page := get(a.Order(ctx, s.Tenant, buyer, get(a.Checkout(ctx, s.Tenant, buyer,
 		r))(t).Order.PublicID))(t)
 	for _, l := range page.Lines {
@@ -923,7 +946,7 @@ func (its story) tell(t *testing.T, s *shop, a *app.App, who string) (story []st
 		story = append(story, fmt.Sprintf("%s: %T %v", c.key, refused(err), refused(err)))
 	}
 	repriced := s.Party(t, who+" repriced")
-	_, err := a.Checkout(ctx, s.Tenant, repriced, request(t, "repriced",
+	_, err = a.Checkout(ctx, s.Tenant, repriced, request(t, "repriced",
 		s.put(t, repriced, its.mug, 1), "", eur(t, 1998)))
 	return append(story, fmt.Sprintf("repriced: %v", err))
 }

@@ -97,8 +97,10 @@ type Placed struct {
 //     suborders, its lines and its first event, and closes the cart, if every line is held and
 //     the total is the request's amount; payments opens the order's payment, for that total in
 //     the currency the buyer agreed to, and enqueues the durable workflow that takes it;
-//  2. orders reads the order placed under the key, payments its payment, and, when there is none,
-//     what the cart costs now (for PriceChanged to say).
+//  2. orders reads the order placed under the key, and fails the transaction with KeyReused when
+//     it was placed for another request (the database compares their fingerprints); payments
+//     reads its payment and, when there is none, orders what the cart costs now (for
+//     PriceChanged to say).
 //
 // The block is where a failure is a business answer, not an error: a retry fails the guard that the
 // key is new, a twin that waited for the first finds the cart checked out, and the read after the
@@ -132,8 +134,6 @@ func (a *App) Checkout(ctx context.Context, tenant platform.TenantID, buyer int6
 		return Placed{}, c.refusal()
 	case err != nil:
 		return Placed{}, err
-	case !r.PlacedBy(o):
-		return Placed{}, orders.ErrKeyReused
 	}
 	payment, err := c.payment.Get()
 	if err != nil {
@@ -183,7 +183,7 @@ func queueCheckout(p *sqlgen.Pipeline, tenant platform.TenantID, buyer int64,
 		pay.Open(placed, r.Due().Currency(), string(placing.Holder()), orders.PaymentWindow)
 		pay.HandOver(placed)
 	})
-	c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
+	c.order = orders.In(p, tenant).PlacedFor(buyer, r)
 	c.payment = payments.In(p, tenant).Of(placed)
 	p.If(c.order.NotFound(), func(p *sqlgen.Pipeline) {
 		c.total = orders.In(p, tenant).CartTotal(buyer, r.Coupon())
