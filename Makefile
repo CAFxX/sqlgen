@@ -111,19 +111,18 @@ test-marketplace-app test-marketplace-slow test-marketplace-rest: test-marketpla
 # Every suite that runs against PostgreSQL 18 (the engine suites and the marketplace's), in the groups that CI runs as
 # the jobs engines-postgres18-<group> (one runner and one server each; the groups are balanced by their duration), and
 # `make test-postgres18` runs all of them at once on one server. A failing suite does not stop the others; make names
-# each one at the end.
-pg18_integration = test-integration
-pg18_integration-pgxwire = test-integration-pgxwire
-pg18_drivers = test-verify test-pgxwire
+# each one at the end. integration: the integration suite on both pools; rest: sqlgen-verify's and pgxwire's own tests
+# and the marketplace's other packages.
+pg18_integration = test-integration test-integration-pgxwire
 pg18_marketplace-app = test-marketplace-app
 pg18_marketplace-slow = test-marketplace-slow
-pg18_marketplace-rest = test-marketplace-rest
+pg18_rest = test-marketplace-rest test-verify test-pgxwire
 pg18 = +$(MAKE) --no-print-directory -k -j4 --output-sync=target ENGINES=postgres18
 
 test-postgres18:
 	$(pg18) $(foreach g,$(pg18_groups),$(pg18_$(g)))
 
-pg18_groups = integration integration-pgxwire drivers marketplace-app marketplace-slow marketplace-rest
+pg18_groups = integration marketplace-app marketplace-slow rest
 pg18_targets = $(addprefix test-postgres18-,$(pg18_groups))
 .PHONY: $(pg18_targets)
 $(pg18_targets): test-postgres18-%:

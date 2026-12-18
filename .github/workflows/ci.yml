@@ -131,7 +131,7 @@ jobs:
         run: scripts/ci-budget.sh race-sqlite "$CI_STARTED" "$CI_ENDED" "${{ steps.go.outputs.restored }}"
 
   # Real engines: the same docker-compose.yml used locally (`make engines-up`), one job per engine so a failure names the engine/version (CockroachDB, TiDB and YugabyteDB: and the shard). PostgreSQL 18,
-  # whose suites include the marketplace's, is the job engines-postgres18 below (a runner per suite).
+  # whose suites include the marketplace's, is the job engines-postgres18 below (a runner per group of suites).
   # SQLGEN_REQUIRE_ENGINES=1 turns a missing DSN into a failure, so this job can never go green by skipping. Every
   # engine runs the full suite per push, its tests in parallel, each in a database of its own;
   # .github/workflows/nightly.yml adds the larger-scale fuzz soak. Once the engines are up, every suite runs even if
@@ -217,12 +217,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # integration: the integration suite (pgx's stdlib driver); integration-pgxwire: the same on pgxwire pools;
-        # drivers: sqlgen-verify's and pgxwire's own tests (compiling them beside the integration suite's test binary,
-        # the longest compile of the job, slowed it); marketplace-app, -slow and -rest: the
-        # marketplace's tests in three parts (MARKETPLACE_PART in the Makefile): its package internal/app, the three
-        # packages that take longest after it, and every other
-        suite: [integration, integration-pgxwire, drivers, marketplace-app, marketplace-slow, marketplace-rest]
+        # integration: the integration suite on pgx's stdlib driver and on pgxwire pools; marketplace-app and -slow: the
+        # marketplace's package internal/app and the three packages that take longest after it (MARKETPLACE_PART in the
+        # Makefile); rest: sqlgen-verify's and pgxwire's own tests and the marketplace's other packages. Each group
+        # shares its runner's cores and its server; fewer runners per run means less queueing for every run.
+        suite: [integration, marketplace-app, marketplace-slow, rest]
     steps:
       - uses: actions/checkout@v4
       - name: job clock

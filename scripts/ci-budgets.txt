@@ -39,12 +39,10 @@ test                               120  # recorded 34
 race                               120  # recorded 60 (typical 53 to 60)
 race-sqlite                        120  # recorded 48 (43 to 48; once 244 s, 117 s of them the cache restore of 629 MB)
 engines-postgres15                 120  # recorded 44
-engines-postgres18-integration         120  # recorded 63 (typical 51 to 53)
-engines-postgres18-integration-pgxwire 120  # recorded 69 (typical 32 to 45)
-engines-postgres18-drivers             120  # recorded 41 (38 to 41)
+engines-postgres18-integration         120  # recorded TBD
 engines-postgres18-marketplace-app     120  # recorded 67 (typical 52 to 57)
 engines-postgres18-marketplace-slow    120  # recorded 55 (typical 51 to 55)
-engines-postgres18-marketplace-rest    120  # recorded 52 (typical 49 to 52)
+engines-postgres18-rest                120  # recorded TBD
 engines-cockroach                  180  # recorded 108 (the longer of its two shards)
 engines-mysql84                    120  # recorded 68 (58 to 68)
 engines-mysql97                    120  # recorded 65 (50 to 65)
