@@ -1406,3 +1406,92 @@ func TestObserveWireStatementHasTheArgumentsOfItsConditions(t *testing.T) {
 		}
 	}
 }
+
+// A forwarded value (Arg) is shown in the Trace as the value the producer produced, as the sequential path shows it,
+// never as the runtime's marker of it: the MySQL flavor sends the consumer the producer's session variable, so its
+// Args hold the marker until the Trace swaps it. A producer that gave no value shows nil. The PostgreSQL flavor reads
+// the value from a setting, and its statement has no argument for it. H15.
+func TestObserveWireStatementShowsItsForwardedArguments(t *testing.T) {
+	t.Parallel()
+	const produced = int64(42)
+	type shape struct {
+		name     string
+		producer string
+		flavor   WireFlavor
+		engine   Engine
+		// want is the consumer's Args when the producer produced a value, and when it did not.
+		want, wantNone []any
+	}
+	own := []any{"sku", int64(2)}
+	with, without := append([]any{produced}, own...), append([]any{nil}, own...)
+	shapes := []shape{
+		{"mysql row", "row", WireFlavorMySQL, EngineMySQL, with, without},
+		{"mysql lastid", "lastid", WireFlavorMySQL, EngineMySQL, with, without},
+		{"postgres row", "row", WireFlavorPostgres, EnginePostgres, own, own},
+	}
+	for _, sh := range shapes {
+		for _, unresolved := range []bool{false, true} {
+			cfg := &mockDriverConfig{enableWire: true, flavor: sh.flavor, describe: &fakeDescriber{}}
+			cfg.wireHandler = func(ctx context.Context, ops []PipelineOp) error {
+				if sh.flavor == WireFlavorMySQL {
+					fl := &MySQLFlavor{Returning: true, Forwarding: true}
+					if _, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl}); err != nil {
+						return err
+					}
+				}
+				for i := range ops {
+					op := &ops[i]
+					op.RowCount = 1
+					if unresolved {
+						continue
+					}
+					op.lastID, op.lastIDKnown = produced, true
+					if op.HasResultCols && op.ScanWireRows != nil {
+						data := [][]driver.Value{{produced}}
+						rows, err := rowsFromDriverRows(ctx, &mockRows{cfg: cfg, cols: []string{"id"}, data: data})
+						if err != nil {
+							return err
+						}
+						_, err = op.ScanWireRows(rows)
+						_ = rows.Close()
+						if err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}
+			e := newObsEnv(t, cfg, WithObservedArgs())
+			p := NewPipeline(context.Background(), e.db, e.cache, nil, true, sh.engine)
+			var forwarded Arg[int64]
+			if sh.producer == "row" {
+				key := MakeVariantKey(fwdInsertOrder.StmtID, 0, 0, 0)
+				scan := func(s RowScanner, dst *int64) error { return s.Scan(dst) }
+				d := fwdInsertOrder
+				f := QueueRow[int64](p, d.StmtID, d, RenderInput{}, key, nil, argsOf("alice"), nil, scan)
+				forwarded = f.Arg()
+			} else {
+				forwarded = fwdPlain(p, fwdInsertPlain, "alice").LastInsertIDArg()
+			}
+			fwdExec(p, fwdInsertLine, bound(p, forwarded), "sku", int64(2))
+			name := sh.name + " unresolved=" + strconv.FormatBool(unresolved)
+			if err := p.Flush(); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			tr := e.log.one(t)
+			if !tr.Wire || len(tr.Statements) != 2 {
+				t.Fatalf("%s: the trace:\n%s", name, tr)
+			}
+			st, want := tr.Statements[1], sh.want
+			if unresolved {
+				want = sh.wantNone
+			}
+			if !slices.Equal(st.Args, want) {
+				t.Fatalf("%s: %q, arguments %#v, want %#v", name, st.SQL, st.Args, want)
+			}
+			if sh.flavor == WireFlavorMySQL && strings.Count(st.SQL, "?") != len(st.Args) {
+				t.Fatalf("%s: %q has %d placeholders for %#v", name, st.SQL, strings.Count(st.SQL, "?"), st.Args)
+			}
+		}
+	}
+}
