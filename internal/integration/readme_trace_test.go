@@ -242,6 +242,74 @@ func TestRealEngineTracesCarryNoArguments(t *testing.T) {
 	})
 }
 
+// With WithObservedArgs, the arguments of every statement of a trace are those of its placeholders, in order, whether
+// they went on the wire path or not: those of a condition's column too, which the mysqlwire batch inlines (H14).
+func TestRealEngineTraceArgumentsMatchPlaceholders(t *testing.T) {
+	t.Parallel()
+	const min = 3
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if e.name != "postgres18" && !e.isMySQL() {
+			t.Skip("pgxwire on PostgreSQL 18, and mysqlwire")
+		}
+		seedItems(t, db)
+		ctx := ctxT(t)
+		for _, wire := range []sqlgen.WireMode{sqlgen.WirePreferred, sqlgen.WireOff} {
+			var seen traces
+			opts := []sqlgen.CacheOption{
+				sqlgen.WithWire(wire), sqlgen.WithObserver(seen.add), sqlgen.WithObservedArgs()}
+			var err error
+			if e.isPG() {
+				wdb, _ := countingDB(t, e.dsn, true)
+				q := pgq.New(wdb, opts...)
+				err = q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
+					f := p.GetItem(1).AssertFound()
+					p.If(pgq.GetItemWhere(f).ScoreAtLeast(min), func(p *pgq.Pipeline) { p.AddScoreOne(1, 2) })
+					return nil
+				})
+				q.Close()
+			} else {
+				wdb, _ := myOpenCounted(t, e.dsn, true, nil)
+				q := myq.New(wdb, opts...)
+				err = q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
+					f := p.GetItem(1).AssertFound()
+					p.If(myq.GetItemWhere(f).ScoreAtLeast(min), func(p *myq.Pipeline) { p.AddScoreOne(1, 2) })
+					return nil
+				})
+				q.Close()
+			}
+			if err != nil {
+				t.Fatalf("%v: %v", wire, err)
+			}
+			got := seen.take()
+			if len(got) != 1 || len(got[0].Statements) != 2 {
+				t.Fatalf("%v: %d traces: %v", wire, len(got), got)
+			}
+			tr := got[0]
+			if wire == sqlgen.WirePreferred && !tr.Wire {
+				t.Fatalf("the pipeline did not take the single round trip:\n%s", tr)
+			}
+			for _, st := range tr.Statements {
+				placeholders := strings.Count(st.SQL, "?")
+				for _, m := range dollarParam.FindAllStringSubmatch(st.SQL, -1) {
+					n, _ := strconv.Atoi(m[1])
+					placeholders = max(placeholders, n)
+				}
+				if placeholders != len(st.Args) {
+					t.Fatalf("%v: %d placeholders, arguments %v:\n%s", wire, placeholders, st.Args, tr)
+				}
+			}
+			// the condition's own value is where its placeholder is: before the WHERE's (MySQL), or after it ($2)
+			args := fmt.Sprint(tr.Statements[0].Args)
+			if want := map[bool]string{true: "[1 3]", false: "[3 1]"}[e.isPG()]; args != want {
+				t.Fatalf("%v: arguments %s, want %s:\n%s", wire, args, want, tr)
+			}
+		}
+	})
+}
+
+// dollarParam matches a numbered placeholder of PostgreSQL.
+var dollarParam = regexp.MustCompile(`\$(\d+)`)
+
 // durations matches the durations of a rendered Trace, the one part of it that varies from run to run.
 var durations = regexp.MustCompile(`\d+(\.\d+)?(µs|ms|s)\b`)
 

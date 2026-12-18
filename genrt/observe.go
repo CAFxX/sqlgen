@@ -405,13 +405,24 @@ func (p *Pipeline) endTrace(err error) {
 			// The MySQL flavor's text of an operation is its part of the batch, with the arguments inlined as
 			// literals and sqlgen's bookkeeping around them: the Trace has the statement with its placeholders.
 			st.SQL, st.Prepared, st.Skipped = op.SQL, op.Named, op.Skipped
+			args := op.Args
 			if p.dialect == DialectQuestion && op.Desc != nil {
 				in := op.Input
 				in.BranchGates = nil // the batch gates the statement with session variables, not what the text would show
-				st.SQL = BuildComposedSQL(op.Desc, &in, p.dialect)
+				if len(in.ColPreds) == 0 {
+					st.SQL = BuildComposedSQL(op.Desc, &in, p.dialect)
+				} else {
+					// The batch inlined the conditions' arguments too: they go back at their placeholders, as on the
+					// sequential path.
+					own := op.Args
+					if op.argsRewritten { // a pipeliner that prerenders appended them already
+						own = op.origArgs
+					}
+					st.SQL, args = RenderWithCondColumns(op.Desc, &in, p.dialect, own)
+				}
 			}
 			if u.argsOn {
-				st.Args = copyArgs(op.Args)
+				st.Args = copyArgs(args)
 			}
 		case t.traced != nil && t.traced[i].sent:
 			s := t.traced[i]
