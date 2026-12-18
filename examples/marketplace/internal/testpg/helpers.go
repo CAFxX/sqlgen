@@ -1,9 +1,11 @@
 package testpg
 
 import (
+	"database/sql"
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
@@ -48,4 +50,21 @@ func (d *DB) AsOwner(tb testing.TB, tenant platform.TenantID, query string, args
 	}
 	_, err = tx.Exec(query, args...)
 	return err
+}
+
+// Stall ages every attempt at the tenant's payments, refunds and payouts by by, through super (a
+// superuser's database): as reconciliation sees them, the work on what is not final stopped then.
+func Stall(tb testing.TB, super *sql.DB, tenant platform.TenantID, by time.Duration) {
+	tb.Helper()
+	if _, err := super.Exec(`WITH payments AS (
+			UPDATE payments.intents SET attempted_at = attempted_at - $2 * interval '1 microsecond'
+			WHERE tenant_id = $1
+		), refunds AS (
+			UPDATE payments.refunds SET attempted_at = attempted_at - $2 * interval '1 microsecond'
+			WHERE tenant_id = $1
+		)
+		UPDATE ledger.payouts SET attempted_at = attempted_at - $2 * interval '1 microsecond'
+		WHERE tenant_id = $1`, int64(tenant), by.Microseconds()); err != nil {
+		tb.Fatal(err)
+	}
 }

@@ -87,10 +87,12 @@ func (o RefundObservation) Status() (RefundStatus, error) {
 }
 
 // ObserveRefund queues the lock of the refund with the provider's answer to the call that returns
-// its money set beside it, for the conditions that decide what the answer means (RefundSeen).
+// its money set beside it, for the conditions that decide what the answer means (RefundSeen), and
+// marks the refund attempted, as Observe does a payment.
 func (o Ops) ObserveRefund(id platform.PublicID, answer Report) RefundObservation {
 	row := o.pl.ObserveRefund(string(answer.State), answer.Amount.Minor(),
 		answer.Amount.Currency(), o.tenant, id)
+	o.pl.RefundAttempted(o.tenant, id)
 	return RefundObservation{paymentsdb.ObserveRefundWhere(row), row}
 }
 

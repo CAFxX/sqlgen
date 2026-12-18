@@ -46,6 +46,11 @@ CREATE TABLE payments.intents (
     expires_at          timestamptz NOT NULL,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
+    -- when an attempt last recorded an answer about it, or reconciliation last handed it back;
+    -- handbacks is how many times reconciliation handed it back since it last moved, which spaces
+    -- out the next hand-back and ends them at 8 (HandBack)
+    attempted_at        timestamptz NOT NULL DEFAULT statement_timestamp(),
+    handbacks           smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 8),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
     UNIQUE (tenant_id, order_id),
@@ -59,6 +64,7 @@ CREATE TABLE payments.intents (
 );
 GRANT UPDATE (status, version, refunded_minor, provider, provider_payment_id, updated_at)
     ON payments.intents TO marketplace_app, marketplace_operator;
+GRANT UPDATE (attempted_at, handbacks) ON payments.intents TO marketplace_app;
 
 -- The history, numbered from 1 per intent. provider_event_id is set when a notification of the
 -- provider made the change.
@@ -97,6 +103,9 @@ CREATE TABLE payments.refunds (
     resolution   text        CHECK (resolution <> '' AND char_length(resolution) <= 500),
     created_at   timestamptz NOT NULL DEFAULT statement_timestamp(),
     updated_at   timestamptz NOT NULL DEFAULT statement_timestamp(),
+    -- as the intent's
+    attempted_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    handbacks    smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 8),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
     UNIQUE (tenant_id, reference),
@@ -106,6 +115,7 @@ CREATE TABLE payments.refunds (
         resolution IS NULL OR status = 'declined')
 );
 GRANT UPDATE (status, updated_at) ON payments.refunds TO marketplace_app, marketplace_operator;
+GRANT UPDATE (attempted_at, handbacks) ON payments.refunds TO marketplace_app;
 GRANT UPDATE (resolution) ON payments.refunds TO marketplace_operator;
 
 -- What the provider notified: the payment it names (which may name none of this marketplace), what
@@ -132,19 +142,20 @@ CREATE TABLE payments.inbox (
 GRANT UPDATE (outcome, reason) ON payments.inbox TO marketplace_app, marketplace_operator;
 
 -- What reconciliation reads, across the marketplaces (so no index starts with the tenant but where
--- it is the key's order): the payments not final, by the end of their window, the notifications
--- still disputed, the refunds not ended, by age, and the declined ones nobody has resolved.
+-- it is the key's order) and in a marketplace's scope: the payments not final, by the end of their
+-- window, the notifications still disputed, the declined refunds nobody has resolved, and the
+-- refunds not ended (refunds_unfinished, below). No index holds attempted_at, which every attempt
+-- that records an answer sets, so that its updates can be heap-only.
 CREATE INDEX intents_unfinished ON payments.intents (expires_at, tenant_id, id)
     WHERE status IN ('requires_authorization', 'authorization_pending', 'authorized', 'capturing');
 CREATE INDEX inbox_disputed ON payments.inbox (tenant_id, provider, provider_event_id)
     WHERE outcome = 'rejected';
-CREATE INDEX refunds_unfinished ON payments.refunds (created_at, tenant_id, id)
-    WHERE status = 'requested';
 CREATE INDEX refunds_declined ON payments.refunds (tenant_id, id)
     WHERE status = 'declined' AND resolution IS NULL;
 -- What keeps a suborder's money from being released to its seller (HeldSuborders).
 CREATE INDEX refunds_holding ON payments.refunds (tenant_id, suborder_id)
     WHERE status IN ('requested', 'declined');
+CREATE INDEX refunds_unfinished ON payments.refunds (tenant_id, id) WHERE status = 'requested';
 
 -- Row-level security: see platform/migrations/001_tenant_context.sql.
 ALTER TABLE payments.intents ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY,

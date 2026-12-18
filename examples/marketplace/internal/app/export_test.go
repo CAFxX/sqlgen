@@ -44,16 +44,24 @@ func (s *Payments) Advance(ctx context.Context, tenant platform.TenantID,
 	return after, err
 }
 
-// AdvanceRefund is one step of the refund, read first, as reconciliation takes it: AttemptRefund
-// from the work item of the refund as it is now (BeginRefund), unless it has ended. The tests drive
-// refunds by their id; the worker carries their work items.
+// AdvanceRefund is one step of the refund, read first, as its workflow's first step takes it:
+// AttemptRefund from the work item of the refund as it is now (BeginRefund), unless it has ended.
+// The tests drive refunds by their id; the worker carries their work items.
 func (s *Payments) AdvanceRefund(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (payments.RefundStatus, error) {
-	return s.advanceRefund(ctx, tenant, id)
+	item, status, err := s.BeginRefund(ctx, tenant, id)
+	if err != nil || status.Final() {
+		return status, err
+	}
+	return s.AttemptRefund(ctx, item)
 }
 
 // AdvancePayout is AdvanceRefund of a payout.
 func (s *Payments) AdvancePayout(ctx context.Context, tenant platform.TenantID,
 	id platform.PublicID) (ledger.PayoutStatus, error) {
-	return s.advancePayout(ctx, tenant, id)
+	item, status, err := s.BeginPayout(ctx, tenant, id)
+	if err != nil || status.Final() {
+		return status, err
+	}
+	return s.AttemptPayout(ctx, item)
 }

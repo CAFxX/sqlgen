@@ -19,7 +19,8 @@ import (
 // outlive deployments: a change of any of this, or of the workflow's steps, must still serve the
 // ones already enqueued (a new WorkflowName for an incompatible one). The steps of v2 make every
 // move due at once, where those of the first made one: neither can replay what the other recorded,
-// so a workflow of the first name is no longer run, and reconciliation ends its payment.
+// so a workflow of the first name is no longer run, and reconciliation hands its payment back to a
+// workflow of this one (Ops.HandBack).
 const (
 	WorkflowName = "marketplace.payment.v2"
 	QueueName    = "payments"
@@ -79,12 +80,12 @@ var ErrForged = errors.New("payments: the work item is not sealed by this applic
 // ItemKey seals work items: the secret is the application's (its configuration), which nothing
 // the database's roles can read derives. One key at a time; its version is in every item it seals,
 // so that a new one makes the items of the old one refused (their workflows end in error, and
-// reconciliation, which reads the payments, takes them on). It prints as ItemKey(redacted).
+// reconciliation hands the payments back to new workflows). It prints as ItemKey(redacted).
 //
 // A sealed item can be replayed: what it asks is asked again, under the payment's idempotency key,
 // so the provider must keep its keys for longer than an item can be replayed (the life of the
-// workflow, at most payflow.Config.Attempts waits), for a replay to repeat an answer and not make
-// a new call.
+// workflow, at most payflow.Config.Attempts waits, and of those reconciliation hands the payment
+// back to), for a replay to repeat an answer and not make a new call.
 type ItemKey struct {
 	version int
 	secret  *[]byte // behind a pointer, so that printing what holds the key prints none of it
@@ -305,19 +306,22 @@ type RefundWorkflowInput struct {
 	Refund  platform.PublicID `json:"refund"`
 }
 
-// RefundWorkflowID is the id of the workflow of a refund: one per refund.
+// RefundWorkflowID is the id of the workflow Ops.OpenRefund enqueues of a refund: one per refund.
+// Reconciliation hands a refund whose work stopped back to another (Ops.HandBackRefunds).
 func RefundWorkflowID(tenant platform.TenantID, refund platform.PublicID) string {
 	return fmt.Sprintf("refund:%d:%v", tenant, refund)
 }
 
-// WorkflowInputVersion is the Version of the inputs Ops.HandOver and Ops.OpenRefund write.
+// WorkflowInputVersion is the Version of the inputs Ops.HandOver and Ops.OpenRefund write, and
+// ledger.Ops.OpenPayouts and the hand-backs of reconciliation.
 const WorkflowInputVersion = 1
 
 // WorkItemVersion is the Version of a work item.
 const WorkItemVersion = 1
 
-// WorkflowID is the id of the workflow of a payment: one per payment, so that enqueuing it again
-// enqueues nothing.
+// WorkflowID is the id of the workflow the checkout enqueues of a payment: one per payment, so that
+// enqueuing it again enqueues nothing. Reconciliation hands a payment whose work stopped back to
+// another, whose id adds the interval it was handed back in (Ops.HandBack).
 func WorkflowID(tenant platform.TenantID, payment platform.PublicID) string {
 	return fmt.Sprintf("pay:%d:%v", tenant, payment)
 }

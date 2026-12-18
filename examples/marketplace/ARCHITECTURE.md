@@ -937,8 +937,8 @@ something that does not fit, or never confirmed either way. It holds its order `
 counted, and its units confirmed to it, which nothing expires. A payment whose void is answered `captured` stays where
 it was and holds the same, except units not yet confirmed, which their hold's expiry gives back. Both are surfaced
 (7.10) and **nothing in the example resolves either**: there is no operation or operator tool for it. The workflow of
-7.9 and reconciliation only repeat the call (a `capturing` payment moves on only if a later answer to `Capture`, or
-the provider's `captured` notification, fits).
+7.9, and those reconciliation hands the payment back to, only repeat the call (a `capturing` payment moves on only
+if a later answer to `Capture`, or the provider's `captured` notification, fits).
 `payments.Provider` states what an adapter must do (idempotency keys kept while a payment is open, the final void);
 `payments/fakepay` is the only implementation, a scripted provider in memory with a mailbox of notifications. An order
 that costs nothing passes the same states with no provider called.
@@ -997,7 +997,8 @@ being reconciled meanwhile; a StatefulSet's ordinal is such a name). The applica
 deployment recovers its predecessor's workflows: a change of the workflow's steps that cannot replay them needs a new
 workflow name (or `dbos.Patch`), and `Start` refuses `DBOS__APPVERSION`. So the payment's is `marketplace.payment.v2`
 since its steps make every move due at once: a worker runs no workflow of the first name, one left in flight stays
-`PENDING`, and reconciliation (7.10) ends its payment (`TestAWorkflowOfAnEarlierNameIsLeftToReconciliation`).
+`PENDING`, and reconciliation (7.10) hands its payment back to a workflow of the current name
+(`TestAWorkflowOfAnEarlierNameIsLeftToReconciliation`).
 `Concurrency` (1000) bounds the steps under way, not the workflows: DBOS's own limit counts waiting ones too, so that
 abandoned checkouts would hold it for their whole window and later orders would expire without being authorized. So a
 worker takes every workflow that is enqueued when it looks, and its memory grows with the open payments. Limiting how
@@ -1017,9 +1018,10 @@ verifies its item before it asks the provider anything, so an item written anywh
 workflow with nothing asked (`payments.ErrForged`, `TestAForgedWorkItemAsksNothing`); so does an item sealed for
 another payment than the workflow's. A sealed item can still be replayed: what it asks is asked again under the
 payment's idempotency key, so the provider must keep its keys longer than an item can be replayed (the workflow's
-life, at most `Attempts` waits). There is one key at a time: rotating it strands the items of the old one (their
-workflows end in error) until reconciliation, which reads the payments, ends them; accepted, as a rotation is rare and
-costs only a delay. The workflows of a refund and of a payout carry a work item in the same way, sealed with the same
+life, at most `Attempts` waits, and those of the workflows reconciliation hands the payment back to). There is one
+key at a time: rotating it strands the items of the old one (their workflows end in error) until reconciliation hands
+them back to new workflows; accepted, as a rotation is rare and costs only a delay. The workflows of a refund and of
+a payout carry a work item in the same way, sealed with the same
 key (`payments.RefundItem`, `payments.PayoutItem`: which one, its money, and the payment or the seller it goes to;
 each kind's seal covers its kind, so that none verifies as another's): their first step reads it
 (`app.Payments.BeginRefund`, `BeginPayout`), every later one asks from it without a read, and a forged item, or one of
@@ -1033,43 +1035,69 @@ answer after a pending one costs one round trip. The application role can read a
 
 `app.Payments.Reconcile` is one pass over the whole database, and a worker given the control plane's database
 (`payflow.Config.Control`) makes one as it starts and then every `ReconcileEvery` (5m). It does not ask DBOS what
-became of a workflow: it reads the application's own tables, which say it whatever the reason.
+became of a workflow: it reads the application's own tables, which say it whatever the reason, and hands what stopped
+back to DBOS's queue.
 
 - **Disputed notifications** (inbox rows `rejected`: money for a canceled order, another amount or provider payment,
   an unknown payment) are reported on every pass until a person, having dealt with one, gives it another outcome (as
   the operator, `UPDATE payments.inbox SET outcome = 'stale', reason = '...'` of the row of the logged `tenant`,
   `provider` and `event`). A capture told before its payment was ready is dropped from the list once the payment is
   `captured` as it says.
-- **Unfinished payments** (not final `Grace`, 15m, after their window) are advanced until they end or stop moving: the
-  same `Attempt`, from the work item the list reads, with the same rules, so an answer that does not show what became
-  of the money concludes nothing. It
-  is safe beside a live workflow. What remains is reported and tried again by the next pass, at Error
-  what needs a person (`Finding.NeedsPerson`: money held or moved that the record does not settle, such as
-  `app.ErrUnconfirmed`, a payment still `capturing`, whose money may have been taken, money sent back or out and not
-  recorded, `app.ErrUnrecorded`, a failed payout, an overdue shipment not canceled, or a payout run that stopped at
-  its limit), else at Warn.
 - **Declined refunds** are reported at Error on every pass until a person, having paid the buyer some other way or
   decided not to, says so (as the operator, `UPDATE payments.refunds SET resolution = '...'`). The money of its suborder
   is not released to the seller, resolved or not (7.13, 15).
-- **Unfinished refunds and payouts** (asked for `Grace` ago and still `requested`) are taken one step: the work item
-  is read (`BeginRefund`, `BeginPayout`), then attempted (`AttemptRefund`, `AttemptPayout`).
+- **Stopped work**: a payment not final `Grace` (15m) after its window, and a refund or payout still `requested`, that
+  no attempt has recorded an answer about for `Idle` (`attempted_at`, which every attempt's record sets; the worker's
+  `Idle` is `RetryMax + AttemptTimeout + Grace`, longer than a live workflow waits) is **handed back**: in one
+  statement, its row is marked attempted and a new workflow of the current name is enqueued
+  (`dbos.enqueue_workflow`), told what the first one was. Whatever stopped the first (it gave up, DBOS marked it
+  failed, its executor is gone, or there was none), the new one runs the same steps from the record. Its id is the
+  first one's plus the attempt the item was idle since (`pay:<tenant>:<payment>:r<µs>`), and a concurrent pass skips
+  the locked row (`SKIP LOCKED`) or finds it attempted since. Each is reported at Warn, a `capturing` payment, whose
+  money may have been taken, at Error.
+- **Backoff**: each hand-back waits twice as long as the one before. `handbacks` counts the hand-backs since the item
+  last moved (the hand-back adds one, up to 8; a payment's move resets it, and a refund or payout leaves the lists
+  when it moves), and an item is handed back again only after `Idle × 2^handbacks` with no answer recorded
+  (`TestAHandBackWaitsLongerEachTime`). An answer that moves nothing puts the next hand-back off and does not reset
+  the count (`TestAMoveResetsTheHandBacks`, `TestAnAnswerKeepsTheHandBacks`), so a provider that comes and goes does
+  not multiply them. The eighth hand-back is the last: an item due after it (`2^8 × Idle`, some five days, with no
+  answer) is **given up**, marked with no workflow and reported at Error (`app.ErrGivenUp`), and again every
+  `2^8 × Idle` until it moves or a person resets `handbacks` (as the application, in the marketplace's scope). So
+  however long the provider is away and however long a workflow lives, an item has eight hand-backs at most in a
+  state (a payment has four states that are not final, and moves through them one way), each of which repeats the
+  call under the same key, so no money moves twice; and however its workflows died, it is not lost from sight. From
+  its second hand-back since it last moved an item is reported at Error (`Finding.HandBacks`), every time.
 
-The same timer then sweeps the shipments and returns past their time (7.12, 7.13).
+What needs a person (`Finding.NeedsPerson`: money held or moved that the record does not settle, such as
+`app.ErrUnconfirmed`, a payment still `capturing`, money sent back or out and not recorded, `app.ErrUnrecorded`, a
+failed payout, an overdue shipment not canceled, a payout run that stopped at its limit, or an item handed back again)
+is logged at Error, by the
+pass or by the workflow that met it; else at Warn. The same timer then sweeps the shipments and returns past their
+time (7.12, 7.13).
 
-The listing is the control plane's (`payments.Across`, which fails on a role that row-level security binds rather than
-find nothing), a keyset walk in pages over partial indexes that hold only what is left over; each row is then
-changed in its own tenant's scope. No connection is held while the provider is called. A pass makes one attempt at a
-time, so a provider that is away makes it long (each attempt is bounded by `AttemptTimeout`) and the next one late.
+A pass reads the disputes, the declined refunds and the marketplaces with stopped work of each kind in one round trip
+of the control plane (`payments.Across`, which fails on a role that row-level security binds rather than find
+nothing), a keyset page of each list over partial indexes that hold only what is left over, and pages on while a list
+is full. It hands back in each marketplace's own scope, one round trip per marketplace and kind with stopped work (at
+most `Page` items each, the rest by the next pass), as the application: the operator has no rights on DBOS's tables,
+and gets none. No provider is called and no connection is held for long, so a pass stays short when a
+provider is away.
 
-It is a timer of the worker and not a DBOS scheduled workflow: it backs DBOS up, so it should not wait on DBOS's queue;
-a schedule would also need write access to `dbos.workflow_schedules` and leave a row per tick. Every worker with a
-control database makes its own passes, which is safe and costs that many repeated provider calls for what stays open.
+It is a timer of the worker and not a DBOS scheduled workflow: a schedule would need write access to
+`dbos.workflow_schedules` and leave a row per tick. Every worker with a control database makes its own passes, which
+is safe: what one hands back the others find attempted.
 
 Consequences to know: a payment whose workflow died is looked at only after its window, when the stock's hold has
-ended too, so an authorization that was not yet secured is voided and the sale lost rather than risked. The workflow
-rows of a retired executor id stay `PENDING`; should the id return, they find their payment final and end. Provider
-settlement against the marketplace's records (money moved that no notification and no answer ever told of) is not
-looked for (stages 5 and 6).
+ended too, so an authorization that was not yet secured is voided and the sale lost rather than risked. A workflow
+handed something back runs only on a worker whose queue runs, and a notification wakes only the first workflow of a
+payment: one handed back moves on at its next attempt (`RetryMax` at most). An attempt the provider does not answer
+records nothing, so an outage longer than `Idle` hands every open item back, and one longer than three times that
+hands it back again and tells a person, at ever longer intervals; the items need nothing of them once the provider
+answers again, unless the outage outlasted their workflows and they were given up. A pass hands back at most
+`Page` items per marketplace and kind, so after a mass loss of workers a large backlog takes many passes. The
+workflow rows of a retired executor id stay `PENDING`; should the id return, they find their payment final and
+end. Provider settlement against the marketplace's records (money moved that no notification and no answer ever told
+of) is not looked for (stages 5 and 6).
 
 ### 7.11 The payment endpoints
 
@@ -1121,10 +1149,12 @@ stays: the refund's end, and for returned money the journal that reverses the re
 postings of the suborder (`ledger.Ops.PostRefund`: with commission C of a suborder of S, of which R was refunded
 before, a refund of a gives up `floor(C(R+a)/S) - floor(CR/S)`, so refunds of all of S give up exactly C) and the
 order's history (`orders.Ops.Record` of `payments.RefundedOf`). Its workflow (`payments.RefundWorkflowName`, the loop
-of 7.9 around that step, which carries the item) and reconciliation (7.10) repeat it until it ends.
+of 7.9 around that step, which carries the item) repeats it until it ends, or reconciliation (7.10) hands it back to
+a new one.
 Money is returned once because the key is the refund's and a refund is one per cause; the adapter's part is to keep
 that key, and answer a repeat under it as it answered first, for longer than the refund's item can be replayed (its
-workflow's life, at most `Attempts` waits: a workflow that wakes after something else ended the refund asks again).
+workflow's life, at most `Attempts` waits, and theirs it is handed back to: a workflow that wakes after something
+else ended the refund asks again).
 An answer about an ended refund that says otherwise than how it ended (money returned of one recorded declined) is
 `app.ErrUnconfirmed`, logged at Error, never no news. A declined refund returns its reservation, posts nothing and waits
 for a person (7.10): the example has no other way to pay the buyer.

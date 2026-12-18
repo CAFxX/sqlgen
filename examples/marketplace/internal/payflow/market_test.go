@@ -250,6 +250,12 @@ func (m *market) overdue(t testing.TB, id platform.PublicID) {
 		WHERE tenant_id = $1 AND public_id = $2`, m.Tenant, id)
 }
 
+// stall makes the work on what of the market is not final look stopped a day ago.
+func (m *market) stall(t testing.TB) {
+	t.Helper()
+	testpg.Stall(t, m.super, m.Tenant, 24*time.Hour)
+}
+
 // lapse lets the time of the order's hold pass.
 func (m *market) lapse(t testing.TB, id platform.PublicID) {
 	t.Helper()

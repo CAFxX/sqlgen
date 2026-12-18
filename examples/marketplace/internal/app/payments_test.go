@@ -800,6 +800,15 @@ func (w *till) check(t testing.TB) {
 		}
 	}
 	w.checkPayouts(t, b, m)
+	// A workflow reconciliation handed something back to was told what the first one was.
+	for id, told := range b.Workflows {
+		if first := handedBackID.FindStringSubmatch(id); first != nil {
+			if was, ok := b.Workflows[first[1]]; !ok || canonical(t, was) != canonical(t, told) {
+				t.Fatalf("workflow %s was told %s, the first one %s", id, told, was)
+			}
+			m.workflows++
+		}
+	}
 	if len(b.Workflows) != m.workflows {
 		t.Fatalf("%d workflows, want %d", len(b.Workflows), m.workflows)
 	}

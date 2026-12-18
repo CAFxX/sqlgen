@@ -362,11 +362,15 @@ type Observation struct {
 func (o Observation) Payment() platform.PublicID { return o.payment }
 
 // Observe queues the lock of the payment with the answer set beside it, for the conditions that
-// decide what the answer means (Seen). No row when there is no such payment.
+// decide what the answer means (Seen), and marks the payment attempted, whatever the answer means:
+// reconciliation leaves to its workflow a payment an attempt answers about (HandBack). No row when
+// there is no such payment.
 func (o Ops) Observe(payment platform.PublicID, a Answer) Observation {
 	asked := int32(a.Asked)
-	return o.observe(Observation{payment: payment, provider: a.Provider,
+	seen := o.observe(Observation{payment: payment, provider: a.Provider,
 		providerPayment: a.Report.ID}, a.Call, a.Report.State, a.Report.Amount, &asked)
+	o.pl.Attempted(o.tenant, payment)
+	return seen
 }
 
 // ObserveNotification is Observe of the notification of the provider: its authority is its

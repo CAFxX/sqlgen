@@ -107,7 +107,7 @@ func (s *Payments) PayOutAll(ctx context.Context, control *platform.DB, page int
 		}
 		return tenants.After(p, last, page)
 	}
-	err = walk(ctx, control, page, all, func(id int64) error {
+	err = walk(ctx, control, page, pages(all, func(id int64) error {
 		run, err := s.PayOut(ctx, platform.TenantID(id), page, attempt)
 		total.Released += run.Released
 		total.Opened += run.Opened
@@ -118,7 +118,7 @@ func (s *Payments) PayOutAll(ctx context.Context, control *platform.DB, page int
 			found(Finding{Tenant: platform.TenantID(id), Err: err})
 		}
 		return nil
-	})
+	}))
 	return total, err
 }
 
