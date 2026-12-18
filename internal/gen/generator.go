@@ -1196,6 +1196,12 @@ type stmtParser struct {
 
 	parenDepth   int
 	bracketDepth int
+	// queryParens holds, per open parenthesis, whether it opens a query (a derived table, CTE, subquery);
+	// queryDepth counts the true ones. topClause is the last clause word of the statement's own level
+	// (seekClauseWords). Both place sqlgen.Seek: a condition of the outermost WHERE or HAVING.
+	queryParens  []bool
+	queryDepth   int
+	topClause    string
 	seenMainSel  bool
 	inProjection bool
 
@@ -1275,6 +1281,15 @@ var insertRowSourceWords = map[string]bool{
 
 // startsQuery reports whether the text at pos (inside a parenthesis), after white space, comments and further
 // opening parentheses, starts a query: SELECT, WITH, VALUES or TABLE.
+// seekClauseWords are the words that start a clause of a statement's own level, as sqlgen.Seek placement reads
+// them (topClause). FROM is not one: IS DISTINCT FROM is a WHERE condition, and the FROM clause has no conditions
+// of its own besides ON / USING.
+var seekClauseWords = map[string]bool{
+	"select": true, "on": true, "using": true, "where": true, "group": true, "having": true, "window": true,
+	"order": true, "limit": true, "set": true, "returning": true, "values": true,
+	"union": true, "intersect": true, "except": true,
+}
+
 func startsQuery(lx sqlLexer, span string, pos int) bool {
 	for {
 		pos = lx.skipBlank(span, pos)
@@ -1732,6 +1747,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				p.pastRowList = true
 			}
 			p.parenDepth++
+			q := startsQuery(p.lx, span, i+1)
+			p.queryParens = append(p.queryParens, q)
+			if q {
+				p.queryDepth++
+			}
 			seg = append(seg, ch)
 			i++
 			continue
@@ -1741,6 +1761,12 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 				return fmt.Errorf("statement %s: unmatched closing parenthesis ')'", p.spec.Name)
 			}
 			p.parenDepth--
+			if n := len(p.queryParens); n > 0 { // none for the parenthesis an INSERT's VALUES row opened
+				if p.queryParens[n-1] {
+					p.queryDepth--
+				}
+				p.queryParens = p.queryParens[:n-1]
+			}
 			if isTopLevel && p.inSingleInsertValues && p.parenDepth == 0 {
 				p.inSingleInsertValues = false
 				emitSlot(slotRef{Kind: genrt.SlotInsertValuesClose, ParamIdx: -1})
@@ -1981,6 +2007,9 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 						p.cs.ungatable = genrt.UngatableSelectInto
 					}
 
+					if !qualified && seekClauseWords[low] {
+						p.topClause = low
+					}
 					if low == "union" || low == "intersect" || low == "except" {
 						p.compound = true
 						if p.parenDepth == 0 && p.bracketDepth == 0 {
@@ -2306,10 +2335,14 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 
 			// Seek directive ":name:sqlgen.Seek".
 			if goType == "sqlgen.Seek" {
-				if p.parenDepth != 0 || p.bracketDepth != 0 {
+				if p.queryDepth != 0 || p.bracketDepth != 0 {
 					// inside a derived table, a CTE or a subquery it compares that level's columns, not the rows
 					// the statement's ORDER BY sorts (an outer alias may be an inner table column: bug H17)
-					return fmt.Errorf("statement %s: sqlgen.Seek must be a condition of the outermost SELECT (its WHERE or HAVING), not of a derived table, CTE or subquery: put it outside the parentheses", p.spec.Name)
+					return fmt.Errorf("statement %s: sqlgen.Seek must be a condition of the outermost SELECT (its WHERE or HAVING), not of a derived table, CTE or subquery: put it outside that query's parentheses", p.spec.Name)
+				}
+				if p.topClause != "where" && p.topClause != "having" {
+					// in the ON of an outer join it would keep every row of the preserved side on every page
+					return fmt.Errorf("statement %s: sqlgen.Seek must be a condition of the outermost WHERE or HAVING, not of its %s clause", p.spec.Name, strings.ToUpper(p.topClause))
 				}
 				p.cs.HasSeek = true
 				pIdx, err := p.addOrGetParam(ident, paramSeek, p.spec.Name+"Seek", "", nil, false, false, false)
@@ -2534,8 +2567,9 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 	}
 	if cs.HasOrder {
 		for _, rawRef := range parser.rawOrderCols {
-			// The column is named by its expression ("b.id") or by its output name or alias, in that order of
-			// preference; the first kind that matches decides, and two columns of that kind are an error (the
+			// The column is named by its output name or alias, or by its expression ("b.id"), in that order of
+			// preference, the order in which ORDER BY reads a bare name ("x AS y, (x + 1) AS x" sorts x by
+			// x + 1); the first kind that matches decides, and two columns of that kind are an error (the
 			// cursor would otherwise read the wrong row field). A qualified name is never matched by its last
 			// part: "b.score" next to "abs(b.score - 2) AS score" is the table column for ORDER BY and the
 			// keyset predicate, while the cursor would read the alias.
@@ -2544,7 +2578,7 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 			}
 			byName := func(c colDef) bool { return strings.EqualFold(c.RawName, rawRef) }
 			matchedIdx := -1
-			for _, kind := range []func(c colDef) bool{byExpr, byName} {
+			for _, kind := range []func(c colDef) bool{byName, byExpr} {
 				for idx, col := range cs.Cols {
 					if col.CondBlock != "" || !kind(col) {
 						continue
@@ -2564,13 +2598,20 @@ func compileStatement(id uint32, spec StatementSpec, sd stmtDialect) (*compiledS
 				}
 			}
 			if matchedIdx < 0 {
-				return nil, at(fmt.Errorf("statement %s: sqlgen.Order column %q does not match any unconditional SELECT output column", spec.Name, rawRef), "sql")
+				hint := ""
+				if dot := strings.LastIndexByte(rawRef, '.'); dot >= 0 {
+					short := rawRef[dot+1:]
+					if slices.ContainsFunc(cs.Cols, func(c colDef) bool { return c.CondBlock == "" && strings.EqualFold(c.RawName, short) }) {
+						hint = fmt.Sprintf(" (a qualified name must be the expression of a selected column; to sort by the output column %s, write %s)", short, short)
+					}
+				}
+				return nil, at(fmt.Errorf("statement %s: sqlgen.Order column %q does not match any unconditional SELECT output column%s", spec.Name, rawRef, hint), "sql")
 			}
 			matchedCol := cs.Cols[matchedIdx]
 			for idx, col := range cs.Cols {
-				// ORDER BY reads a bare name as an output column first: "x AS y, (x + 1) AS x" sorts by x + 1
+				// a conditional column (never matched) of that output name is what ORDER BY sorts by when selected
 				if idx != matchedIdx && byName(col) {
-					return nil, at(fmt.Errorf("statement %s: sqlgen.Order column %q is the expression of the output column %s and the output name of %s; rename one of them", spec.Name, rawRef, matchedCol.FieldName, col.FieldName), "sql")
+					return nil, at(fmt.Errorf("statement %s: sqlgen.Order column %q names the output column %s and is the output name of the conditional column %s, which ORDER BY sorts by when it is selected; rename one of them", spec.Name, rawRef, matchedCol.FieldName, col.FieldName), "sql")
 				}
 			}
 			if cs.HasSeek && isNullableGoType(matchedCol.GoType) {

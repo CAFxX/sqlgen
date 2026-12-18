@@ -88,9 +88,19 @@ func TestSeekExprsAndOrderSQL(t *testing.T) {
 		{"a qualified name of another table's column of the same name",
 			"SELECT b.grp:int64, b.id:int64 FROM b JOIN a ON a.id = b.a_id", "a.grp, b.id",
 			nil, nil, `sqlgen.Order column "a.grp"` + noMatch},
-		{"an expression of one column that is the output name of another",
+		{"a qualified name of an unqualified column: the error names the output name",
+			"SELECT n:int64, id:int64 FROM t", "t.n, id",
+			nil, nil, `sqlgen.Order column "t.n"` + noMatch + " (a qualified name must be the expression of a" +
+				" selected column; to sort by the output column n, write n)"},
+		{"an output name wins over the expression of another column, as in ORDER BY",
 			"SELECT x AS y:int64, (x + 1) AS x:int64, id:int64 FROM t", "x, id",
-			nil, nil, `sqlgen.Order column "x" is the expression of the output column Y and the output name of X`},
+			l("(x + 1)", "id"), l("x", "id"), ""},
+		{"an output name wins over a qualified column's expression",
+			"SELECT COALESCE(t.n, 0) AS n:int64, t.n AS raw:int64, t.id:int64 FROM t", "n, id",
+			l("(COALESCE(t.n, 0))", "t.id"), l("n", "t.id"), ""},
+		{"the output name of a conditional column, which ORDER BY sorts by when it is selected",
+			"SELECT n AS m:int64, id:int64 {?F:, (n + 1) AS n:int64} FROM t", "n, id",
+			nil, nil, `is the output name of the conditional column N`},
 	}
 	for _, c := range cases {
 		for _, family := range []string{"postgres", "cockroachdb", "mysql", "mariadb", "sqlite"} {
@@ -173,6 +183,23 @@ func TestSeekPlacement(t *testing.T) {
 		{"in the last arm of a UNION",
 			"SELECT id:int64, n:int64 FROM t UNION ALL SELECT id, n FROM u WHERE :after:sqlgen.Seek" + order,
 			compound},
+		{"in grouping parentheses", "SELECT id:int64, n:int64 FROM t WHERE (n > 0 AND :after:sqlgen.Seek)" + order, ""},
+		{"in parentheses in an optional block",
+			"SELECT id:int64, n:int64 FROM t WHERE TRUE {?F: AND (:after:sqlgen.Seek)}" + order, ""},
+		{"after IS DISTINCT FROM",
+			"SELECT id:int64, n:int64 FROM t WHERE n IS DISTINCT FROM 3 AND :after:sqlgen.Seek" + order, ""},
+		{"in an EXISTS subquery",
+			"SELECT id:int64, n:int64 FROM t WHERE EXISTS (SELECT 1 FROM u WHERE :after:sqlgen.Seek)" + order,
+			notOuter},
+		{"in a scalar subquery of the select list",
+			"SELECT id:int64, (SELECT max(v) FROM u WHERE :after:sqlgen.Seek) AS n:int64 FROM t" + order, notOuter},
+		{"in grouping parentheses around a subquery",
+			"SELECT id:int64, n:int64 FROM t WHERE ((SELECT 1 FROM u WHERE :after:sqlgen.Seek) = 1)" + order, notOuter},
+		{"in the ON of an outer join",
+			"SELECT t.id:int64, t.n:int64 FROM t LEFT JOIN u ON u.t_id = t.id AND :after:sqlgen.Seek" + order,
+			"not of its ON clause"},
+		{"in a JOIN ... USING", "SELECT id:int64, n:int64 FROM t JOIN u USING (id, :after:sqlgen.Seek)" + order,
+			"not of its USING clause"},
 	}
 	for _, c := range cases {
 		for _, family := range []string{"postgres", "mysql", "sqlite"} {
