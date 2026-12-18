@@ -634,7 +634,11 @@ func TestTheSweepGoesOnPastWhatItCannotSweep(t *testing.T) {
 		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
 	}
 
-	// a payment another transaction holds costs the marketplace its attempt, not the pass
+	// A payment another transaction holds costs the marketplace its attempt. (Alone: an attempt
+	// short enough to end soon is one that load could end for another too.)
+	if err := other.cancelDue(theirs[0]); err != nil {
+		t.Fatal(err)
+	}
 	tx, pid := testpg.BeginScoped(t, a.DB(), a.Tenant, nil)
 	if _, err := tx.Exec(intentLock, a.Tenant, s.Payment); err != nil {
 		t.Fatal(err)
@@ -642,7 +646,7 @@ func TestTheSweepGoesOnPastWhatItCannotSweep(t *testing.T) {
 	found = nil
 	n, err = a.ful.Sweep(ctx, a.control, 1, 100*time.Millisecond,
 		func(f app.Finding) { found = append(found, f) })
-	if err != nil || n != (app.Swept{Canceled: 1}) || len(found) != 1 ||
+	if err != nil || n != (app.Swept{}) || len(found) != 1 ||
 		found[0].Tenant != a.Tenant || !errors.Is(found[0].Err, context.DeadlineExceeded) {
 		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
 	}
@@ -670,7 +674,7 @@ func TestTheSweepGoesOnPastWhatItCannotSweep(t *testing.T) {
 	ended()
 	if n, err := a.ful.Sweep(ctx, a.control, 1, time.Minute,
 		func(f app.Finding) { t.Error(f) }); err != nil || n.Canceled > 1 || n.Expired != 0 {
-		t.Fatalf("swept %+v (%v), want the one that waited, unless the sweep cut short took it", n, err)
+		t.Fatalf("swept %+v (%v), want the one that waited, or none: the one cut short", n, err)
 	}
 	if open := len(a.refunds(t)); open != 1 {
 		t.Errorf("%d refunds open, want the one of the shipment that waited", open)
