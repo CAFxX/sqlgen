@@ -1040,7 +1040,7 @@ each kind's seal covers its kind, so that none verifies as another's): their fir
 (`app.Payments.BeginRefund`, `BeginPayout`), every later one asks from it without a read, and a forged item, or one of
 another refund or payout than the workflow's, ends the workflow with nothing asked
 (`TestAForgedRefundOrPayoutItemAsksNothing`, `TestARefundOrPayoutWorkflowWithAForgedItemAsksNothing`). Their step is
-the call and one round trip, so a refund that ends at its first answer costs a read and a write, as before; each
+the call and one round trip, so a refund that ends at its first answer costs a read and a write; each
 answer after a pending one costs one round trip. The application role can read and write every tenant's rows of
 `dbos`, as it can choose any tenant's scope: a compromised application is not contained by either.
 
@@ -1152,7 +1152,7 @@ made, and the others are refused whole (`fulfillment.NotAllowed`).
   own scope (row-level security stays the backstop) by one pipeline per page of shipments and returns, set-based: the
   first statement locks and cancels the page (`SKIP LOCKED`: a row another transaction holds is left to the next
   sweep) and forwards the ids to the refunds, releases and history of `queueCanceled`. Sweeping 10 shipments and 10
-  returns of a marketplace costs 2 round trips (it cost 22). A page that fails for a row (the database refuses one
+  returns of a marketplace costs 2 round trips. A page that fails for a row (the database refuses one
   that breaks an invariant, or it meets another transaction: a payment, stock item or order it touches stays locked
   past `RunLockWait` at each of `Write`'s attempts, or a deadlock its retries meet again) is read and run in halves,
   down to that row, which is left out for the rest of the sweep: a round trip for the read and about
@@ -1218,7 +1218,7 @@ requested -> received          (the seller says the units arrived: restock, refu
   (`ledger.Control.Payable`: of the marketplaces with terms, those with money past its window and held by nothing
   (`fulfillment.Releasable`, the release's conditions), or a seller owed something with no payout under way), and each
   is paid out in its own scope (row-level security stays the backstop), from the instant of the list. A pass over
-  five marketplaces with nothing to pay costs that one round trip (it cost 6), and one more per marketplace with work
+  five marketplaces with nothing to pay costs that one round trip, and one more per marketplace with work
   per page. A page that fails for a row (a suborder whose release, or a seller whose payout, the database refuses, or
   one that meets another transaction past `RunLockWait`) is read and run in halves as a sweep's is (7.12), down to that
   row, which is left out of the run and reported (`app.Finding.Seller`, and `Suborder` for a release): at Error, and

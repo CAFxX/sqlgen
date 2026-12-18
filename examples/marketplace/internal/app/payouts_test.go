@@ -224,7 +224,7 @@ func TestAPayoutPassIsOfWhatWasDueWhenItBegan(t *testing.T) {
 	if err != nil || run != (app.Run{Opened: 1}) || len(found) != 1 || found[0].Seller != refused {
 		t.Fatalf("a pass did %+v (%v), found %+v", run, err, found)
 	}
-	run, err = a.pay.PayOutAll(ctx, a.control, 1, time.Minute, func(app.Finding) {})
+	run, err = a.pay.PayOutAll(ctx, a.control, 1, time.Minute, ignore)
 	if err != nil || run != (app.Run{Released: 1, Opened: 1}) { // its seller's
 		t.Fatalf("the next pass did %+v (%v)", run, err)
 	}

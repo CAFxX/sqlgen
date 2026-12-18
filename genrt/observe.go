@@ -524,10 +524,10 @@ func trackTx(ctx context.Context, db *sql.DB, tx *sql.Tx) {
 	}
 }
 
-// addStatement appends st, within MaxTraceEntries. Only the unit's goroutine adds statements.
 // room reports whether the Trace can hold k statements more than it holds (MaxTraceEntries).
 func (u *unit) room(k int) bool { return len(u.t.Statements)+k < MaxTraceEntries }
 
+// addStatement appends st, within MaxTraceEntries. Only the unit's goroutine adds statements.
 func (u *unit) addStatement(st TraceStatement) {
 	if len(u.t.Statements) >= MaxTraceEntries {
 		u.t.Omitted++

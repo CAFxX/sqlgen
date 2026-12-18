@@ -26,8 +26,6 @@ func TestMain(m *testing.M) { os.Exit(unmeasured(testpg.Run(m))) }
 
 var ctx = context.Background()
 
-func ptr[T any](v T) *T { return &v }
-
 func application(t *testing.T) (a *app.App, db *platform.DB) {
 	t.Helper()
 	db = testpg.Get(t).Platform(t, platform.RoleApp)
@@ -119,7 +117,7 @@ func TestOnboardSellerIsAtomic(t *testing.T) {
 		// all of it.
 		err := db.Write(ctx, tenant, func(p *sqlgen.Pipeline) error {
 			people, sel := tenants.In(p, tenant), sellers.In(p, tenant)
-			party := people.RegisterPerson("No", "Where", ptr("ref-nowhere"))
+			party := people.RegisterPerson("No", "Where", new("ref-nowhere"))
 			seller := sel.OpenSeller(party.Arg(), "nowhere").AssertFound()
 			sel.Activate(seller.Arg()).AssertRows(1).Label("activate seller")
 			return nil
