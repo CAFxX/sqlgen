@@ -676,3 +676,102 @@ func TestMarketplacePartsPartitionItsPackages(t *testing.T) {
 		t.Errorf("the parts list %v, want every package once: %v", union, all)
 	}
 }
+
+// cache.sh trim keeps of the restored caches what the next run needs: the build cache entries Go used or wrote (Go
+// dates them to the present, cache.sh mark having dated them back), and the modules but their zips.
+func TestCIGoCacheScript(t *testing.T) {
+	t.Parallel()
+	script, err := filepath.Abs(".github/actions/go/cache.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(script); err != nil || info.Mode()&0o100 == 0 {
+		t.Fatalf("action.yml and ci.yml run %s directly, so it must be an executable file: %v", script, err)
+	}
+	dir := t.TempDir()
+	gocache, modcache, temp := filepath.Join(dir, "gocache"), filepath.Join(dir, "mod"), filepath.Join(dir, "tmp")
+	run := func(args ...string) (string, int) {
+		cmd := exec.Command(script, args...)
+		cmd.Env = append(os.Environ(), "GOCACHE="+gocache, "GOMODCACHE="+modcache, "RUNNER_TEMP="+temp)
+		out, err := cmd.CombinedOutput()
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			return string(out), exitErr.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return string(out), 0
+	}
+	if out, code := run(); code != 1 || !strings.Contains(out, "usage") {
+		t.Errorf("no argument: exit %d, %q; want 1 and the usage", code, out)
+	}
+	restored := []string{
+		"gocache/00/used-a", "gocache/00/unused-a", "gocache/00/unused-d",
+		"mod/ex.com/m@v1/x.go", "mod/cache/download/ex.com/m/@v/v1.zip", "mod/cache/download/ex.com/m/@v/v1.ziphash",
+		"mod/cache/download/ex.com/m/@v/v1.mod",
+	}
+	// as the restore leaves them: dated as they were saved, by a run of main minutes before, often
+	saved := time.Now().Add(-10 * time.Minute)
+	if err := os.Mkdir(temp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range restored {
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(f), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, saved, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, code := run("trim"); code == 0 || !strings.Contains(out, "mark") {
+		t.Errorf("trim before mark: exit %d, %q; want a failure that says to mark", code, out)
+	}
+	if out, code := run("mark"); code != 0 {
+		t.Fatalf("mark: exit %d: %s", code, out)
+	}
+	// Go dates an entry it uses to the present only if it is dated over an hour back (mtimeInterval in Go's
+	// cmd/go/internal/cache), so every entry must be by now.
+	for _, f := range restored[:3] {
+		if info, err := os.Stat(filepath.Join(dir, f)); err != nil || time.Since(info.ModTime()) <= time.Hour {
+			t.Errorf("after mark, %s is not dated over an hour back: %v", f, err)
+		}
+	}
+	// The note is dated back so that what the job does next is newer than it however coarse the clock.
+	note := filepath.Join(temp, "go-cache-restored")
+	if err := os.Chtimes(note, time.Now().Add(-time.Minute), time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// the job: Go uses an entry (dating it to the present) and writes one
+	now := time.Now()
+	if err := os.Chtimes(filepath.Join(gocache, "00/used-a"), now, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gocache, "00/new-o"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := run("trim"); code != 0 {
+		t.Fatalf("trim: exit %d: %s", code, out)
+	}
+	want := []string{
+		"gocache/00/new-o", "gocache/00/used-a", "mod/cache/download/ex.com/m/@v/v1.mod",
+		"mod/cache/download/ex.com/m/@v/v1.ziphash", "mod/ex.com/m@v1/x.go",
+	}
+	var got []string
+	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !strings.HasPrefix(p, temp) {
+			rel, _ := filepath.Rel(dir, p)
+			got = append(got, filepath.ToSlash(rel))
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("after trim: %q\nwant %q", got, want)
+	}
+}

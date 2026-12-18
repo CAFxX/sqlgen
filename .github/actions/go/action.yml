@@ -2,7 +2,8 @@ name: go with a shared build cache
 description: >
   Installs the Go of go.mod and restores the newest build and module cache of a flavor. setup-go's own cache is
   keyed by go.sum alone, so it is written once and then goes stale; this one is written anew by every run of main
-  (by the one job per flavor that has the save step), and pull requests start from it.
+  (by the one job per flavor that has the save step), and pull requests start from it. That job saves only what
+  it used (cache.sh, whose mark step follows the restore here and whose trim step precedes the save).
 inputs:
   flavor:
     description: which builds the cache holds (race, plain)
@@ -41,3 +42,5 @@ runs:
         restore-keys: |
           go-${{ inputs.flavor }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}-
           go-${{ inputs.flavor }}-${{ runner.os }}-${{ steps.go.outputs.go-version }}-
+    - shell: bash
+      run: ${{ github.action_path }}/cache.sh mark

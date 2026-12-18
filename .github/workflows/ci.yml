@@ -51,12 +51,11 @@ jobs:
       - name: stop the job clock
         run: scripts/ci-budget.sh stop >> "$GITHUB_ENV"
 
-      # Go touches the entries it uses once an hour at most, so what this run did not use is older than that: dropped,
-      # so that the cache stays what the next run needs, not everything every earlier commit compiled (it restores
-      # in every job of the next run).
+      # so that the cache holds what the next run needs, not everything earlier commits compiled and downloaded (every
+      # job of the next run restores it)
       - name: drop what this run did not use from the cache
         if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
-        run: find "$(go env GOCACHE)" -type f -mmin +90 -delete
+        run: .github/actions/go/cache.sh trim
       - uses: actions/cache/save@v4
         if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
         with:
@@ -92,12 +91,11 @@ jobs:
       - name: compile what only the engine and marketplace jobs run, for the cache
         if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
         run: make engines-build marketplace-build
-      # Go touches the entries it uses once an hour at most, so what this run did not use is older than that: dropped,
-      # so that the cache stays what the next run needs, not everything every earlier commit compiled (it restores
-      # in every job of the next run).
+      # so that the cache holds what the next run needs, not everything earlier commits compiled and downloaded (every
+      # job of the next run restores it)
       - name: drop what this run did not use from the cache
         if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
-        run: find "$(go env GOCACHE)" -type f -mmin +90 -delete
+        run: .github/actions/go/cache.sh trim
       - uses: actions/cache/save@v4
         if: github.ref == 'refs/heads/main' || steps.go.outputs.restored == ''
         with:
