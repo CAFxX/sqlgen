@@ -61,16 +61,17 @@ type Finding struct {
 // or does not fit the record; a capture was begun and its work stopped, so that the money may have
 // been taken; a refund was declined, so that the buyer has not had the money back, or a payout
 // failed, so that the seller has not had theirs; a refund or payout was sent and not recorded
-// (ErrUnrecorded); an overdue shipment was not canceled, or a marketplace's sweep failed
-// (ErrNotSwept), so that a buyer may have neither the goods nor the money; or a payout run or a
-// sweep stopped at its limit (ErrRunCapped), so that sellers may go unpaid or buyers wait; or
-// reconciliation handed it back again (HandBacks of 2 or more), so that its workflows stopped twice
-// since it last moved, or gave it up (ErrGivenUp). What is unfinished is tried again, by its
-// workflow or the next pass, unless it was given up.
+// (ErrUnrecorded); an overdue shipment was not canceled or an overdue return not expired, or a
+// marketplace's sweep failed (ErrNotSwept), so that a buyer may have neither the goods nor the
+// money, or a return stays open; or a payout run or a sweep stopped at its limit (ErrRunCapped),
+// so that sellers may go unpaid or buyers wait; or reconciliation handed it back again (HandBacks
+// of 2 or more), so that its workflows stopped twice since it last moved, or gave it up
+// (ErrGivenUp). What is unfinished is tried again, by its workflow or the next pass, unless it was
+// given up.
 func (f Finding) NeedsPerson() bool {
 	return f.Event != "" || f.Status == payments.Capturing ||
 		f.RefundStatus == payments.RefundDeclined || f.PayoutStatus == ledger.PayoutFailed ||
-		f.Suborder != platform.PublicID{} ||
+		f.Suborder != platform.PublicID{} || f.Return != platform.PublicID{} ||
 		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded) ||
 		errors.Is(f.Err, ErrRunCapped) || errors.Is(f.Err, ErrNotSwept) || f.HandBacks > 1
 }

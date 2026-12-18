@@ -1139,10 +1139,12 @@ made, and the others are refused whole (`fulfillment.NotAllowed`).
   own scope (row-level security stays the backstop) by one pipeline per page of shipments and returns, set-based: the
   first statement locks and cancels the page (`SKIP LOCKED`: a row another transaction holds is left to the next
   sweep) and forwards the ids to the refunds, releases and history of `queueCanceled`. Sweeping 10 shipments and 10
-  returns of a marketplace costs 2 round trips (it cost 22). A page the database refuses (a row that breaks an
-  invariant) is read and run in halves, down to that row, which is reported at Error, left out for the rest of the
-  sweep and found again by every sweep until a person mends it: at most 2 log2(page) round trips more, on that path
-  only. Until a sweep comes, the seller may still ship late.
+  returns of a marketplace costs 2 round trips (it cost 22). A page that fails for a row (the database refuses one
+  that breaks an invariant, or a payment, stock item or order it touches stays locked past `SweepLockWait`) is read
+  and run in halves, down to that row, which is left out for the rest of the sweep: a round trip for the read and
+  about 2 log2(2 page) more for each such row, on that path only. A refused row is reported at Error and found again
+  by every sweep until a person mends it; a held one waits for the next sweep. More than 64 such rows, or a page that
+  fails for no row alone, fail the marketplace's sweep. Until a sweep comes, the seller may still ship late.
 
 A refund is `requested` until the provider's word ends it, once, as `refunded` or `declined`.
 `app.Payments.AttemptRefund` asks from the refund's work item (`payments.RefundItem`: the refund, its payment and its

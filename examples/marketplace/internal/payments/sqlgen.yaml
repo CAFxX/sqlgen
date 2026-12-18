@@ -295,10 +295,11 @@ statements:
   # value the pipeline may compute), once per cause (named :cause:public_id: a repeat opens
   # nothing). One statement writes the refunds, reserves their amounts on the intents (whose
   # constraint keeps what is refunded within what was captured, and whose row locks make the
-  # refunds of one payment take turns), appends an event for each and enqueues each refund's
-  # durable workflow (as HandOver does a payment's): none of them without the others. One row, the
-  # number of refunds opened, when every suborder is of a captured payment; none otherwise. No
-  # money gets no refund.
+  # refunds of one payment take turns, taken in the order of their ids first, so that two such
+  # statements wait for each other and never deadlock), appends an event for each and enqueues each
+  # refund's durable workflow (as HandOver does a payment's): none of them without the others. One
+  # row, the number of refunds opened, when every suborder is of a captured payment; none
+  # otherwise. No money gets no refund.
   - name: OpenRefund
     kind: one
     sql: |
@@ -309,10 +310,17 @@ statements:
           AND i.status = 'captured'
         WHERE w.tenant_id = :tenant_id:int64
           {?Among: AND w.suborder_id = ANY (CAST(:suborders:Arg[string] AS bigint[]))}
+      ), held AS MATERIALIZED (
+        SELECT i.id FROM payments.intents i
+        WHERE i.tenant_id = :tenant_id AND i.id IN (SELECT intent_id FROM sale)
+        ORDER BY i.id
+        FOR NO KEY UPDATE
       ), refund AS (
+        -- the count reads every lock of held before the first refund, and so before reserved
         INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)
         SELECT tenant_id, intent_id, suborder_id, :cause:string || ':' || public_id, total_minor
-        FROM sale WHERE intent_id IS NOT NULL AND total_minor > 0
+        FROM sale, (SELECT count(*) FROM held) AS h
+        WHERE intent_id IS NOT NULL AND total_minor > 0
         ORDER BY intent_id, suborder_id
         ON CONFLICT (tenant_id, reference) DO NOTHING
         RETURNING tenant_id, id, public_id, intent_id, amount_minor

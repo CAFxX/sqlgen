@@ -282,6 +282,12 @@ func (l *Late) Add(d Due) {
 // Due is an overdue shipment (of a suborder) or return, as Ops.Late reads it.
 type Due = fulfillmentdb.Late
 
+// WaitForLocks bounds each wait for a lock of the rest of the transaction to wait (at least a
+// millisecond): past it, the statement that waits fails with SQLSTATE 55P03.
+func (o Ops) WaitForLocks(wait time.Duration) {
+	o.pl.WaitForLocks(max(wait.Milliseconds(), 1))
+}
+
 // CancelOverdue queues the cancellation of the shipments of the pick, and returns the ids of the
 // suborders it canceled, as the text of a bigint[], for the statements that give back their
 // money and their stock and record it (as Cancel's).
@@ -306,8 +312,9 @@ func (o Ops) ExpireOverdue(p Pick) *sqlgen.RowFuture[int64] {
 		Limit: int64(p.Limit)})
 }
 
-// Late reads what the pick would take, as it stands and whoever holds it, shipments first; Only
-// aside.
+// Late reads what the pick would take, as it stands, shipments first; Only aside. It skips what
+// another transaction holds, as the pick does, by locking the rest (in a read-committed
+// transaction).
 func (o Ops) Late(p Pick) *sqlgen.SliceFuture[Due] {
 	return o.pl.Late(fulfillmentdb.LateParams{Suborders: orders.Suborders(), TenantID: o.tenant,
 		Before: p.Before, ExceptSuborders: array(p.Except.Suborders), Limit: int64(p.Limit),

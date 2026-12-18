@@ -994,6 +994,7 @@ func TestAReturnIsOpenedAndEndedOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.refused(t, "not allowed", receive(), expire())
+		w.check(t)
 	}
 	var returns int
 	if err := w.super.QueryRow(`SELECT return_count FROM fulfillment.shipments

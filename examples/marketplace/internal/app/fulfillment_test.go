@@ -634,8 +634,10 @@ func TestTheSweepGoesOnPastWhatItCannotSweep(t *testing.T) {
 		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
 	}
 
-	// A payment another transaction holds costs the marketplace its attempt. (Alone: an attempt
-	// short enough to end soon is one that load could end for another too.)
+	// A payment another transaction holds, for longer than the sweep waits for a lock, costs the
+	// marketplace its attempt. (Alone: an attempt short enough to end soon is one that load could
+	// end for another too.)
+	app.SetSweepLockWait(a.ful, time.Hour)
 	if err := other.cancelDue(theirs[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -774,6 +776,52 @@ func TestTheSweepIsolatesARowTheDatabaseRefuses(t *testing.T) {
 		t.Fatalf("swept %+v (%v), want the ones mended", n, err)
 	}
 	if open := len(a.refunds(t)); open != 5 {
+		t.Errorf("%d refunds open, want one of each canceled shipment", open)
+	}
+	a.check(t)
+}
+
+// A shipment whose payment another transaction holds for longer than the sweep waits for a lock is
+// left to the next sweep, which takes it, and the rest of its page is done; so is one that a held
+// shipment comes before, in the read that takes apart a page that failed.
+func TestTheSweepLeavesWhatWaitsTooLongToTheNext(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	var (
+		sales []sale
+		parts []part
+	)
+	for range 4 {
+		s, ps := a.paid(t, "", map[int]int64{0: 1})
+		a.due(t, ps[0])
+		sales, parts = append(sales, s), append(parts, ps[0])
+	}
+	app.SetSweepLockWait(a.ful, 20*time.Millisecond) // which the lock held must outlast
+	tx, _ := testpg.BeginScoped(t, a.DB(), a.Tenant, nil)
+	if _, err := tx.Exec(shipmentLock, a.Tenant, parts[0].name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(intentLock, a.Tenant, sales[2].Payment); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		page int
+		want app.Swept
+	}{{1, app.Swept{Canceled: 2}}, {10, app.Swept{}}} {
+		n, err := a.ful.Sweep(ctx, a.control, c.page, time.Minute,
+			func(f app.Finding) { t.Error(f) })
+		if err != nil || n != c.want {
+			t.Fatalf("page %d: swept %+v (%v), want %+v", c.page, n, err, c.want)
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.ful.Sweep(ctx, a.control, 10, time.Minute, func(f app.Finding) { t.Error(f) })
+	if err != nil || n != (app.Swept{Canceled: 2}) {
+		t.Fatalf("swept %+v (%v), want what was held", n, err)
+	}
+	if open := len(a.refunds(t)); open != 4 {
 		t.Errorf("%d refunds open, want one of each canceled shipment", open)
 	}
 	a.check(t)

@@ -25,6 +25,9 @@ func CapRuns(s *Payments, pages int) { s.runPages = pages }
 // CapSweeps lowers the pages of f's sweep of a marketplace (MaxRunPages).
 func CapSweeps(f *Fulfillment, pages int) { f.sweepPages = pages }
 
+// SetSweepLockWait sets how long f's sweep waits for a lock (SweepLockWait).
+func SetSweepLockWait(f *Fulfillment, wait time.Duration) { f.lockWait = wait }
+
 // QueueCheckout queues the script of Checkout on p, for a test that measures its statements, and
 // returns the read of the order placed under the request's key.
 func QueueCheckout(p *sqlgen.Pipeline, tenant platform.TenantID, buyer int64,

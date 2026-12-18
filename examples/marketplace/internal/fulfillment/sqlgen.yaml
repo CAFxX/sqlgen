@@ -94,6 +94,15 @@ statements:
       ORDER BY t.tenant_id
       LIMIT :limit:int64
 
+  # Bounds each wait of the rest of the transaction for a lock to :wait_ms milliseconds
+  # (lock_timeout, SQLSTATE 55P03 past it): a sweep skips the shipments and returns another
+  # transaction holds, and waits only so long for the payments, stock and orders they touch.
+  - name: WaitForLocks
+    kind: one
+    sql: |
+      SELECT set_config('lock_timeout', CAST(CAST(:wait_ms:int64 AS bigint) AS text), true)
+             AS lock_timeout:string
+
   # A sweep of one marketplace takes a page of what was overdue at :before (or now, if that is
   # earlier), at most :limit of each kind, the longest overdue first, in two statements of one
   # pipeline. A row another transaction holds is skipped (SKIP LOCKED): a later sweep takes it. The
@@ -155,15 +164,17 @@ statements:
       )
       SELECT count(*) AS expired:int64 FROM expired
 
-  # What such a page would take, as it stands (no lock): the overdue shipments, by their suborders,
-  # and returns, for a sweep that splits a page the database refused.
+  # What such a page would take, as it stands: the overdue shipments, by their suborders, and
+  # returns, but those another transaction holds, for a sweep that splits a page that failed. The
+  # locks that skip them go with the transaction of the read.
   - name: Late
     kind: many
     args: struct
     result_type: Late
     sql: |
       SELECT l.is_return:bool, l.id:int64, l.public_id:platform.PublicID
-      FROM ((SELECT false AS is_return, h.suborder_id AS id, s.public_id
+      FROM (SELECT * FROM (
+             SELECT false AS is_return, h.suborder_id AS id, s.public_id
              FROM fulfillment.shipments h
              JOIN (:suborders:sqlgen.Query) AS s
                ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id
@@ -172,15 +183,18 @@ statements:
                                     statement_timestamp())
                AND h.suborder_id <> ALL (CAST(:except_suborders:string AS bigint[]))
              ORDER BY h.ship_by, h.suborder_id
-             LIMIT :limit:int64)
+             LIMIT :limit:int64
+             FOR NO KEY UPDATE OF h SKIP LOCKED) AS d
             UNION ALL
-            (SELECT true, r.id, r.public_id
+            SELECT * FROM (
+             SELECT true, r.id, r.public_id
              FROM fulfillment.returns r
              WHERE r.tenant_id = :tenant_id AND r.status = 'requested'
                AND r.receive_by <= LEAST(CAST(:before AS timestamptz), statement_timestamp())
                AND r.id <> ALL (CAST(:except_returns:string AS bigint[]))
              ORDER BY r.receive_by, r.id
-             LIMIT :limit)) AS l
+             LIMIT :limit
+             FOR NO KEY UPDATE OF r SKIP LOCKED) AS e) AS l
 
   # ---- Returns ----
 

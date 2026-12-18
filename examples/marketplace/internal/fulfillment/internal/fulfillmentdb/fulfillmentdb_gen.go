@@ -25,7 +25,7 @@ type Queries struct {
 	cache       *genrt.StmtCache
 	txCache     *genrt.TxStmtCache
 	usePrepared bool
-	fastSlots   *[4]atomic.Pointer[genrt.ManagedStmt]
+	fastSlots   *[5]atomic.Pointer[genrt.ManagedStmt]
 }
 
 // New creates a new Queries instance with a dedicated StmtCache configured by opts. The views made by
@@ -35,7 +35,7 @@ func New(db *sql.DB, opts ...sqlgen.CacheOption) *Queries {
 		db:          db,
 		cache:       genrt.NewStmtCache(opts...),
 		usePrepared: true,
-		fastSlots:   new([4]atomic.Pointer[genrt.ManagedStmt]),
+		fastSlots:   new([5]atomic.Pointer[genrt.ManagedStmt]),
 	}
 }
 
@@ -896,6 +896,121 @@ func (pl *Pipeline) Overdue(before *time.Time, afterTenant int64, limit int64, s
 	return (*sqlgen.SliceFuture[Overdue])(fut)
 }
 
+type paramsWaitForLocks struct {
+	WaitMs int64
+}
+
+var descWaitForLocks = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:      "WaitForLocks",
+	Package:   "fulfillmentdb",
+	StmtVerb:  genrt.VerbSelect,
+	StaticSQL: "SELECT set_config('lock_timeout', CAST(CAST($1 AS bigint) AS text), true)\n       AS lock_timeout",
+	Segments:  []string{"SELECT set_config('lock_timeout', CAST(CAST(", " AS bigint) AS text), true)\n       AS lock_timeout", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"lock_timeout"},
+	ResultExpr: "set_config('lock_timeout', CAST(CAST( AS bigint) AS text), true)",
+})
+
+func expandWaitForLocksParams(dst *[]any, dialect genrt.Dialect, p paramsWaitForLocks) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.WaitMs)
+	return nil
+}
+
+func expandWaitForLocksArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandWaitForLocksParams(dst, dialect, params.(paramsWaitForLocks))
+}
+
+func computeWaitForLocksKey(p paramsWaitForLocks) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	vk := genrt.MakeVariantKey(descWaitForLocks.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// WaitForLocksQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func WaitForLocksQuery(waitMs int64) sqlgen.Query {
+	p := paramsWaitForLocks{
+		WaitMs: waitMs,
+	}
+	_, colMask, flagMask, _ := computeWaitForLocksKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descWaitForLocks, in, p, expandWaitForLocksArgs)
+}
+
+func scanWaitForLocksRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) WaitForLocks(ctx context.Context, waitMs int64) (string, error) {
+	var zero string
+	p := paramsWaitForLocks{
+		WaitMs: waitMs,
+	}
+	vk, colMask, flagMask, approxArgs := computeWaitForLocksKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandWaitForLocksParams(argBuf, sqlDialect, p)
+	_ = colMask
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descWaitForLocks.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descWaitForLocks, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanWaitForLocksRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) WaitForLocks(waitMs int64) *sqlgen.RowFuture[string] {
+	p := paramsWaitForLocks{
+		WaitMs: waitMs,
+	}
+	vk, colMask, flagMask, approxArgs := computeWaitForLocksKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandWaitForLocksParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[1]
+	}
+	fut := genrt.QueueRow(pl.p, descWaitForLocks.StmtID, descWaitForLocks, in, vk, slot, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanWaitForLocksRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[string])(fut)
+}
+
 type CancelOverdueParams struct {
 	Before          time.Time
 	OnlySuborders   *string
@@ -1158,7 +1273,7 @@ var descLate = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "Late",
 	Package:  "fulfillmentdb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM ((SELECT false AS is_return, h.suborder_id AS id, s.public_id\n       FROM fulfillment.shipments h\n       JOIN (", ") AS s\n         ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id\n       WHERE h.tenant_id = ", " AND h.status = 'awaiting'\n         AND h.ship_by <= LEAST(CAST(", " AS timestamptz),\n                              statement_timestamp())\n         AND h.suborder_id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY h.ship_by, h.suborder_id\n       LIMIT ", ")\n      UNION ALL\n      (SELECT true, r.id, r.public_id\n       FROM fulfillment.returns r\n       WHERE r.tenant_id = ", " AND r.status = 'requested'\n         AND r.receive_by <= LEAST(CAST(", " AS timestamptz), statement_timestamp())\n         AND r.id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY r.receive_by, r.id\n       LIMIT ", ")) AS l", ""},
+	Segments: []string{"SELECT ", "\n", "FROM (SELECT * FROM (\n       SELECT false AS is_return, h.suborder_id AS id, s.public_id\n       FROM fulfillment.shipments h\n       JOIN (", ") AS s\n         ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id\n       WHERE h.tenant_id = ", " AND h.status = 'awaiting'\n         AND h.ship_by <= LEAST(CAST(", " AS timestamptz),\n                              statement_timestamp())\n         AND h.suborder_id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY h.ship_by, h.suborder_id\n       LIMIT ", "\n       FOR NO KEY UPDATE OF h SKIP LOCKED) AS d\n      UNION ALL\n      SELECT * FROM (\n       SELECT true, r.id, r.public_id\n       FROM fulfillment.returns r\n       WHERE r.tenant_id = ", " AND r.status = 'requested'\n         AND r.receive_by <= LEAST(CAST(", " AS timestamptz), statement_timestamp())\n         AND r.id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY r.receive_by, r.id\n       LIMIT ", "\n       FOR NO KEY UPDATE OF r SKIP LOCKED) AS e) AS l", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -1792,7 +1907,7 @@ func (q *Queries) ReceiveReturn(ctx context.Context, tenantID int64, returnParam
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descReceiveReturn.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descReceiveReturn, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descReceiveReturn.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descReceiveReturn, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) ReceiveReturn(tenantID int64, returnParam platform.PublicID, sellerID int64) *sqlgen.ExecFuture {
@@ -1810,7 +1925,7 @@ func (pl *Pipeline) ReceiveReturn(tenantID int64, returnParam platform.PublicID,
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[1]
+		slot = &pl.q.fastSlots[2]
 	}
 	fut := pl.p.QueueExec(descReceiveReturn.StmtID, descReceiveReturn, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1911,7 +2026,7 @@ func (q *Queries) MarkRestock(ctx context.Context, restock string, tenantID int6
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descMarkRestock.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descMarkRestock, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descMarkRestock.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[3], sqlDialect, descMarkRestock, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1938,7 +2053,7 @@ func (pl *Pipeline) MarkRestock(restock string, tenantID int64, returnParam plat
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
+		slot = &pl.q.fastSlots[3]
 	}
 	fut := genrt.QueueRow(pl.p, descMarkRestock.StmtID, descMarkRestock, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int32) error { return scanMarkRestockRow(rs, dst, colMask) },
@@ -2302,7 +2417,7 @@ func (q *Queries) ReturnOf(ctx context.Context, tenantID int64, returnParam plat
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReturnOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[3]), sqlDialect, descReturnOf, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descReturnOf.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[4]), sqlDialect, descReturnOf, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -2330,7 +2445,7 @@ func (pl *Pipeline) ReturnOf(tenantID int64, returnParam platform.PublicID, sell
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[3]
+		slot = &pl.q.fastSlots[4]
 	}
 	fut := genrt.QueueRow(pl.p, descReturnOf.StmtID, descReturnOf, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *ReturnRow) error { return scanReturnOfRow(rs, dst, colMask) },

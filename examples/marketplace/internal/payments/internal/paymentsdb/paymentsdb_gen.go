@@ -2023,9 +2023,9 @@ var descOpenRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "paymentsdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 5, WithEnd: 388, WithMain: 389,
+	HoistWith:  true, WithSeg: 6, WithEnd: 388, WithMain: 389,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH sale AS MATERIALIZED (\n  SELECT w.tenant_id, w.suborder_id, w.total_minor, w.public_id, i.id AS intent_id\n  FROM (", ") AS w\n  LEFT JOIN payments.intents i ON i.tenant_id = w.tenant_id AND i.order_id = w.order_id\n    AND i.status = 'captured'\n  WHERE w.tenant_id = ", "\n    ", "\n), refund AS (\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", " || ':' || public_id, total_minor\n  FROM sale WHERE intent_id IS NOT NULL AND total_minor > 0\n  ORDER BY intent_id, suborder_id\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + r.n,\n      updated_at = statement_timestamp()\n  FROM (SELECT intent_id, sum(amount_minor)::bigint AS amount_minor, count(*)::int AS n\n        FROM refund GROUP BY intent_id) AS r\n  WHERE i.tenant_id = ", " AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version - r.n AS version\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT v.tenant_id, v.id,\n         v.version + row_number() OVER (PARTITION BY f.intent_id ORDER BY f.id),\n         'refund_requested', f.amount_minor\n  FROM reserved v JOIN refund f ON f.intent_id = v.id\n)\nSELECT count(e.workflow_id) AS opened\n", "FROM (SELECT dbos.enqueue_workflow(\n        workflow_name => ", ",\n        queue_name => ", ",\n        positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n          'tenant', r.tenant_id, 'refund', r.public_id)],\n        workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id) AS workflow_id\n      FROM refund r) AS e\nHAVING ", "NOT EXISTS (SELECT 1 FROM sale WHERE intent_id IS NULL)", ""},
+	Segments:  []string{"WITH sale AS MATERIALIZED (\n  SELECT w.tenant_id, w.suborder_id, w.total_minor, w.public_id, i.id AS intent_id\n  FROM (", ") AS w\n  LEFT JOIN payments.intents i ON i.tenant_id = w.tenant_id AND i.order_id = w.order_id\n    AND i.status = 'captured'\n  WHERE w.tenant_id = ", "\n    ", "\n), held AS MATERIALIZED (\n  SELECT i.id FROM payments.intents i\n  WHERE i.tenant_id = ", " AND i.id IN (SELECT intent_id FROM sale)\n  ORDER BY i.id\n  FOR NO KEY UPDATE\n), refund AS (\n  -- the count reads every lock of held before the first refund, and so before reserved\n  INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)\n  SELECT tenant_id, intent_id, suborder_id, ", " || ':' || public_id, total_minor\n  FROM sale, (SELECT count(*) FROM held) AS h\n  WHERE intent_id IS NOT NULL AND total_minor > 0\n  ORDER BY intent_id, suborder_id\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id, public_id, intent_id, amount_minor\n), reserved AS (\n  UPDATE payments.intents i\n  SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + r.n,\n      updated_at = statement_timestamp()\n  FROM (SELECT intent_id, sum(amount_minor)::bigint AS amount_minor, count(*)::int AS n\n        FROM refund GROUP BY intent_id) AS r\n  WHERE i.tenant_id = ", " AND i.id = r.intent_id\n  RETURNING i.tenant_id, i.id, i.version - r.n AS version\n), logged AS (\n  INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)\n  SELECT v.tenant_id, v.id,\n         v.version + row_number() OVER (PARTITION BY f.intent_id ORDER BY f.id),\n         'refund_requested', f.amount_minor\n  FROM reserved v JOIN refund f ON f.intent_id = v.id\n)\nSELECT count(e.workflow_id) AS opened\n", "FROM (SELECT dbos.enqueue_workflow(\n        workflow_name => ", ",\n        queue_name => ", ",\n        positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n          'tenant', r.tenant_id, 'refund', r.public_id)],\n        workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id) AS workflow_id\n      FROM refund r) AS e\nHAVING ", "NOT EXISTS (SELECT 1 FROM sale WHERE intent_id IS NULL)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
@@ -2035,6 +2035,7 @@ var descOpenRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 				{Kind: genrt.SlotScalar},
 			},
 		}},
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotColPreds},
@@ -2059,6 +2060,7 @@ func expandOpenRefundParams(dst *[]any, dialect genrt.Dialect, p paramsOpenRefun
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, p.Suborders)
 	}
+	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Cause)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Workflow)
@@ -2077,6 +2079,7 @@ func expandOpenRefundPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsO
 	if p.blocks&(1<<0) != 0 {
 		*dst = append(*dst, genrt.BindArg(h, "paymentsdb.OpenRefund", "Suborders", fwd0))
 	}
+	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Cause)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Workflow)

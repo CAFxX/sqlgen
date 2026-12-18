@@ -743,7 +743,7 @@ func TestFindingsSayWhatTheyAreAbout(t *testing.T) {
 		`level=ERROR msg="payflow: a refund needs a person"`: {Refund: id,
 			RefundStatus: payments.RefundDeclined},
 		`level=ERROR msg="payflow: an overdue shipment needs a person"`: {Suborder: id},
-		`level=WARN msg="payflow: an overdue return is not ended"`:      {Return: id},
+		`level=ERROR msg="payflow: an overdue return needs a person"`:   {Return: id},
 		`level=WARN msg="payflow: a payout is not ended"`: {Payout: id,
 			PayoutStatus: ledger.PayoutRequested},
 		`level=ERROR msg="payflow: a payout needs a person"`: {Payout: id,
