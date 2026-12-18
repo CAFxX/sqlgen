@@ -401,8 +401,9 @@ func TestAHandBackIsOncePerStop(t *testing.T) {
 
 // However long a provider is away (a pass every Idle, each attempt unanswered), each hand-back of
 // what its workflows cannot get an answer about waits twice as long as the one before: an item has
-// a hand-back for each doubling of the outage, and a person is told from the second. An answer once
-// it is back ends each.
+// a hand-back for each doubling of the outage, and a person is told from the second. After the
+// eighth it is given up, and a person told again every 2^8 Idle. An answer once it is back ends
+// each.
 func TestAHandBackWaitsLongerEachTime(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
@@ -413,7 +414,7 @@ func TestAHandBackWaitsLongerEachTime(t *testing.T) {
 	a.owes(t, a.seller(t, "away"), 100)
 	a.payOut(t, 100)
 	a.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Unreachable })
-	const kinds, hours = 3, 32
+	const kinds, hours = 3, 31
 	tried := map[string]bool{}
 	var rounds []int // hours at which a pass handed each back
 	for hour := 1; hour <= hours; hour++ {
@@ -454,12 +455,24 @@ func TestAHandBackWaitsLongerEachTime(t *testing.T) {
 	if want := []int{1, 3, 7, 15, 31}; !slices.Equal(rounds, want) {
 		t.Fatalf("handed back at hours %v, want %v", rounds, want)
 	}
-	// longer still, no hand-back waits more than 2^8 Idle: about a workflow's life
-	for _, want := range []int{6, 7, 8, 8} {
-		a.age(t, 256*time.Hour)
-		rounds = append(rounds, want)
-		if _, found := a.pass(t, 0); len(found) != kinds || found[0].HandBacks != want {
-			t.Fatalf("%d hand-backs in: %+v", want, found)
+	// longer still: the n-th waits 2^(n-1) Idle, and none comes after the eighth
+	for n := 6; n <= 10; n++ {
+		wait := time.Duration(1<<min(n-1, 8)) * time.Hour
+		a.age(t, wait-time.Hour)
+		if tally, found := a.pass(t, 0); tally != (app.Tally{}) {
+			t.Fatalf("an hour before hand-back %d: %+v %+v", n, tally, found)
+		}
+		a.age(t, time.Hour)
+		tally, found := a.pass(t, 0)
+		want, err := app.Tally{HandedBack: kinds}, app.ErrHandedBack
+		if n > 8 {
+			want, err = app.Tally{GivenUp: kinds}, app.ErrGivenUp
+		} else {
+			rounds = append(rounds, n)
+		}
+		if tally != want || found[0].HandBacks != min(n, 8) || !errors.Is(found[0].Err, err) ||
+			!found[0].NeedsPerson() {
+			t.Fatalf("hand-back %d: %+v %+v", n, tally, found)
 		}
 	}
 	// the provider is back: what stops now in the marketplace is handed back, the rest not yet
@@ -470,7 +483,7 @@ func TestAHandBackWaitsLongerEachTime(t *testing.T) {
 	lateRefund := a.canceled(t, parts[0])
 	a.owes(t, a.seller(t, "back"), 100)
 	a.payOut(t, 100)
-	a.age(t, time.Hour)
+	a.age(t, 17*time.Hour) // more than 2^4 Idle: the eighth waits 2^8, every one of it
 	_, found := a.pass(t, 0)
 	if len(found) != kinds || found[0].Payment != late.Payment || found[1].Refund != lateRefund ||
 		found[2].Payout == (platform.PublicID{}) || found[0].HandBacks+found[1].HandBacks+
@@ -539,6 +552,42 @@ func TestAMoveResetsTheHandBacks(t *testing.T) {
 	}
 	answer(payments.AuthorizationPending) // it did not move
 	if got := after(2); !slices.Equal(got, []int{2}) {
+		t.Fatalf("once answered: %v", got)
+	}
+}
+
+// A refund or payout the provider answers about and has not decided on is not handed back
+// sooner: the answer puts the next hand-back off, and the doubling goes on.
+func TestAnAnswerKeepsTheHandBacks(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	_, parts := a.both(t)
+	refund := a.canceled(t, parts[0])
+	a.owes(t, a.seller(t, "undecided"), 100)
+	a.payOut(t, 100)
+	payout := a.payoutRows(t)[0].id
+	a.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Pend })
+	after := func(hours int) (got []int) {
+		t.Helper()
+		for range hours {
+			a.age(t, time.Hour)
+			_, found := a.pass(t, 0)
+			for _, f := range found {
+				got = append(got, f.HandBacks)
+			}
+		}
+		return got
+	}
+	if got := after(3); !slices.Equal(got, []int{1, 1, 2, 2}) {
+		t.Fatalf("before an answer: %v", got)
+	}
+	if got := a.refund(t, refund); got != payments.RefundRequested {
+		t.Fatalf("the refund is %s", got)
+	}
+	if got := get(a.pay.AdvancePayout(ctx, a.Tenant, payout))(t); got != ledger.PayoutRequested {
+		t.Fatalf("the payout is %s", got)
+	}
+	if got := after(4); !slices.Equal(got, []int{3, 3}) {
 		t.Fatalf("once answered: %v", got)
 	}
 }

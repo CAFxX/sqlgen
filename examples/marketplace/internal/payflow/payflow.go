@@ -288,7 +288,7 @@ func (w *Worker) pass(ctx context.Context) {
 		w.cfg.Logger.ErrorContext(ctx, "payflow: reconciliation failed", "error", err)
 	case tally != app.Tally{}:
 		w.cfg.Logger.InfoContext(ctx, "payflow: reconciled", "handed_back", tally.HandedBack,
-			"disputed", tally.Disputed, "declined", tally.Declined)
+			"given_up", tally.GivenUp, "disputed", tally.Disputed, "declined", tally.Declined)
 	}
 	swept, err := w.cfg.Fulfillment.Sweep(ctx, w.cfg.Control, reconcilePage,
 		w.cfg.AttemptTimeout, w.report(ctx))
@@ -326,7 +326,7 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 			"payment", f.Payment, "status", f.Status, "refund", f.Refund,
 			"refund_status", f.RefundStatus, "suborder", f.Suborder, "return", f.Return,
 			"payout", f.Payout, "payout_status", f.PayoutStatus, "provider", f.Provider,
-			"event", f.Event, "reason", f.Err)
+			"event", f.Event, "hand_backs", f.HandBacks, "reason", f.Err)
 	}
 }
 

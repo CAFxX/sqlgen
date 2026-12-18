@@ -48,7 +48,7 @@ CREATE TABLE payments.intents (
     updated_at          timestamptz NOT NULL DEFAULT now(),
     -- when an attempt last recorded an answer about it, or reconciliation last handed it back;
     -- handbacks is how many times reconciliation handed it back since it last moved, which spaces
-    -- out the next hand-back (HandBack)
+    -- out the next hand-back and ends them at 8 (HandBack)
     attempted_at        timestamptz NOT NULL DEFAULT statement_timestamp(),
     handbacks           smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 8),
     PRIMARY KEY (tenant_id, id),

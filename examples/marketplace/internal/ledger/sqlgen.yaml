@@ -321,7 +321,7 @@ statements:
         SELECT p.id, p.attempted_at, p.handbacks FROM ledger.payouts p
         WHERE p.tenant_id = :tenant_id:int64 AND p.status = 'requested'
           AND p.attempted_at <= CAST(:quiet:time.Time AS timestamptz)
-                - (power(2, p.handbacks)::bigint - 1)
+                - ((CAST(1 AS bigint) << p.handbacks) - 1)
                   * CAST(:idle_us:int64 AS bigint) * interval '1 microsecond'
         ORDER BY p.attempted_at, p.id
         LIMIT :limit:int64
@@ -333,16 +333,16 @@ statements:
         WHERE p.tenant_id = :tenant_id AND p.id = d.id
         RETURNING p.tenant_id, p.id, p.public_id,
                   (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,
-                  p.handbacks
+                  d.handbacks AS before, p.handbacks
       )
       SELECT h.public_id:platform.PublicID,
-             dbos.enqueue_workflow(
+             CASE WHEN h.before < 8 THEN dbos.enqueue_workflow(
                workflow_name => :workflow:string,
                queue_name => :queue:string,
                positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
                  'tenant', h.tenant_id, 'payout', h.public_id)],
-               workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)
-               AS workflow_id:string,
+               workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since) END
+               AS workflow_id:*string,
              CAST(h.handbacks AS int) AS handbacks:int32
       FROM handed h
       ORDER BY h.id
@@ -356,7 +356,7 @@ statements:
       FROM (SELECT statement_timestamp()
                      - CAST(:idle_us:int64 AS bigint) * interval '1 microsecond' AS quiet) AS w
       JOIN ledger.payouts p ON p.attempted_at
-          <= w.quiet - (power(2, p.handbacks)::bigint - 1)
+          <= w.quiet - ((CAST(1 AS bigint) << p.handbacks) - 1)
              * CAST(:idle_us AS bigint) * interval '1 microsecond'
       WHERE p.status = 'requested' AND p.tenant_id > :after_tenant:int64
       ORDER BY p.tenant_id

@@ -173,7 +173,7 @@ type PayoutRow struct {
 
 type HandedBackPayout struct {
 	PublicID   platform.PublicID
-	WorkflowID string
+	WorkflowID *string
 	Handbacks  int32
 }
 
@@ -1563,9 +1563,9 @@ var descHandBackPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	SortKeys:    []string{"h.id"},
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
-	HoistWith:   true, WithSeg: 5, WithEnd: 161, WithMain: 162,
+	HoistWith:   true, WithSeg: 5, WithEnd: 184, WithMain: 185,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH due AS (\n  SELECT p.id, p.attempted_at, p.handbacks FROM ledger.payouts p\n  WHERE p.tenant_id = ", " AND p.status = 'requested'\n    AND p.attempted_at <= CAST(", " AS timestamptz)\n          - (power(2, p.handbacks)::bigint - 1)\n            * CAST(", " AS bigint) * interval '1 microsecond'\n  ORDER BY p.attempted_at, p.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF p SKIP LOCKED\n), handed AS (\n  UPDATE ledger.payouts p\n  SET attempted_at = statement_timestamp(), handbacks = least(d.handbacks + 1, 8)\n  FROM due d\n  WHERE p.tenant_id = ", " AND p.id = d.id\n  RETURNING p.tenant_id, p.id, p.public_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,\n            p.handbacks\n)\nSELECT h.public_id,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payout', h.public_id)],\n         workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id,\n       CAST(h.handbacks AS int) AS handbacks\n", "FROM handed h\n", "ORDER BY h.id"},
+	Segments:  []string{"WITH due AS (\n  SELECT p.id, p.attempted_at, p.handbacks FROM ledger.payouts p\n  WHERE p.tenant_id = ", " AND p.status = 'requested'\n    AND p.attempted_at <= CAST(", " AS timestamptz)\n          - ((CAST(1 AS bigint) << p.handbacks) - 1)\n            * CAST(", " AS bigint) * interval '1 microsecond'\n  ORDER BY p.attempted_at, p.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF p SKIP LOCKED\n), handed AS (\n  UPDATE ledger.payouts p\n  SET attempted_at = statement_timestamp(), handbacks = least(d.handbacks + 1, 8)\n  FROM due d\n  WHERE p.tenant_id = ", " AND p.id = d.id\n  RETURNING p.tenant_id, p.id, p.public_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,\n            d.handbacks AS before, p.handbacks\n)\nSELECT h.public_id,\n       CASE WHEN h.before < 8 THEN dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payout', h.public_id)],\n         workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since) END\n         AS workflow_id,\n       CAST(h.handbacks AS int) AS handbacks\n", "FROM handed h\n", "ORDER BY h.id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1705,8 +1705,8 @@ var descStalledPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	Package:    "ledgerdb",
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
-	StaticSQL:  "SELECT DISTINCT p.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST($1 AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN ledger.payouts p ON p.attempted_at\n    <= w.quiet - (power(2, p.handbacks)::bigint - 1)\n       * CAST($2 AS bigint) * interval '1 microsecond'\nWHERE p.status = 'requested' AND p.tenant_id > $3\nORDER BY p.tenant_id\nLIMIT $4",
-	Segments:   []string{"SELECT DISTINCT p.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN ledger.payouts p ON p.attempted_at\n    <= w.quiet - (power(2, p.handbacks)::bigint - 1)\n       * CAST(", " AS bigint) * interval '1 microsecond'\nWHERE p.status = 'requested' AND p.tenant_id > ", "\n", "ORDER BY p.tenant_id\nLIMIT ", ""},
+	StaticSQL:  "SELECT DISTINCT p.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST($1 AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN ledger.payouts p ON p.attempted_at\n    <= w.quiet - ((CAST(1 AS bigint) << p.handbacks) - 1)\n       * CAST($2 AS bigint) * interval '1 microsecond'\nWHERE p.status = 'requested' AND p.tenant_id > $3\nORDER BY p.tenant_id\nLIMIT $4",
+	Segments:   []string{"SELECT DISTINCT p.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN ledger.payouts p ON p.attempted_at\n    <= w.quiet - ((CAST(1 AS bigint) << p.handbacks) - 1)\n       * CAST(", " AS bigint) * interval '1 microsecond'\nWHERE p.status = 'requested' AND p.tenant_id > ", "\n", "ORDER BY p.tenant_id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},

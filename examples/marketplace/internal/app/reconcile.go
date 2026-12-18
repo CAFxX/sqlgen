@@ -18,8 +18,9 @@ type Reconciliation struct {
 	Grace time.Duration
 	// Idle is how long a payment, refund or payout that is not final may go with no answer of the
 	// provider recorded about it before it is handed back to a new workflow: longer than a
-	// workflow waits between two attempts, and an attempt, so that a live one is left alone. At
-	// least a microsecond, the database's resolution.
+	// workflow waits between two attempts, and an attempt, so that a live one is left alone; and
+	// times 2^n after its n-th hand-back since it last moved. At least a microsecond, the
+	// database's resolution.
 	Idle time.Duration
 	// Page is how many rows are read in a round trip, and how many of a kind are handed back in a
 	// marketplace in a pass, 1 to MaxReconciliationPage.
@@ -60,9 +61,9 @@ type Finding struct {
 // failed, so that the seller has not had theirs; a refund or payout was sent and not recorded
 // (ErrUnrecorded); an overdue shipment was not canceled, so that the buyer has neither the goods
 // nor the money; or a payout run stopped at its limit (ErrRunCapped), so that sellers may go
-// unpaid; or reconciliation handed it back again (HandBacks of 2 or more), so that its work has
-// gone without an answer, or failed, for Idle and twice as long again. What is unfinished is tried
-// again, by its workflow or the next pass.
+// unpaid; or reconciliation handed it back again (HandBacks of 2 or more), so that its workflows
+// stopped twice since it last moved, or gave it up (ErrGivenUp). What is unfinished is tried
+// again, by its workflow or the next pass, unless it was given up.
 func (f Finding) NeedsPerson() bool {
 	return f.Event != "" || f.Status == payments.Capturing ||
 		f.RefundStatus == payments.RefundDeclined || f.PayoutStatus == ledger.PayoutFailed ||
@@ -71,13 +72,20 @@ func (f Finding) NeedsPerson() bool {
 		errors.Is(f.Err, ErrRunCapped) || f.HandBacks > 1
 }
 
+// ErrGivenUp is the error of a finding of a payment, refund or payout that stopped after its eighth
+// hand-back since it last moved: none is enqueued for it until it moves or a person resets its
+// handbacks (as the application, in its marketplace's scope), and it is reported again every 2^8
+// Idle until then.
+var ErrGivenUp = errors.New("app: handed back eight times with no move since: given up")
+
 // ErrHandedBack is the error of a finding of a payment, refund or payout whose work had stopped,
 // which a pass handed back to a new workflow (named in the error).
 var ErrHandedBack = errors.New("app: no answer was recorded about it for too long: handed back")
 
 // Tally counts what a pass came across: payments, refunds and payouts whose work had stopped,
-// which it handed back, disputed notifications, and declined refunds nobody has resolved.
-type Tally struct{ HandedBack, Disputed, Declined int }
+// which it handed back, or gave up, disputed notifications, and declined refunds nobody has
+// resolved.
+type Tally struct{ HandedBack, GivenUp, Disputed, Declined int }
 
 // Reconcile is one pass over what is left over, in every marketplace; it asks the provider nothing.
 // Every disputed notification, and every declined refund that nobody has resolved (the operator,
@@ -87,10 +95,10 @@ type Tally struct{ HandedBack, Disputed, Declined int }
 // (ErrHandedBack): a payment not final Grace after its window, a refund or payout still requested,
 // about which no attempt has recorded an answer for Idle. The workflow takes it on under the rules
 // of every attempt, and is safe beside one that is still alive. Each hand-back since the item last
-// moved doubles the wait before the next (Idle times 2^HandBacks, payments.Ops.HandBack), so that
-// however long a provider is away an item has few live workflows (about nine in a workflow's life,
-// then two), and however its workflows died it is handed back again. found is called with each
-// finding.
+// moved doubles the wait before the next (Idle times 2^HandBacks, payments.Ops.HandBack); one due
+// after the eighth is given up and reported (ErrGivenUp), and again every 2^8 Idle. So however
+// long a provider is away, an item has eight hand-backs at most in a state, and is not lost from
+// sight. found is called with each finding.
 //
 // control is the control plane's database (platform.RoleOperator), which is only read: a page of
 // every list in one round trip at a time. What is handed back is handed back in its tenant's scope,
@@ -105,10 +113,15 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 		return tally, fmt.Errorf("app: %+v: want a Grace of 0 or more, an Idle of a microsecond "+
 			"or more and a Page of 1 to %d", r, MaxReconciliationPage)
 	}
-	handed := func(f Finding, workflow string, handBacks int32) {
+	handed := func(f Finding, workflow *string, handBacks int32) {
 		f.HandBacks = int(handBacks)
-		f.Err = fmt.Errorf("%w to workflow %s", ErrHandedBack, workflow)
-		tally.HandedBack++
+		if workflow == nil {
+			f.Err = ErrGivenUp
+			tally.GivenUp++
+		} else {
+			f.Err = fmt.Errorf("%w to workflow %s", ErrHandedBack, *workflow)
+			tally.HandedBack++
+		}
 		found(f)
 	}
 	disputes := pages(func(p *sqlgen.Pipeline,
@@ -180,7 +193,7 @@ func (s *Payments) Reconcile(ctx context.Context, control *platform.DB, r Reconc
 }
 
 // handBack hands back the tenant's work of a kind that had stopped by a stall's cutoffs (queue),
-// in its scope and one round trip, and reports each thing handed back.
+// in its scope and one round trip, and reports each thing handed back or given up.
 func handBack[T any](ctx context.Context, db *platform.DB, tenant platform.TenantID,
 	queue func(*sqlgen.Pipeline) *sqlgen.SliceFuture[T], report func(T)) error {
 	var rows *sqlgen.SliceFuture[T]

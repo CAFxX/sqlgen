@@ -180,7 +180,7 @@ type Row struct {
 type HandedBack struct {
 	PublicID   platform.PublicID
 	Status     string
-	WorkflowID string
+	WorkflowID *string
 	Handbacks  int32
 }
 
@@ -207,7 +207,7 @@ type RefundRow struct {
 type HandedBackRefund struct {
 	PublicID   platform.PublicID
 	Payment    platform.PublicID
-	WorkflowID string
+	WorkflowID *string
 	Handbacks  int32
 }
 
@@ -1480,9 +1480,9 @@ var descHandBack = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	SortKeys:    []string{"h.expires_at", "h.public_id"},
 	SortKeyMods: []string{"", ""},
 	DataModCTE:  true,
-	HoistWith:   true, WithSeg: 6, WithEnd: 179, WithMain: 180,
+	HoistWith:   true, WithSeg: 6, WithEnd: 202, WithMain: 203,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH due AS (\n  SELECT i.id, i.attempted_at, i.handbacks FROM payments.intents i\n  WHERE i.tenant_id = ", "\n    AND i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n          'capturing')\n    AND i.expires_at <= ", "\n    AND i.attempted_at <= CAST(", " AS timestamptz)\n          - (power(2, i.handbacks)::bigint - 1)\n            * CAST(", " AS bigint) * interval '1 microsecond'\n  ORDER BY i.expires_at, i.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF i SKIP LOCKED\n), handed AS (\n  UPDATE payments.intents i\n  SET attempted_at = statement_timestamp(), handbacks = least(d.handbacks + 1, 8)\n  FROM due d\n  WHERE i.tenant_id = ", " AND i.id = d.id\n  RETURNING i.tenant_id, i.public_id, i.status, i.expires_at,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,\n            i.handbacks\n)\nSELECT h.public_id, h.status,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payment', h.public_id)],\n         workflow_id => 'pay:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id,\n       CAST(h.handbacks AS int) AS handbacks\n", "FROM handed h\n", "ORDER BY h.expires_at, h.public_id"},
+	Segments:  []string{"WITH due AS (\n  SELECT i.id, i.attempted_at, i.handbacks FROM payments.intents i\n  WHERE i.tenant_id = ", "\n    AND i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n          'capturing')\n    AND i.expires_at <= ", "\n    AND i.attempted_at <= CAST(", " AS timestamptz)\n          - ((CAST(1 AS bigint) << i.handbacks) - 1)\n            * CAST(", " AS bigint) * interval '1 microsecond'\n  ORDER BY i.expires_at, i.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF i SKIP LOCKED\n), handed AS (\n  UPDATE payments.intents i\n  SET attempted_at = statement_timestamp(), handbacks = least(d.handbacks + 1, 8)\n  FROM due d\n  WHERE i.tenant_id = ", " AND i.id = d.id\n  RETURNING i.tenant_id, i.public_id, i.status, i.expires_at,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,\n            d.handbacks AS before, i.handbacks\n)\nSELECT h.public_id, h.status,\n       CASE WHEN h.before < 8 THEN dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payment', h.public_id)],\n         workflow_id => 'pay:' || h.tenant_id || ':' || h.public_id || ':r' || h.since) END\n         AS workflow_id,\n       CAST(h.handbacks AS int) AS handbacks\n", "FROM handed h\n", "ORDER BY h.expires_at, h.public_id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -2653,9 +2653,9 @@ var descHandBackRefunds = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	SortKeys:    []string{"h.id"},
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
-	HoistWith:   true, WithSeg: 5, WithEnd: 174, WithMain: 175,
+	HoistWith:   true, WithSeg: 5, WithEnd: 197, WithMain: 198,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH due AS (\n  SELECT r.id, r.attempted_at, r.handbacks FROM payments.refunds r\n  WHERE r.tenant_id = ", " AND r.status = 'requested'\n    AND r.attempted_at <= CAST(", " AS timestamptz)\n          - (power(2, r.handbacks)::bigint - 1)\n            * CAST(", " AS bigint) * interval '1 microsecond'\n  ORDER BY r.attempted_at, r.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF r SKIP LOCKED\n), handed AS (\n  UPDATE payments.refunds r\n  SET attempted_at = statement_timestamp(), handbacks = least(d.handbacks + 1, 8)\n  FROM due d\n  WHERE r.tenant_id = ", " AND r.id = d.id\n  RETURNING r.tenant_id, r.id, r.public_id, r.intent_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,\n            r.handbacks\n)\nSELECT h.public_id, i.public_id AS payment,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'refund', h.public_id)],\n         workflow_id => 'refund:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id,\n       CAST(h.handbacks AS int) AS handbacks\n", "FROM handed h\nJOIN payments.intents i ON i.tenant_id = h.tenant_id AND i.id = h.intent_id\n", "ORDER BY h.id"},
+	Segments:  []string{"WITH due AS (\n  SELECT r.id, r.attempted_at, r.handbacks FROM payments.refunds r\n  WHERE r.tenant_id = ", " AND r.status = 'requested'\n    AND r.attempted_at <= CAST(", " AS timestamptz)\n          - ((CAST(1 AS bigint) << r.handbacks) - 1)\n            * CAST(", " AS bigint) * interval '1 microsecond'\n  ORDER BY r.attempted_at, r.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF r SKIP LOCKED\n), handed AS (\n  UPDATE payments.refunds r\n  SET attempted_at = statement_timestamp(), handbacks = least(d.handbacks + 1, 8)\n  FROM due d\n  WHERE r.tenant_id = ", " AND r.id = d.id\n  RETURNING r.tenant_id, r.id, r.public_id, r.intent_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,\n            d.handbacks AS before, r.handbacks\n)\nSELECT h.public_id, i.public_id AS payment,\n       CASE WHEN h.before < 8 THEN dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'refund', h.public_id)],\n         workflow_id => 'refund:' || h.tenant_id || ':' || h.public_id || ':r' || h.since) END\n         AS workflow_id,\n       CAST(h.handbacks AS int) AS handbacks\n", "FROM handed h\nJOIN payments.intents i ON i.tenant_id = h.tenant_id AND i.id = h.intent_id\n", "ORDER BY h.id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -3250,8 +3250,8 @@ var descStalledPayments = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	Package:    "paymentsdb",
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
-	StaticSQL:  "SELECT DISTINCT i.tenant_id, w.ended, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST($1 AS bigint) * interval '1 microsecond' AS ended,\n             statement_timestamp()\n               - CAST($2 AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN payments.intents i ON i.expires_at <= w.ended\nWHERE i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n        'capturing')\n  AND i.attempted_at <= w.quiet - (power(2, i.handbacks)::bigint - 1)\n        * CAST($3 AS bigint) * interval '1 microsecond'\n  AND i.tenant_id > $4\nORDER BY i.tenant_id\nLIMIT $5",
-	Segments:   []string{"SELECT DISTINCT i.tenant_id, w.ended, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS ended,\n             statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN payments.intents i ON i.expires_at <= w.ended\nWHERE i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n        'capturing')\n  AND i.attempted_at <= w.quiet - (power(2, i.handbacks)::bigint - 1)\n        * CAST(", " AS bigint) * interval '1 microsecond'\n  AND i.tenant_id > ", "\n", "ORDER BY i.tenant_id\nLIMIT ", ""},
+	StaticSQL:  "SELECT DISTINCT i.tenant_id, w.ended, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST($1 AS bigint) * interval '1 microsecond' AS ended,\n             statement_timestamp()\n               - CAST($2 AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN payments.intents i ON i.expires_at <= w.ended\nWHERE i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n        'capturing')\n  AND i.attempted_at <= w.quiet - ((CAST(1 AS bigint) << i.handbacks) - 1)\n        * CAST($3 AS bigint) * interval '1 microsecond'\n  AND i.tenant_id > $4\nORDER BY i.tenant_id\nLIMIT $5",
+	Segments:   []string{"SELECT DISTINCT i.tenant_id, w.ended, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS ended,\n             statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN payments.intents i ON i.expires_at <= w.ended\nWHERE i.status IN ('requires_authorization', 'authorization_pending', 'authorized',\n        'capturing')\n  AND i.attempted_at <= w.quiet - ((CAST(1 AS bigint) << i.handbacks) - 1)\n        * CAST(", " AS bigint) * interval '1 microsecond'\n  AND i.tenant_id > ", "\n", "ORDER BY i.tenant_id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -3586,8 +3586,8 @@ var descStalledRefunds = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	Package:    "paymentsdb",
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
-	StaticSQL:  "SELECT DISTINCT r.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST($1 AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN payments.refunds r ON r.attempted_at\n    <= w.quiet - (power(2, r.handbacks)::bigint - 1)\n       * CAST($2 AS bigint) * interval '1 microsecond'\nWHERE r.status = 'requested' AND r.tenant_id > $3\nORDER BY r.tenant_id\nLIMIT $4",
-	Segments:   []string{"SELECT DISTINCT r.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN payments.refunds r ON r.attempted_at\n    <= w.quiet - (power(2, r.handbacks)::bigint - 1)\n       * CAST(", " AS bigint) * interval '1 microsecond'\nWHERE r.status = 'requested' AND r.tenant_id > ", "\n", "ORDER BY r.tenant_id\nLIMIT ", ""},
+	StaticSQL:  "SELECT DISTINCT r.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST($1 AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN payments.refunds r ON r.attempted_at\n    <= w.quiet - ((CAST(1 AS bigint) << r.handbacks) - 1)\n       * CAST($2 AS bigint) * interval '1 microsecond'\nWHERE r.status = 'requested' AND r.tenant_id > $3\nORDER BY r.tenant_id\nLIMIT $4",
+	Segments:   []string{"SELECT DISTINCT r.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN payments.refunds r ON r.attempted_at\n    <= w.quiet - ((CAST(1 AS bigint) << r.handbacks) - 1)\n       * CAST(", " AS bigint) * interval '1 microsecond'\nWHERE r.status = 'requested' AND r.tenant_id > ", "\n", "ORDER BY r.tenant_id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},

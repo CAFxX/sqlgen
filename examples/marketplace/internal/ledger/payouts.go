@@ -165,7 +165,7 @@ func (c Control) StalledPayouts(idle time.Duration, after *PayoutStall,
 	return c.pl.StalledPayouts(idle.Microseconds(), last, int64(limit))
 }
 
-// HandedBackPayout is a payout Ops.HandBackPayouts handed back.
+// HandedBackPayout is a payout Ops.HandBackPayouts handed back, or gave up.
 type HandedBackPayout = ledgerdb.HandedBackPayout
 
 // HandBackPayouts is payments.Ops.HandBackRefunds of the tenant's payouts still requested

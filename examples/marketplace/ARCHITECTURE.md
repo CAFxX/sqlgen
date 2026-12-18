@@ -1059,12 +1059,14 @@ back to DBOS's queue.
   last moved (the hand-back adds one, up to 8; a payment's move resets it, and a refund or payout leaves the lists
   when it moves), and an item is handed back again only after `Idle × 2^handbacks` with no answer recorded
   (`TestAHandBackWaitsLongerEachTime`). An answer that moves nothing puts the next hand-back off and does not reset
-  the count (`TestAMoveResetsTheHandBacks`), so a provider that comes and goes does not multiply them. However long
-  the provider is away, an item has a hand-back for each doubling of the outage, at most eight in about a workflow's
-  life (`2^8 × Idle`, some five days, near the `Attempts` a workflow waits), then one in each such span: about nine
-  live workflows at most, each of which repeats the call under the same key, so no money moves twice. However its
-  workflows died, an item is handed back again: nothing is stranded. From its second hand-back since it last moved
-  an item is reported at Error (`Finding.HandBacks`), every time.
+  the count (`TestAMoveResetsTheHandBacks`, `TestAnAnswerKeepsTheHandBacks`), so a provider that comes and goes does
+  not multiply them. The eighth hand-back is the last: an item due after it (`2^8 × Idle`, some five days, with no
+  answer) is **given up**, marked with no workflow and reported at Error (`app.ErrGivenUp`), and again every
+  `2^8 × Idle` until it moves or a person resets `handbacks` (as the application, in the marketplace's scope). So
+  however long the provider is away and however long a workflow lives, an item has eight hand-backs at most in a
+  state (a payment has four states that are not final, and moves through them one way), each of which repeats the
+  call under the same key, so no money moves twice; and however its workflows died, it is not lost from sight. From
+  its second hand-back since it last moved an item is reported at Error (`Finding.HandBacks`), every time.
 
 What needs a person (`Finding.NeedsPerson`: money held or moved that the record does not settle, such as
 `app.ErrUnconfirmed`, a payment still `capturing`, money sent back or out and not recorded, `app.ErrUnrecorded`, a
@@ -1091,10 +1093,11 @@ handed something back runs only on a worker whose queue runs, and a notification
 payment: one handed back moves on at its next attempt (`RetryMax` at most). An attempt the provider does not answer
 records nothing, so an outage longer than `Idle` hands every open item back, and one longer than three times that
 hands it back again and tells a person, at ever longer intervals; the items need nothing of them once the provider
-answers again. A pass hands back at most `Page` items per marketplace and kind, so after a mass loss of workers a
-large backlog takes many passes. The workflow rows of a retired executor id stay `PENDING`; should the id
-return, they find their payment final and end. Provider settlement against the marketplace's records (money moved
-that no notification and no answer ever told of) is not looked for (stages 5 and 6).
+answers again, unless the outage outlasted their workflows and they were given up. A pass hands back at most
+`Page` items per marketplace and kind, so after a mass loss of workers a large backlog takes many passes. The
+workflow rows of a retired executor id stay `PENDING`; should the id return, they find their payment final and
+end. Provider settlement against the marketplace's records (money moved that no notification and no answer ever told
+of) is not looked for (stages 5 and 6).
 
 ### 7.11 The payment endpoints
 
