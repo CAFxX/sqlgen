@@ -1,9 +1,10 @@
 package integration
 
-// A statement whose bound parameters pass the wire's limit (65,535 for $N, 32,766 for ?) fails with a
-// *sqlgen.CollectionTooLargeError before anything is sent, on every driver and path: the database/sql driver,
-// pgxwire and mysqlwire, each sequential and pipelined, a pipeline's condition parameters counted. At the
-// limit it runs, and so does the next call on the same pool.
+// A statement whose bound parameters pass the engine's limit (65,535 on every server engine: PostgreSQL,
+// CockroachDB, MySQL, MariaDB and TiDB) fails with a *sqlgen.CollectionTooLargeError before anything is sent,
+// on every driver and path: the database/sql driver, pgxwire and mysqlwire, each sequential and pipelined, a
+// pipeline's condition parameters counted. At the limit it runs, and so does the next call on the same pool,
+// also when padding its lists would pass the limit (they are then sent as they are).
 
 import (
 	"context"
@@ -12,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen"
-	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/integration/myq"
 	"github.com/CAFxX/sqlgen/internal/integration/pgq"
 )
@@ -75,15 +75,12 @@ func myParamLimitAPI(q *myq.Queries) paramLimitAPI {
 	}
 }
 
-func TestRealEngineParamLimitIsUniform(t *testing.T) {
+func TestRealEngineParamLimit(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
-		limit := 65535
-		if e.dialect == genrt.DialectQuestion {
-			limit = 32766
-		}
+		const limit = 65535 // the server's own: 65536 placeholders fail on each engine
 		seq := func(n int) []int64 {
 			s := make([]int64, n)
 			for i := range s {
@@ -137,6 +134,9 @@ func TestRealEngineParamLimitIsUniform(t *testing.T) {
 				"pipeline":             api.pipeTwo(ctx, seq(limit-2), seq(1), false),
 				"PipelineTx":           api.pipeTwo(ctx, seq(limit-2), seq(1), true),
 				"pipeline's condition": api.pipeCond(ctx, seq(limit-1)),
+				// 513 orgs padded to 1024 would pass the limit by 511
+				"two lists, padding past the limit": api.two(ctx, seq(limit-1-513), seq(513)),
+				"pipeline, padding past the limit":  api.pipeTwo(ctx, seq(limit-1-513), seq(513), false),
 			}
 			for name, err := range at {
 				if err != nil {

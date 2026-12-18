@@ -4352,7 +4352,7 @@ func emitStatementCode(
 		}
 	}
 	// emitPadFallback emits, after the expansion, what makes the key and the arguments again with the lists as
-	// they are (padLimit 0) when padding took the statement past the wire's parameter limit: the generated code
+	// they are (padLimit 0) when padding took the statement past the engine's parameter limit: the generated code
 	// does not bound the parameters of a statement that is not chunked, and padding must never fail a statement
 	// that fits without it. guard prefixes the condition; redo expands again (where the first expansion did not
 	// fail, neither does it).
@@ -4360,7 +4360,7 @@ func emitStatementCode(
 		if !cs.padsLists() {
 			return
 		}
-		fmt.Fprintf(b, "%sif %sgenrt.PastParamLimit(sqlDialect, len(*argBuf)) {\n", indent, guard)
+		fmt.Fprintf(b, "%sif %sgenrt.PastParamLimit(sqlEngine, len(*argBuf)) {\n", indent, guard)
 		fmt.Fprintf(b, "%s\tpadLimit = 0\n", indent)
 		fmt.Fprintf(b, "%s\tvk, _, _, _ = compute%sKey(p, padLimit)\n", indent, cs.Name)
 		fmt.Fprintf(b, "%s\t*argBuf = (*argBuf)[:0]\n", indent)
@@ -5063,7 +5063,7 @@ func emitArgsInit(b *bytes.Buffer, cs *compiledStmt, indent, _ string) {
 }
 
 // notChunkedWhy is why the method of cs does not chunk its collections, the Reason of the CollectionTooLargeError
-// of a call whose parameters pass the wire's limit (genrt checks it on every path). It is empty for a statement
+// of a call whose parameters pass the engine's limit (genrt checks it on every path). It is empty for a statement
 // its method chunks, and for one without a collection or a composed query, whose parameters cannot approach
 // the limit.
 func (cs *compiledStmt) notChunkedWhy() string {
@@ -5103,7 +5103,7 @@ func emitTooLargeGuard(b *bytes.Buffer, cs *compiledStmt, indent, ret string) {
 	if cs.Decomposable {
 		return
 	}
-	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
+	limit := fmt.Sprintf("q.cache.MaxRowsPerBatch(sqlEngine, %d, %d)", cs.ScalarParamCnt, cs.BatchArity)
 	fmt.Fprintf(b, "%sif totalRows > %s {\n", indent, limit)
 	err := tooLargeErr(cs, indent+"\t", "totalRows", limit)
 	if strings.HasPrefix(ret, "yield") {
@@ -5163,7 +5163,7 @@ func emitSelectChunkedCollect(
 // increment applied twice, a row returned twice): so a collection that does not fit one statement loses its repeats
 // first (genrt.DistinctElems), and its chunks do what the one statement would. The rows of an INSERT are all inserted.
 func emitChunkElems(b *bytes.Buffer, cs *compiledStmt, indent string) string {
-	fmt.Fprintf(b, "%smaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", indent, cs.ScalarParamCnt, cs.BatchArity)
+	fmt.Fprintf(b, "%smaxRows := q.cache.MaxRowsPerBatch(sqlEngine, %d, %d)\n", indent, cs.ScalarParamCnt, cs.BatchArity)
 	coll := cs.batchAccess()
 	if !cs.Decomposable || cs.batchIsValues() {
 		return coll
@@ -5349,7 +5349,7 @@ func emitManyChunkedCollect(b *bytes.Buffer, cs *compiledStmt, paramsStructName,
 	emitTooLargeGuard(b, cs, "\t", "return nil, ")
 	emitArgsInit(b, cs, "\t", paramsStructName)
 	emitChunkedMaskCheck(b, cs, "\t", "return nil, err") // before a transaction is begun
-	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlDialect, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
+	fmt.Fprintf(b, "\tmaxRows := q.cache.MaxRowsPerBatch(sqlEngine, %d, %d)\n", cs.ScalarParamCnt, cs.BatchArity)
 	if cs.Decomposable && !cs.batchIsValues() {
 		// The rows the Seq below chunks: without the repeats it drops (emitChunkElems), which may fit one statement.
 		fmt.Fprintf(b, "\tif totalRows > maxRows {\n\t\ttotalRows = len(genrt.DistinctElems(%s))\n\t}\n", collAccess)
@@ -5507,7 +5507,7 @@ func emitManyStream(b *bytes.Buffer, cs *compiledStmt, paramsStructName string) 
 	if !cs.batchIsValues() {
 		b.WriteString("\t\ttotalRows := 0\n")
 	}
-	fmt.Fprintf(b, "\t\tchunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, %d, %d))\n", cs.ScalarParamCnt, cs.BatchArity)
+	fmt.Fprintf(b, "\t\tchunkCap := min(256, q.cache.MaxRowsPerBatch(sqlEngine, %d, %d))\n", cs.ScalarParamCnt, cs.BatchArity)
 	b.WriteString("\t\tchunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it\n")
 	fmt.Fprintf(b, "\t\tbufPtr := %s.Get().(*[]%s)\n", poolName, batchParam.ElemGoType)
 	b.WriteString("\t\tchunk := (*bufPtr)[:0]\n")

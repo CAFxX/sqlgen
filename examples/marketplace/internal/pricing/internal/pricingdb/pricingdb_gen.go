@@ -2297,7 +2297,7 @@ func (q *Queries) QuoteSeq(ctx context.Context, priced sqlgen.Query, listingIDs 
 			yield(zero, err)
 			return
 		}
-		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 			padLimit = 0
 			vk, _, _, _ = computeQuoteKey(p, padLimit)
 			*argBuf = (*argBuf)[:0]
@@ -2351,7 +2351,7 @@ func (pl *Pipeline) Quote(priced sqlgen.Query, listingIDs []int64, selectCols ..
 	vk, colMask, flagMask, approxArgs := computeQuoteKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandQuoteParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeQuoteKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]

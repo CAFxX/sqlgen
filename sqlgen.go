@@ -62,7 +62,7 @@ var (
 	// ErrCollectionTooLarge is matched (errors.Is) by the error of a statement that does not fit one statement
 	// and is not chunked: one whose result cannot be split into chunks (an aggregate, GROUP BY, DISTINCT, ORDER
 	// BY, LIMIT, ... over its collection, see DOCS section 3.2) when its collection does not fit, and any call
-	// or pipeline operation whose bound parameters pass the wire's limit (two collections, a kind: one
+	// or pipeline operation whose bound parameters pass the engine's limit (two collections, a kind: one
 	// statement, ...), on every driver and path. Nothing is sent. The returned error is a
 	// *CollectionTooLargeError naming the statement and the limit.
 	ErrCollectionTooLarge = genrt.ErrCollectionTooLarge
@@ -120,7 +120,7 @@ type ArgError = genrt.ArgError
 
 // CollectionTooLargeError is the error a non-decomposable statement returns when its collection holds more
 // items than one statement can carry (Limit, see WithMaxBatchParams), and any call or pipeline operation whose
-// bound parameters pass the wire's limit (Params: Items and Limit count parameters); errors.Is(err,
+// bound parameters pass the engine's limit (Params: Items and Limit count parameters); errors.Is(err,
 // ErrCollectionTooLarge) is true for it. Its fields are Statement, Package, Items, Limit, Reason, Pipeline and
 // Params.
 type CollectionTooLargeError = genrt.CollectionTooLargeError

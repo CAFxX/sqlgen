@@ -431,7 +431,7 @@ func (q *Queries) TmInsRows(ctx context.Context, rows []TmRow) (sql.Result, erro
 	p := paramsTmInsRows{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 23)
 	_, colMask, flagMask, _ := computeTmInsRowsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -610,7 +610,7 @@ func (q *Queries) TmInsRowsAll(ctx context.Context, rows []TmRowAll) (sql.Result
 	p := paramsTmInsRowsAll{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 23)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 23)
 	_, colMask, flagMask, _ := computeTmInsRowsAllKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descTmInsRowsAll.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -3562,7 +3562,7 @@ func (q *Queries) FrIns(ctx context.Context, rows []FrRow) (sql.Result, error) {
 	p := paramsFrIns{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 	_, colMask, flagMask, _ := computeFrInsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descFrIns.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -3913,7 +3913,7 @@ func (q *Queries) FrCountIn(ctx context.Context, vs []float64) (int64, error) {
 	if err := expandFrCountInParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
-	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeFrCountInKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -3948,7 +3948,7 @@ func (pl *Pipeline) FrCountIn(vs []float64) *sqlgen.RowFuture[int64] {
 	vk, colMask, flagMask, approxArgs := computeFrCountInKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFrCountInParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeFrCountInKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]

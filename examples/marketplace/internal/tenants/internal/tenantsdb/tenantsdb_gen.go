@@ -1334,12 +1334,12 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("tenantsdb.GrantPermissions", "Grants")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 2, 2) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 2, 2) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "GrantPermissions",
 			Package:   "tenantsdb",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 2, 2),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 2, 2),
 			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
@@ -1347,7 +1347,7 @@ func (q *Queries) GrantPermissions(ctx context.Context, tenantID int64, grants [
 		TenantID: tenantID,
 		Grants:   grants,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 2, 2)
 	_, colMask, flagMask, _ := computeGrantPermissionsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descGrantPermissions.StmtID, colMask, flagMask, totalRows, maxRows, true)

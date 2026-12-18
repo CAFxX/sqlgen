@@ -394,7 +394,7 @@ func (q *Queries) InsertItems(ctx context.Context, rows []NewItem) (sql.Result, 
 	p := paramsInsertItems{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 5)
 	var sortedIdx *[]int
 	if !isNewItemSorted(rows) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
@@ -1212,12 +1212,12 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("pgq.ItemsByIDs", "IDs")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 1) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "ItemsByIDs",
 			Package:   "pgq",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 1),
 			Reason:    "it uses ORDER BY",
 		}
 	}
@@ -1228,7 +1228,7 @@ func (q *Queries) ItemsByIDs(ctx context.Context, ids []int64, selectCols ...Ite
 	if err := genrt.CheckCols("pgq.ItemsByIDs", uint64(p.SelectCols), uint64(ItemsByIDsColsAll)); err != nil {
 		return nil, err
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 	var sortedIdx *[]int
 	if !isint64AscSorted(ids) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
@@ -1292,12 +1292,12 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 			yield(zero, genrt.EmptySliceError("pgq.ItemsByIDs", "IDs"))
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
+		if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 1) {
 			yield(zero, &sqlgen.CollectionTooLargeError{
 				Statement: "ItemsByIDs",
 				Package:   "pgq",
 				Items:     totalRows,
-				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 1),
 				Reason:    "it uses ORDER BY",
 			})
 			return
@@ -1310,7 +1310,7 @@ func (q *Queries) ItemsByIDsSeq(ctx context.Context, ids []int64, selectCols ...
 			yield(zero, err)
 			return
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 		var sortedIdx *[]int
 		if !isint64AscSorted(ids) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
@@ -1389,7 +1389,7 @@ func (pl *Pipeline) ItemsByIDs(ids []int64, selectCols ...ItemsByIDsCols) *sqlge
 	vk, colMask, flagMask, approxArgs := computeItemsByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandItemsByIDsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeItemsByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -1855,7 +1855,7 @@ func (q *Queries) SearchItemsSeq(ctx context.Context, minScore int64, opts ...Se
 			yield(zero, err)
 			return
 		}
-		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 			padLimit = 0
 			vk, _, _, _ = computeSearchItemsKey(p, padLimit)
 			*argBuf = (*argBuf)[:0]
@@ -1909,7 +1909,7 @@ func (pl *Pipeline) SearchItems(minScore int64, opts ...SearchItemsOption) *sqlg
 	if expandErr == nil {
 		expandErr = expandSearchItemsParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeSearchItemsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -2760,7 +2760,7 @@ func (q *Queries) AddScore(ctx context.Context, delta int64, ids []int64, orgID 
 		IDs:   ids,
 		OrgID: orgID,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 2, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 2, 1)
 	elems := ids
 	if totalRows > maxRows {
 		elems = genrt.DistinctElems(elems)
@@ -2827,7 +2827,7 @@ func (pl *Pipeline) AddScore(delta int64, ids []int64, orgID int64) *sqlgen.Exec
 	vk, colMask, flagMask, approxArgs := computeAddScoreKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandAddScoreParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeAddScoreKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -3187,7 +3187,7 @@ func (q *Queries) DeleteItems(ctx context.Context, ids []int64) (sql.Result, err
 	p := paramsDeleteItems{
 		IDs: ids,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 	elems := ids
 	if totalRows > maxRows {
 		elems = genrt.DistinctElems(elems)
@@ -3250,7 +3250,7 @@ func (pl *Pipeline) DeleteItems(ids []int64) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeDeleteItemsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteItemsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeDeleteItemsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -4228,7 +4228,7 @@ func (q *Queries) UpsertItemsReturning(ctx context.Context, rows []NewItem, sele
 	if err := genrt.CheckCols("pgq.UpsertItemsReturning", uint64(p.SelectCols), uint64(UpsertItemsReturningColsAll)); err != nil {
 		return nil, err
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 5)
 	_, colMask, flagMask, _ := computeUpsertItemsReturningKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertItemsReturning.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -4270,7 +4270,7 @@ func (q *Queries) UpsertItemsReturningSeq(ctx context.Context, rows []NewItem, s
 			yield(zero, err)
 			return
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 5)
 		var sortedIdx *[]int
 		if !isNewItemSorted(rows) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
@@ -4377,7 +4377,7 @@ func (q *Queries) UpsertItemsReturningStreamSeq(ctx context.Context, seq iter.Se
 			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
-		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 5))
+		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlEngine, 0, 5))
 		chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
 		bufPtr := newItemChunkPool.Get().(*[]NewItem)
 		chunk := (*bufPtr)[:0]
@@ -4547,7 +4547,7 @@ func (q *Queries) BumpScoresReturning(ctx context.Context, delta int64, ids []in
 	if err := genrt.CheckCols("pgq.BumpScoresReturning", uint64(p.SelectCols), uint64(BumpScoresReturningColsAll)); err != nil {
 		return nil, err
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 1, 1)
 	if totalRows > maxRows {
 		totalRows = len(genrt.DistinctElems(ids))
 	}
@@ -4594,7 +4594,7 @@ func (q *Queries) BumpScoresReturningSeq(ctx context.Context, delta int64, ids [
 			yield(zero, err)
 			return
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 1, 1)
 		elems := ids
 		if totalRows > maxRows {
 			elems = genrt.DistinctElems(elems)
@@ -4680,7 +4680,7 @@ func (pl *Pipeline) BumpScoresReturning(delta int64, ids []int64, selectCols ...
 	vk, colMask, flagMask, approxArgs := computeBumpScoresReturningKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandBumpScoresReturningParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeBumpScoresReturningKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -4710,7 +4710,7 @@ func (q *Queries) BumpScoresReturningStreamSeq(ctx context.Context, delta int64,
 			return
 		}
 		totalRows := 0
-		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 1, 1))
+		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlEngine, 1, 1))
 		chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
 		bufPtr := chunkPool_int64.Get().(*[]int64)
 		chunk := (*bufPtr)[:0]
@@ -4912,7 +4912,7 @@ func (q *Queries) DeleteReturning(ctx context.Context, ids []int64, selectCols .
 	if err := genrt.CheckCols("pgq.DeleteReturning", uint64(p.SelectCols), uint64(DeleteReturningColsAll)); err != nil {
 		return nil, err
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 	if totalRows > maxRows {
 		totalRows = len(genrt.DistinctElems(ids))
 	}
@@ -4958,7 +4958,7 @@ func (q *Queries) DeleteReturningSeq(ctx context.Context, ids []int64, selectCol
 			yield(zero, err)
 			return
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 		elems := ids
 		if totalRows > maxRows {
 			elems = genrt.DistinctElems(elems)
@@ -5042,7 +5042,7 @@ func (pl *Pipeline) DeleteReturning(ids []int64, selectCols ...DeleteReturningCo
 	vk, colMask, flagMask, approxArgs := computeDeleteReturningKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteReturningParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeDeleteReturningKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -5072,7 +5072,7 @@ func (q *Queries) DeleteReturningStreamSeq(ctx context.Context, seq iter.Seq2[in
 			return
 		}
 		totalRows := 0
-		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 1))
+		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlEngine, 0, 1))
 		chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
 		bufPtr := chunkPool_int64.Get().(*[]int64)
 		chunk := (*bufPtr)[:0]
@@ -5385,7 +5385,7 @@ func (q *Queries) CountByTwoLists(ctx context.Context, ids []int64, orgs []int64
 	if err := expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
-	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeCountByTwoListsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -5423,7 +5423,7 @@ func (pl *Pipeline) CountByTwoLists(ids []int64, orgs []int64, score int64) *sql
 	vk, colMask, flagMask, approxArgs := computeCountByTwoListsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeCountByTwoListsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -5540,7 +5540,7 @@ func (q *Queries) CountByIDs(ctx context.Context, ids []int64, score int64) (int
 	if err := expandCountByIDsParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
-	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeCountByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -5576,7 +5576,7 @@ func (pl *Pipeline) CountByIDs(ids []int64, score int64) *sqlgen.RowFuture[int64
 	vk, colMask, flagMask, approxArgs := computeCountByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCountByIDsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeCountByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -5692,19 +5692,19 @@ func (q *Queries) NamesByIDs(ctx context.Context, ids []int64) ([]string, error)
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("pgq.NamesByIDs", "IDs")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 1) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "NamesByIDs",
 			Package:   "pgq",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 1),
 			Reason:    "it uses ORDER BY",
 		}
 	}
 	p := paramsNamesByIDs{
 		IDs: ids,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 	var sortedIdx *[]int
 	if !isint64AscSorted(ids) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
@@ -5768,12 +5768,12 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 			yield(zero, genrt.EmptySliceError("pgq.NamesByIDs", "IDs"))
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
+		if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 1) {
 			yield(zero, &sqlgen.CollectionTooLargeError{
 				Statement: "NamesByIDs",
 				Package:   "pgq",
 				Items:     totalRows,
-				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+				Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 1),
 				Reason:    "it uses ORDER BY",
 			})
 			return
@@ -5781,7 +5781,7 @@ func (q *Queries) NamesByIDsSeq(ctx context.Context, ids []int64) iter.Seq2[stri
 		p := paramsNamesByIDs{
 			IDs: ids,
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 		var sortedIdx *[]int
 		if !isint64AscSorted(ids) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
@@ -5859,7 +5859,7 @@ func (pl *Pipeline) NamesByIDs(ids []int64) *sqlgen.SliceFuture[string] {
 	vk, colMask, flagMask, approxArgs := computeNamesByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandNamesByIDsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeNamesByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -8095,7 +8095,7 @@ func (q *Queries) InsertedIDs(ctx context.Context, rows []NewItem) ([]int64, err
 	p := paramsInsertedIDs{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 5)
 	_, colMask, flagMask, _ := computeInsertedIDsKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descInsertedIDs.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -8132,7 +8132,7 @@ func (q *Queries) InsertedIDsSeq(ctx context.Context, rows []NewItem) iter.Seq2[
 		p := paramsInsertedIDs{
 			Rows: rows,
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 5)
 		var sortedIdx *[]int
 		if !isNewItemSorted(rows) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
@@ -8238,7 +8238,7 @@ func (q *Queries) InsertedIDsStreamSeq(ctx context.Context, seq iter.Seq2[NewIte
 			yield(zero, sqlgen.ErrNilArgument)
 			return
 		}
-		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlDialect, 0, 5))
+		chunkCap := min(256, q.cache.MaxRowsPerBatch(sqlEngine, 0, 5))
 		chunkBytes := 0 // the payload of the buffered rows, as genrt.ArgsBytes counts it
 		bufPtr := newItemChunkPool.Get().(*[]NewItem)
 		chunk := (*bufPtr)[:0]
@@ -8352,7 +8352,7 @@ func (q *Queries) ApplyDeltas(ctx context.Context, rows []ScoreDelta) (sql.Resul
 	p := paramsApplyDeltas{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 	elems := rows
 	if totalRows > maxRows {
 		elems = genrt.DistinctElems(elems)

@@ -303,7 +303,7 @@ func TestMySQLNamedStatements(t *testing.T) {
 	t.Run("more placeholders than a prepared statement takes", func(t *testing.T) {
 		t.Parallel()
 		sd := sds[5] // insert-tuples: 3 per row
-		sd.in = RenderInput{TupleLens: []int{mysqlMaxPlaceholders/3 + 1}}
+		sd.in = RenderInput{TupleLens: []int{maxPlaceholders/3 + 1}}
 		sd.args = 3 * sd.in.TupleLens[0]
 		op := mkOp(sd, nil, OpDecorators{AssertRows: -1})
 		op.Prepare = 8

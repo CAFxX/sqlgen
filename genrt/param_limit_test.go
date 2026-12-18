@@ -7,14 +7,24 @@ import (
 	"testing"
 )
 
-// paramLimitDesc is a statement the generated code does not bound: its arguments are whatever the call
-// passes. It has the place of condition columns, so conditions can add theirs.
-var paramLimitDesc = &QueryDescriptor{
-	Name: "Two", Package: "pkg", StmtVerb: VerbSelect, NotChunked: "it binds more than one collection",
-	Segments: []string{"SELECT id ", "FROM t"}, Slots: []Slot{{Kind: SlotColPreds}},
+// paramLimitDescOf is a statement the generated code does not bound, as the package generated for engine
+// registers it: its arguments are whatever the call passes. It has the place of condition columns, so
+// conditions can add theirs.
+func paramLimitDescOf(engine Engine) *QueryDescriptor {
+	return &QueryDescriptor{Name: "Two", Package: "pkg", StmtVerb: VerbSelect, NotChunked: paramLimitNotChunked,
+		Segments: []string{"SELECT id ", "FROM t"}, Slots: []Slot{{Kind: SlotColPreds}}, engine: engine}
 }
 
-// wantParamLimitError fails t unless err is the *CollectionTooLargeError of paramLimitDesc binding items
+const paramLimitNotChunked = "it binds more than one collection"
+
+// engineParamLimits is the most parameters one statement may bind on each engine: the server's limit, 65535
+// (PostgreSQL's and CockroachDB's protocol, and the prepared statements of MySQL, MariaDB and TiDB), but
+// SQLite's 32766 (SQLITE_MAX_VARIABLE_NUMBER).
+var engineParamLimits = map[Engine]int{
+	EnginePostgres: 65535, EngineCockroachDB: 65535, EngineMySQL: 65535, EngineMariaDB: 65535, EngineSQLite: 32766,
+}
+
+// wantParamLimitError fails t unless err is the *CollectionTooLargeError of paramLimitDescOf binding items
 // parameters past limit.
 func wantParamLimitError(t *testing.T, what string, err error, items, limit int, pipeline bool) {
 	t.Helper()
@@ -23,7 +33,7 @@ func wantParamLimitError(t *testing.T, what string, err error, items, limit int,
 		t.Fatalf("%s: err = %v, want a *CollectionTooLargeError", what, err)
 	}
 	want := CollectionTooLargeError{Statement: "Two", Package: "pkg", Items: items, Limit: limit, Params: true,
-		Reason: paramLimitDesc.NotChunked, Pipeline: pipeline}
+		Reason: paramLimitNotChunked, Pipeline: pipeline}
 	if *tl != want {
 		t.Fatalf("%s: err = %+v, want %+v", what, *tl, want)
 	}
@@ -39,14 +49,14 @@ func nothingSent(t *testing.T, what string, cfg *mockDriverConfig) {
 	}
 }
 
-// A statement's own method whose arguments pass the wire's parameter limit fails with a
+// A statement's own method whose arguments pass the engine's parameter limit fails with a
 // *CollectionTooLargeError before anything is sent, whatever the statement; at the limit it runs.
 func TestParamLimitSequentialRefusedBeforeSending(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	for _, dialect := range []Dialect{DialectDollar, DialectQuestion} {
-		limit := wireParamLimit(dialect)
-		vk, desc, in := MakeVariantKey(1, 0, 0, 0), paramLimitDesc, &RenderInput{}
+	for engine, limit := range engineParamLimits {
+		dialect := engine.dialect()
+		vk, desc, in := MakeVariantKey(1, 0, 0, 0), paramLimitDescOf(engine), &RenderInput{}
 		calls := map[string]func(c *StmtCache, db *sql.DB, args []any) error{
 			"Query": func(c *StmtCache, db *sql.DB, args []any) error {
 				rows, call, err := c.Query(ctx, db, nil, false, vk, 1, 0, 0, nil, dialect, desc, in, args...)
@@ -85,17 +95,27 @@ func TestParamLimitSequentialRefusedBeforeSending(t *testing.T) {
 	}
 }
 
-// A pipeline operation whose arguments, its conditions' included, pass the wire's parameter limit fails
+// A pipeline operation whose arguments, its conditions' included, pass the engine's parameter limit fails
 // the pipeline before anything is sent, on every path: a wire connection, the sequential one, a
 // transaction, inside a Try block or an If arm.
 func TestParamLimitPipelineRefusedBeforeSending(t *testing.T) {
 	t.Parallel()
+	for engine, limit := range engineParamLimits {
+		t.Run(engine.String(), func(t *testing.T) {
+			t.Parallel()
+			testParamLimitPipeline(t, engine, limit)
+		})
+	}
+}
+
+// testParamLimitPipeline runs TestParamLimitPipelineRefusedBeforeSending on engine, whose limit is limit.
+func testParamLimitPipeline(t *testing.T, engine Engine, limit int) {
 	ctx := context.Background()
-	limit := wireParamLimit(DialectDollar)
+	desc := paramLimitDescOf(engine)
 	scan := func(r RowScanner, v *int64) error { return r.Scan(v) }
 	queue := func(p *Pipeline, n int) *RowFuture[int64] {
 		args := make([]any, n)
-		return QueueRow(p, 1, paramLimitDesc, RenderInput{}, MakeVariantKey(1, 0, 0, 0), nil, &args, nil, scan)
+		return QueueRow(p, 1, desc, RenderInput{}, MakeVariantKey(1, 0, 0, 0), nil, &args, nil, scan)
 	}
 	noop := func(*Pipeline) {}
 	builds := map[string]struct {
@@ -122,31 +142,33 @@ func TestParamLimitPipelineRefusedBeforeSending(t *testing.T) {
 		"wire": func(cfg *mockDriverConfig, build func(p *Pipeline)) error {
 			cfg.enableWire = true
 			db, cache := newWireTxDB(t, cfg)
-			p := NewPipeline(ctx, db, cache, nil, false, EnginePostgres)
+			p := NewPipeline(ctx, db, cache, nil, false, engine)
 			build(p)
 			return p.Flush()
 		},
 		"sequential": func(cfg *mockDriverConfig, build func(p *Pipeline)) error {
 			db, cache := newWireTxDB(t, cfg)
-			p := NewPipeline(ctx, db, cache, nil, false, EnginePostgres)
+			p := NewPipeline(ctx, db, cache, nil, false, engine)
 			build(p)
 			return p.Flush()
 		},
 		"PipelineTx on a wire": func(cfg *mockDriverConfig, build func(p *Pipeline)) error {
 			cfg.enableWire, cfg.enableWireTx = true, true
 			db, cache := newWireTxDB(t, cfg)
-			return pipelineTx(ctx, db, cache, nil, nil, func(p *Pipeline) error { build(p); return nil })
+			return RunPipelineTx(ctx, db, cache, nil, true, engine, nil, nil,
+				func(p *Pipeline) error { build(p); return nil })
 		},
 		"PipelineTx sequential": func(cfg *mockDriverConfig, build func(p *Pipeline)) error {
 			db, cache := newWireTxDB(t, cfg)
-			return pipelineTx(ctx, db, cache, nil, nil, func(p *Pipeline) error { build(p); return nil })
+			return RunPipelineTx(ctx, db, cache, nil, true, engine, nil, nil,
+				func(p *Pipeline) error { build(p); return nil })
 		},
 	}
 	for path, run := range paths {
 		for name, b := range builds {
 			cfg := &mockDriverConfig{}
 			err := run(cfg, b.build)
-			what := path + ", " + name
+			what := engine.String() + ", " + path + ", " + name
 			if !b.refused {
 				if err != nil {
 					t.Fatalf("%s: %v", what, err)
@@ -173,10 +195,10 @@ func TestParamLimitInTransactionLeavesItUsable(t *testing.T) {
 		t.Fatal(err)
 	}
 	tc := NewTxStmtCache(tx)
-	limit := wireParamLimit(DialectDollar)
+	limit := engineParamLimits[EnginePostgres]
 	exec := func(n int) error {
-		_, err := c.Exec(ctx, db, tc, false, MakeVariantKey(1, 0, 0, 0), 1, 0, 0, nil, DialectDollar, paramLimitDesc,
-			&RenderInput{}, make([]any, n)...)
+		_, err := c.Exec(ctx, db, tc, false, MakeVariantKey(1, 0, 0, 0), 1, 0, 0, nil, DialectDollar,
+			paramLimitDescOf(EnginePostgres), &RenderInput{}, make([]any, n)...)
 		return err
 	}
 	wantParamLimitError(t, "Exec in a transaction", exec(limit+1), limit+1, limit, false)

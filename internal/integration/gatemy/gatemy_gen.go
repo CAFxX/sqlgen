@@ -550,7 +550,7 @@ func (q *Queries) InsRows(ctx context.Context, rows []GateRow) (sql.Result, erro
 	p := paramsInsRows{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 	_, colMask, flagMask, _ := computeInsRowsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1001,7 +1001,7 @@ func (q *Queries) UpsertRows(ctx context.Context, rows []GateRow) (sql.Result, e
 	p := paramsUpsertRows{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 	_, colMask, flagMask, _ := computeUpsertRowsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1235,7 +1235,7 @@ func (q *Queries) UpsertRowsNoSpace(ctx context.Context, rows []GateRow) (sql.Re
 	p := paramsUpsertRowsNoSpace{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 	_, colMask, flagMask, _ := computeUpsertRowsNoSpaceKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descUpsertRowsNoSpace.StmtID, colMask, flagMask, totalRows, maxRows, true)
