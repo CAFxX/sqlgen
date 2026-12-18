@@ -3,7 +3,8 @@
 # 1.6 times the longest recorded duration (rounded up to 10 s), and no less than two minutes, so that a slow runner or
 # image pull does not trip it, while a suite that starts running serially again does (the jobs of PostgreSQL 18, kept
 # short by splitting them, follow the same rule). Raise one only with the new
-# measurement and the reason. Recorded: the longest of runs 47686235367, 47687979622, 47691100195 and 47692913782
+# measurement and the reason. A job that takes over others' suites gets the same rule, and at most the sum of their
+# budgets. Recorded: the longest of runs 47686235367, 47687979622, 47691100195 and 47692913782
 # (2026-12-06), with a build cache.
 #
 # engines-postgres18-*: the same rule, so 120 s each (the floor). They were first set at 1.3 times the longest of 4 runs
@@ -13,37 +14,37 @@
 # pricing and search, 86 of the 175 package-seconds and started last, are now the job marketplace-slow. Typical, from
 # the clock of each job: integration 51 s, integration-pgxwire 32 to 45, marketplace-app 52 to 57, marketplace-slow 51
 # to 55, marketplace-rest 49 to 52. All of these suites were one job of 166 to 194 s (budget 210).
+# Since 2026-12-18 (fewer runners per run: they are shared by every project, and a run of 21 jobs queued) they are four:
+# integration runs the suite on both pools (two jobs of 52 and 42 s typical, one compile now), 67 s; rest runs
+# sqlgen-verify's and pgxwire's own tests (a job of 32 s typical) with the marketplace's other packages (54), 52 to 57 s.
+# A Go cache restore can stall: 60 s once (2026-12-15, the integration job, 127 s against 120), 185 s once
+# (2026-12-18, marketplace-app, 298 s, its tests 113 s against 78 typical on that runner).
 #
-# engines-postgres18-drivers: sqlgen-verify's and pgxwire's own tests, which ran in the integration job. On 2026-12-15
-# (main dd2c801) that job took 127 s against 120: its Go cache restore took 60 s (393 MB; 7 to 9 s in the other jobs of the
-# run and in the runs before) and its test step 64 s against 31 to 63 s. The suite itself had not slowed (27 to 31 s of
-# tests in four runs). Compiling those two test binaries beside the suite's, the longest compile of the job, slowed it on
-# 4 cores: the job is now 51 to 63 s (28 to 35 s of tests) and the new job 38 to 41 s.
-#
-# engines-mysql*, engines-mariadb*: a job per engine, the floor. They were two jobs of a pair of engines each (budget
-# 130 from a recorded 81 s, 1.6 times the longest of four main runs): 77 to 165 s typical, 338 s once, so the first of
-# them failed once at 165 s with nothing wrong. Each engine on a runner of its own takes 42 to 68 s in 5 runs (the
-# integration tests 18 to 31 s against 37 to 56 s for the pair; compiling the tests 11 to 15 s against 29 to 36 s, as
-# one engine starts beside it instead of two), for a little more runner time in all (about 30 s a run).
+# engines-mysql84,mysql97 and engines-mariadb1011,mariadb123: a pair of engines of one family per runner (2026-12-18).
+# Alone, each engine kept its runner 35 to 40% busy for 60 to 67 s, half of it the Go setup and the compile under the
+# engine's start; a pair takes 89 to 95 s (its integration step 49 to 58 s: each test runs the two engines one after the
+# other, at twice the t.Parallel width), 40 to 46 s of runner time less than two jobs. Pairs ran from 2026-12-09 to
+# 2026-12-12 at 77 to 165 s, 338 once (budget 130), when compiling the tests took 29 to 36 s (8 to 10 s now).
 #
 # engines-tidb: two shards (scripts/test-durations-tidb.txt), the floor. On one runner the integration step took 62 to
 # 69 s (TiDB and the race-built tests share 4 cores; MySQL's 18 to 31 s) and the job 105 to 121 s, over its 120 by 1 s
 # on main after #93 (nothing wrong). Now 62 to 78 s, the integration steps 30 to 47 s (three runs).
 #
-# race and race-sqlite: the floor. Both were one job, 60 s on the first run of 2026-12-09 and 133 to 161 s on its last
-# ones (a 4-core runner, CPU bound; the SQLite fuzz and verify steps were a third of it), budget 150, until it was split in
-# two and the single-goroutine SQLite loops ran smaller under -race (SQLGEN_RACE_FULL=1 runs them in full).
+# race: make test-race-hermetic, the suites of the jobs race (54 s) and race-sqlite (47 s; mostly single-goroutine
+# SQLite loops, which kept its runner about 40% busy) at once since 2026-12-18: 84 s, CPU bound; 140, below the 240 of
+# the two. They were one job before 2026-12-09, of 133 to 161 s, until the SQLite loops ran smaller under -race
+# (SQLGEN_RACE_FULL=1 runs them in full).
 #
 # job                             budget
 test                               120  # recorded 34
-race                               120  # recorded TBD
+race                               140  # recorded 84
 engines-postgres15                 120  # recorded 44
-engines-postgres18-integration         120  # recorded TBD
+engines-postgres18-integration         120  # recorded 67 (66 to 67)
 engines-postgres18-marketplace-app     120  # recorded 67 (typical 52 to 57)
 engines-postgres18-marketplace-slow    120  # recorded 55 (typical 51 to 55)
-engines-postgres18-rest                120  # recorded TBD
+engines-postgres18-rest                120  # recorded 57 (52 to 57)
 engines-cockroach                  180  # recorded 108 (the longer of its two shards)
-engines-mysql84,mysql97            160  # recorded TBD
-engines-mariadb1011,mariadb123     160  # recorded TBD
+engines-mysql84,mysql97            160  # recorded 95
+engines-mariadb1011,mariadb123     150  # recorded 89
 engines-tidb                       120  # recorded 78 (the longer of its two shards, 72 to 78; one runner took 105 to 121, 2026-12-12)
 engines-yugabyte                   200  # recorded 119 (the longest of its three shards)
