@@ -222,10 +222,14 @@ func (f *ExecFuture) LastInsertIDArg() Arg[int64] {
 			f.pl.refuseProducer(f.op, "LastInsertIDArg", "the $N dialect has no generated-id result; declare the id with INSERT ... RETURNING id:int64 (kind: one) and forward it with Arg()")
 		}
 		f.ref = f.pl.newRef(f.op, true, func() (any, bool) {
-			if f.res == nil {
-				return nil, false
+			// The sequential path keeps the result; a wire batch the generated key read back.
+			var id int64
+			var err error
+			if f.res != nil {
+				id, err = f.res.LastInsertId()
+			} else {
+				id, err = f.op.wireLastInsertID(f.pl.dialect)
 			}
-			id, err := f.res.LastInsertId()
 			if err != nil || id == 0 {
 				return nil, false
 			}
@@ -282,13 +286,23 @@ func resolveRefs(op *PipelineOp) error {
 		if !ok {
 			continue
 		}
-		v, has := r.value()
-		if r.op.Skipped || r.op.RowCount != 1 || r.op.matched > 1 || !has {
+		v, has := r.resolved()
+		if !has {
 			return r.argError(op, max(r.op.RowCount, r.op.matched), !r.op.Skipped)
 		}
 		op.Args[i] = v
 	}
 	return nil
+}
+
+// resolved returns the value the producer produced, and whether it produced one: it ran, returned or affected
+// exactly one row and has a value for it.
+func (r *argRef) resolved() (any, bool) {
+	v, has := r.value()
+	if r.op.Skipped || r.op.RowCount != 1 || r.op.matched > 1 || !has {
+		return nil, false
+	}
+	return v, true
 }
 
 // refByID returns the forwarded value with ID id among op's arguments (the original ones, before a wire

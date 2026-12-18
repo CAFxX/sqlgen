@@ -289,13 +289,8 @@ func TestRealEngineTraceArgumentsMatchPlaceholders(t *testing.T) {
 				t.Fatalf("the pipeline did not take the single round trip:\n%s", tr)
 			}
 			for _, st := range tr.Statements {
-				placeholders := strings.Count(st.SQL, "?")
-				for _, m := range dollarParam.FindAllStringSubmatch(st.SQL, -1) {
-					n, _ := strconv.Atoi(m[1])
-					placeholders = max(placeholders, n)
-				}
-				if placeholders != len(st.Args) {
-					t.Fatalf("%v: %d placeholders, arguments %v:\n%s", wire, placeholders, st.Args, tr)
+				if n := placeholderCount(st.SQL); n != len(st.Args) {
+					t.Fatalf("%v: %d placeholders, arguments %v:\n%s", wire, n, st.Args, tr)
 				}
 			}
 			// the condition's own value is where its placeholder is: before the WHERE's (MySQL), or after it ($2)
@@ -305,6 +300,84 @@ func TestRealEngineTraceArgumentsMatchPlaceholders(t *testing.T) {
 			}
 		}
 	})
+}
+
+// With WithObservedArgs, a forwarded value is shown as the value its producer produced, never as the runtime's own
+// marker of it: mysqlwire sends the consumer the producer's session variable, and the trace has what the sequential
+// path has; pgxwire reads the value from a setting, and its statement has no placeholder for it (H15).
+func TestRealEngineTraceForwardedArgumentIsItsValue(t *testing.T) {
+	t.Parallel()
+	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
+		if e.name != "postgres18" && !e.isMySQL() {
+			t.Skip("pgxwire on PostgreSQL 18, and mysqlwire")
+		}
+		seedItems(t, db)
+		ctx := ctxT(t)
+		run := func(wire sqlgen.WireMode) *sqlgen.Trace {
+			var seen traces
+			opts := []sqlgen.CacheOption{
+				sqlgen.WithWire(wire), sqlgen.WithObserver(seen.add), sqlgen.WithObservedArgs()}
+			var err error
+			if e.isPG() {
+				wdb, _ := countingDB(t, e.dsn, true)
+				q := pgq.New(wdb, opts...)
+				err = q.PipelineTx(ctx, nil, func(p *pgq.Pipeline) error {
+					p.FwdSetScore(p.FwdScoreOf(2).Arg(), sqlgen.Val(int64(1)))
+					return nil
+				})
+				q.Close()
+			} else {
+				wdb, _ := myOpenCounted(t, e.dsn, true, nil)
+				q := myq.New(wdb, opts...)
+				err = q.PipelineTx(ctx, nil, func(p *myq.Pipeline) error {
+					p.FwdSetScore(p.FwdScoreOf(2).Arg(), sqlgen.Val(int64(1)))
+					return nil
+				})
+				q.Close()
+			}
+			if err != nil {
+				t.Fatalf("%v: %v", wire, err)
+			}
+			got := seen.take()
+			if len(got) != 1 || len(got[0].Statements) != 2 {
+				t.Fatalf("%v: %d traces: %v", wire, len(got), got)
+			}
+			return got[0]
+		}
+		seq, wired := run(sqlgen.WireOff), run(sqlgen.WireRequired)
+		if !wired.Wire {
+			t.Fatalf("the pipeline did not take the single round trip:\n%s", wired)
+		}
+		for _, tr := range []*sqlgen.Trace{seq, wired} {
+			for _, st := range tr.Statements {
+				for _, a := range st.Args {
+					if _, ok := a.(int64); !ok { // every argument of this pipeline is an integer
+						t.Fatalf("argument %#v (%T) is not a value:\n%s", a, a, tr)
+					}
+				}
+				if n := placeholderCount(st.SQL); n != len(st.Args) {
+					t.Fatalf("%d placeholders, arguments %v:\n%s", n, st.Args, tr)
+				}
+			}
+		}
+		if len(seq.Statements[1].Args) != 2 {
+			t.Fatalf("the sequential path has the produced value and the id:\n%s", seq)
+		}
+		if e.isMySQL() && fmt.Sprint(wired.Statements[1].Args) != fmt.Sprint(seq.Statements[1].Args) {
+			t.Fatalf("arguments %v, the sequential path's %v:\n%s",
+				wired.Statements[1].Args, seq.Statements[1].Args, wired)
+		}
+	})
+}
+
+// placeholderCount is the number of parameters a statement's text has: its '?' (MySQL) or its highest $N (PostgreSQL).
+func placeholderCount(sql string) int {
+	n := strings.Count(sql, "?")
+	for _, m := range dollarParam.FindAllStringSubmatch(sql, -1) {
+		k, _ := strconv.Atoi(m[1])
+		n = max(n, k)
+	}
+	return n
 }
 
 // dollarParam matches a numbered placeholder of PostgreSQL.

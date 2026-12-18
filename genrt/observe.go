@@ -544,14 +544,17 @@ func (u *unit) last() *TraceStatement {
 	return nil
 }
 
-// copyArgs copies args for a Trace: the slice (a pooled buffer of the runtime) and the bytes of a []byte (the
-// caller's, which it may reuse).
+// copyArgs copies args for a Trace: the slice (a pooled buffer of the runtime), the bytes of a []byte (the
+// caller's, which it may reuse) and a forwarded value as the value its producer produced (nil if it produced none).
 func copyArgs(args []any) []any {
 	if args == nil {
 		return nil
 	}
 	out := make([]any, len(args))
 	for i, a := range args {
+		if r, ok := a.(*argRef); ok { // a forwarded value that a wire batch resolves server-side: what it produced
+			a, _ = r.resolved()
+		}
 		switch b := a.(type) {
 		case []byte:
 			if b != nil {
