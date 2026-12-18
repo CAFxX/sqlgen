@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: job clock
-        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: scripts/ci-budget.sh clock >> "$GITHUB_ENV"
       - uses: ./.github/actions/go
         id: go
         with:
@@ -75,7 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: job clock
-        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: scripts/ci-budget.sh clock >> "$GITHUB_ENV"
       # a cache of its own (race-instrumented SQLite is slow to compile), which the engine jobs start from too
       - uses: ./.github/actions/go
         id: go
@@ -140,7 +140,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: job clock
-        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: scripts/ci-budget.sh clock >> "$GITHUB_ENV"
       - name: engine ports outside the ephemeral range
         run: scripts/ci-engine-ports.sh >> "$GITHUB_ENV"
       # the engine starts (image pull included) while Go is set up and the tests are compiled
@@ -204,7 +204,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: job clock
-        run: echo "CI_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: scripts/ci-budget.sh clock >> "$GITHUB_ENV"
       - name: engine ports outside the ephemeral range
         run: scripts/ci-engine-ports.sh >> "$GITHUB_ENV"
       - name: start postgres18 in the background

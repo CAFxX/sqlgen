@@ -283,7 +283,7 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	for name, job := range readCI(t).Jobs {
 		// the clock starts right after the checkout
 		if len(job.Steps) < 3 || !strings.HasPrefix(job.Steps[0].Uses, "actions/checkout@") ||
-			!strings.Contains(job.Steps[1].Run, "CI_STARTED=$(date +%s)") {
+			strings.TrimSpace(job.Steps[1].Run) != `scripts/ci-budget.sh clock >> "$GITHUB_ENV"` {
 			t.Errorf("job %s: the second step does not start the job clock", name)
 		}
 		label := name
@@ -383,13 +383,49 @@ func TestCIBudgetScript(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			cmd := exec.Command("sh", append([]string{"scripts/ci-budget.sh"}, c.args...)...)
-			cmd.Env = append(os.Environ(), "BUDGETS="+budgets)
+			cmd.Env = append(os.Environ(), "BUDGETS="+budgets, "CI_CPU=")
 			out, err := cmd.CombinedOutput()
-			if (err == nil) != c.ok || !strings.Contains(string(out), c.says) {
-				t.Errorf("%v: err = %v, output %q, want success %v and %q", c.args, err, out, c.ok, c.says)
+			said := string(out)
+			if (err == nil) != c.ok || !strings.Contains(said, c.says) || strings.Contains(said, "runner:") {
+				t.Errorf("%v: err = %v, output %q, want success %v and %q (and no runner report without CI_CPU)",
+					c.args, err, out, c.ok, c.says)
 			}
 		})
 	}
+
+	// `clock` starts the clock and takes the CPU counters, from which the check reports how busy the runner was;
+	// counters it cannot read leave the check as it is.
+	t.Run("clock", func(t *testing.T) {
+		t.Parallel()
+		if _, err := os.Stat("/proc/stat"); err != nil {
+			t.Skip("the runners are Linux: ", err)
+		}
+		out, err := exec.Command("sh", "scripts/ci-budget.sh", "clock").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := map[string]string{}
+		for line := range strings.Lines(string(out)) {
+			k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
+			env[k] = v
+		}
+		if len(env) != 2 || len(strings.Fields(env["CI_CPU"])) != 3 {
+			t.Fatalf("clock: %q, want CI_STARTED and CI_CPU (busy, all, waited) for $GITHUB_ENV", out)
+		}
+		start, err := strconv.ParseInt(env["CI_STARTED"], 10, 64)
+		if now := time.Now().Unix(); err != nil || start < now-60 || start > now {
+			t.Fatalf("clock: CI_STARTED=%q, want the time now (%d): %v", env["CI_STARTED"], now, err)
+		}
+		end := strconv.FormatInt(start+1, 10)
+		for cpu, report := range map[string]bool{env["CI_CPU"]: true, "garbage": false, "0 0 0": true} {
+			cmd := exec.Command("sh", "scripts/ci-budget.sh", "quick", strconv.FormatInt(start-1, 10), end)
+			cmd.Env = append(os.Environ(), "BUDGETS="+budgets, "CI_CPU="+cpu)
+			out, err := cmd.CombinedOutput()
+			if got := strings.Contains(string(out), "% busy, tasks waiting for a core "); err != nil || got != report {
+				t.Errorf("CI_CPU=%q: err = %v, output %q, want a runner report: %v", cpu, err, out, report)
+			}
+		}
+	})
 }
 
 // scripts/ci-engines.sh starts `make engines-up` detached (so it returns while the engines are still coming up);
