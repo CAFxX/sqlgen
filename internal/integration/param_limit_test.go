@@ -23,6 +23,7 @@ type paramLimitAPI struct {
 	one      func(ctx context.Context, ids []int64) error       // CountByIDs
 	pipeTwo  func(ctx context.Context, ids, orgs []int64, tx bool) error
 	pipeCond func(ctx context.Context, ids []int64) error // ItemsByIDs and a condition of one parameter
+	stats    func() sqlgen.CacheStats
 }
 
 func pgParamLimitAPI(q *pgq.Queries) paramLimitAPI {
@@ -47,6 +48,7 @@ func pgParamLimitAPI(q *pgq.Queries) paramLimitAPI {
 			p.If(pgq.ItemsByIDsWhere(f).ScoreAtLeast(1), func(p *pgq.Pipeline) { p.CountOrgItems(1) })
 			return p.Flush()
 		},
+		stats: q.CacheStats,
 	}
 }
 
@@ -72,6 +74,7 @@ func myParamLimitAPI(q *myq.Queries) paramLimitAPI {
 			p.If(myq.ItemsByIDsWhere(f).ScoreAtLeast(1), func(p *myq.Pipeline) { p.CountOrgItems(1) })
 			return p.Flush()
 		},
+		stats: q.CacheStats,
 	}
 }
 
@@ -142,6 +145,29 @@ func TestRealEngineParamLimit(t *testing.T) {
 				if err != nil {
 					t.Errorf("%s, %s at the limit: %v", path, name, err)
 				}
+			}
+			if e.isPG() {
+				continue // the text of limit $N placeholders passes the cache's 256 KB per statement: never prepared
+			}
+			// Hot at the limit (MySQL family): the statement's method runs prepared once it is hot, and then so
+			// does the pipeline's operation, PREPAREd on mysqlwire's connection and run as EXECUTE USING limit
+			// session variables, with the operation before it: two prepared hits.
+			hits := func(run func() error) uint64 {
+				before := api.stats().PreparedHits
+				if err := run(); err != nil {
+					t.Fatalf("%s, hot at the limit: %v", path, err)
+				}
+				return api.stats().PreparedHits - before
+			}
+			hot := false
+			for i := 0; i < 4 && !hot; i++ {
+				hot = hits(func() error { return api.two(ctx, seq(limit-2), seq(1)) }) == 1
+			}
+			if !hot {
+				t.Fatalf("%s: the method at the limit never ran prepared: %+v", path, api.stats())
+			}
+			if n := hits(func() error { return api.pipeTwo(ctx, seq(limit-2), seq(1), false) }); n != 2 {
+				t.Errorf("%s: the pipeline at the limit made %d prepared hits, want 2: %+v", path, n, api.stats())
 			}
 		}
 	})

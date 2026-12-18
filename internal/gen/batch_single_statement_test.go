@@ -439,7 +439,7 @@ func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The limit is the wire's (32766 placeholders on SQLite), not the WithMaxBatchParams chunk size.
+	// The limit is the engine's (SQLite's 32766 placeholders), not the WithMaxBatchParams chunk size.
 	small, trs := setupTraceDB(t, sqlgen.WithMaxBatchParams(10))
 	ids := make([]int64, 32767)
 	rows := make([]BatchUserInput, 10923) // 3 fields: at most 10922 rows per statement

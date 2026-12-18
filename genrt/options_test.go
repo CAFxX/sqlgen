@@ -21,7 +21,7 @@ func withPromoteThreshold(threshold uint8) CacheOption {
 // collection that fits one statement under the limit is one statement (DOCS section 3.2). A leftover
 // 32768-row cap split a 40000-id $N IN list into two chunks (and an implicit transaction) although the
 // configured budget of 65535 parameters allowed one statement.
-func TestMaxRowsPerBatchFollowsTheBudgetToTheWireLimit(t *testing.T) {
+func TestMaxRowsPerBatchFollowsTheBudgetToTheEngineLimit(t *testing.T) {
 	t.Parallel()
 	c := NewStmtCache(WithMaxBatchParams(65535))
 	for _, tc := range []struct {

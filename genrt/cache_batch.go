@@ -158,7 +158,7 @@ func (c *StmtCache) recordPreparedBatchSize(stmtID uint32, shapeTag uint64, batc
 
 // PlanBatchChunk selects the next chunk size for a collection-slice statement.
 //
-// A collection that fits one statement under the wire limit (remainingRows <= maxRowsPerStmt, and at most
+// A collection that fits one statement under the engine's limit (remainingRows <= maxRowsPerStmt, and at most
 // maxRowsPerChunk) is always planned as ONE chunk of exactly remainingRows rows, whether the size is new or
 // recurring: one round trip, statement-level atomicity, no implicit transaction. A larger collection is planned
 // as full-limit chunks (a single, bounded statement shape) followed by the remainder as one exact chunk.
