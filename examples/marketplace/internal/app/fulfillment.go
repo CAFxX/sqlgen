@@ -1,7 +1,6 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -196,24 +195,16 @@ const (
 	// takes touches, at each of Write's attempts: past it, the shipment or return waits for the
 	// next sweep (ErrHeld).
 	SweepLockWait = 200 * time.Millisecond
-	// maxLeftOut bounds the rows a sweep of a marketplace leaves out, refused or held: past it,
-	// what fails is not a row but the marketplace's sweep (ErrNotSwept).
-	maxLeftOut = 64
 )
 
 // Swept counts what a sweep did.
 type Swept struct{ Canceled, Expired int }
 
-func (s *Swept) add(t Swept) { s.Canceled, s.Expired = s.Canceled+t.Canceled, s.Expired+t.Expired }
+func (s Swept) plus(t Swept) Swept { return Swept{s.Canceled + t.Canceled, s.Expired + t.Expired} }
 
-var (
-	// ErrNotSwept is the error of a finding of a marketplace whose sweep failed: what is overdue
-	// there waits for the next sweep.
-	ErrNotSwept = errors.New("app: the sweep of a marketplace failed")
-	// ErrHeld is the error of a finding of a shipment or return a sweep left to the next for
-	// another transaction (a lock held past SweepLockWait, or a deadlock its retries met again).
-	ErrHeld = errors.New("app: held by another transaction")
-)
+// ErrNotSwept is the error of a finding of a marketplace whose sweep failed: what is overdue there
+// waits for the next sweep.
+var ErrNotSwept = errors.New("app: the sweep of a marketplace failed")
 
 // Sweep cancels every shipment of every marketplace that is past its time to ship, as Cancel does,
 // and expires every return past its time to be received. control is the control plane's database
@@ -246,7 +237,7 @@ func (f *Fulfillment) Sweep(ctx context.Context, control *platform.DB, page int,
 		tenant := platform.TenantID(o.TenantID)
 		pick := fulfillment.Pick{Before: o.Before, Limit: page}
 		done, err := f.sweepIn(ctx, tenant, pick, attempt, found)
-		swept.add(done)
+		swept = swept.plus(done)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -269,7 +260,7 @@ func (f *Fulfillment) sweepIn(ctx context.Context, tenant platform.TenantID,
 		if refused {
 			done, err = f.isolate(ctx, tenant, &pick, attempt, found, err)
 		}
-		swept.add(done)
+		swept = swept.plus(done)
 		if errors.Is(err, errGone) {
 			return swept, nil
 		}
@@ -305,9 +296,7 @@ func (f *Fulfillment) sweepPage(ctx context.Context, tenant platform.TenantID,
 }
 
 // isolate is the error path of a page that failed for a row (isolable): it reads what the page
-// would take and runs it in halves (split). Each row that fails alone is left out of the pick from
-// then on. A page with no row left is errGone; one in which no row is done or fails alone did not
-// fail for a row: its error (failed).
+// would take, and takes it apart (isolation).
 func (f *Fulfillment) isolate(ctx context.Context, tenant platform.TenantID,
 	pick *fulfillment.Pick, attempt time.Duration, found func(Finding), failed error) (Swept,
 	error) {
@@ -321,87 +310,30 @@ func (f *Fulfillment) isolate(ctx context.Context, tenant platform.TenantID,
 		return Swept{}, err
 	}
 	late, err := due.Get()
-	if err != nil || len(late) == 0 {
-		return Swept{}, cmp.Or(err, errGone)
+	if err != nil {
+		return Swept{}, err
 	}
-	left := leftOut(pick)
-	swept, err := f.split(ctx, tenant, pick, late, attempt, found)
-	if err == nil && swept == (Swept{}) && leftOut(pick) == left {
-		err = fmt.Errorf("app: a page failed, and none of its %d rows alone: %w", len(late),
-			failed)
-	}
-	return swept, err
-}
-
-// errGone is the error of isolate when nothing of what failed is left (overdue, and not held): a
-// sweep beside this one took it.
-var errGone = errors.New("app: what failed is gone")
-
-// leftOut is the number of rows the pick leaves out.
-func leftOut(pick *fulfillment.Pick) int {
-	return len(pick.Except.Suborders) + len(pick.Except.Returns)
-}
-
-// split runs each half of late (of a page that failed) as a pick of its own, and splits again a
-// half that fails for a row, down to one row, which is left out of the pick and told to found.
-func (f *Fulfillment) split(ctx context.Context, tenant platform.TenantID,
-	pick *fulfillment.Pick, late []fulfillment.Due, attempt time.Duration,
-	found func(Finding)) (swept Swept, err error) {
-	for _, half := range [][]fulfillment.Due{late[:len(late)/2], late[len(late)/2:]} {
-		if len(half) == 0 {
-			continue
-		}
-		only := *pick
-		only.Only = &fulfillment.Late{}
-		for _, d := range half {
-			only.Only.Add(d)
-		}
-		done, err := f.sweepPage(ctx, tenant, only, attempt)
-		switch {
-		case err == nil:
-		case !isolable(err):
-			return swept, err
-		case len(half) == 1 && leftOut(pick) == maxLeftOut:
-			return swept, fmt.Errorf("app: %d rows left out, and another: %w", maxLeftOut, err)
-		case len(half) == 1:
-			pick.Except.Add(half[0])
-			about := Finding{Tenant: tenant, Suborder: half[0].PublicID, Err: err}
-			if half[0].IsReturn {
-				about.Suborder, about.Return = platform.PublicID{}, half[0].PublicID
+	return isolation[fulfillment.Due, Swept]{
+		page: func(only []fulfillment.Due) (Swept, error) {
+			narrow := *pick
+			narrow.Only = &fulfillment.Late{}
+			for _, d := range only {
+				narrow.Only.Add(d)
 			}
-			if held(err) {
-				about.Err = fmt.Errorf("%w: %w", ErrHeld, err)
+			return f.sweepPage(ctx, tenant, narrow, attempt)
+		},
+		leave: pick.Except.Add,
+		leftOut: func() int {
+			return len(pick.Except.Suborders) + len(pick.Except.Returns)
+		},
+		tell: func(d fulfillment.Due, err error) Finding {
+			if d.IsReturn {
+				return Finding{Tenant: tenant, Return: d.PublicID, Err: err}
 			}
-			found(about)
-			err = nil
-		default:
-			done, err = f.split(ctx, tenant, pick, half, attempt, found)
-		}
-		swept.add(done)
-		if err != nil {
-			return swept, err
-		}
-	}
-	return swept, nil
-}
-
-// isolable reports that a pipeline of a sweep failed for a row of it: the database refused it for
-// what it holds (a check of the application's, a constraint, a value out of range), or it met
-// another transaction (held); not that it could not run.
-func isolable(err error) bool {
-	state := platform.SQLState(err)
-	return platform.AssertionLabel(err) != "" || held(err) ||
-		strings.HasPrefix(state, "22") || strings.HasPrefix(state, "23")
-}
-
-// held reports that a pipeline met another transaction: a lock waited for past lock_timeout
-// (WaitForLocks), or a deadlock, at every attempt of Write.
-func held(err error) bool {
-	switch platform.SQLState(err) {
-	case "55P03", "40P01":
-		return true
-	}
-	return false
+			return Finding{Tenant: tenant, Suborder: d.PublicID, Err: err}
+		},
+		found: found,
+	}.isolate(late, failed)
 }
 
 // cardinality is the number of elements of the text of a one-dimensional array.
