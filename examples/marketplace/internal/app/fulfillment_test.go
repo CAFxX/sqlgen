@@ -782,8 +782,9 @@ func TestTheSweepIsolatesARowTheDatabaseRefuses(t *testing.T) {
 }
 
 // A shipment whose payment another transaction holds for longer than the sweep waits for a lock is
-// left to the next sweep, which takes it, and the rest of its page is done; so is one that a held
-// shipment comes before, in the read that takes apart a page that failed.
+// left to the next sweep, which takes it, and told of, as nothing a person has to look at; the rest
+// of its page is done, and so is one that a held shipment comes before, in the read that takes
+// apart a page that failed.
 func TestTheSweepLeavesWhatWaitsTooLongToTheNext(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
@@ -808,10 +809,12 @@ func TestTheSweepLeavesWhatWaitsTooLongToTheNext(t *testing.T) {
 		page int
 		want app.Swept
 	}{{1, app.Swept{Canceled: 2}}, {10, app.Swept{}}} {
+		var found []app.Finding
 		n, err := a.ful.Sweep(ctx, a.control, c.page, time.Minute,
-			func(f app.Finding) { t.Error(f) })
-		if err != nil || n != c.want {
-			t.Fatalf("page %d: swept %+v (%v), want %+v", c.page, n, err, c.want)
+			func(f app.Finding) { found = append(found, f) })
+		if err != nil || n != c.want || len(found) != 1 || found[0].Suborder != parts[2].name ||
+			!errors.Is(found[0].Err, app.ErrHeld) || found[0].NeedsPerson() {
+			t.Fatalf("page %d: swept %+v (%v), want %+v; found %+v", c.page, n, err, c.want, found)
 		}
 	}
 	if err := tx.Rollback(); err != nil {

@@ -84,6 +84,13 @@ func (d *DB) Write(ctx context.Context, tenant TenantID, fn func(p *sqlgen.Pipel
 		sqlgen.DefaultRetryPolicy()))
 }
 
+// WriteOnce is Write without its retries, for a caller that handles a deadlock, a serialization
+// failure or a lock waited for too long itself (a sweep leaves what met one to the next sweep).
+func (d *DB) WriteOnce(ctx context.Context, tenant TenantID,
+	fn func(p *sqlgen.Pipeline) error) error {
+	return d.q.PipelineTx(ctx, writeTx, d.scoped(tenant, fn))
+}
+
 func (d *DB) scoped(tenant TenantID, fn func(p *sqlgen.Pipeline) error) func(
 	p *platformdb.Pipeline) error {
 	return func(p *platformdb.Pipeline) error {

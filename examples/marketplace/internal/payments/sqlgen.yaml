@@ -296,7 +296,7 @@ statements:
   # nothing). One statement writes the refunds, reserves their amounts on the intents (whose
   # constraint keeps what is refunded within what was captured, and whose row locks make the
   # refunds of one payment take turns, taken in the order of their ids first, so that two such
-  # statements wait for each other and never deadlock), appends an event for each and enqueues each
+  # statements do not deadlock on intents), appends an event for each and enqueues each
   # refund's durable workflow (as HandOver does a payment's): none of them without the others. One
   # row, the number of refunds opened, when every suborder is of a captured payment; none
   # otherwise. No money gets no refund.
