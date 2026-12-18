@@ -307,11 +307,23 @@ func withRawArgHint(err error, rawArgs []int) error {
 		err, what, nums[0])
 }
 
-// failedParam returns the 1-based number of the parameter a PostgreSQL error context names ("unnamed portal
-// parameter $2 = '...'", `portal "p" parameter $2`): the one whose value the server could not read.
+// failedParam returns the 1-based number of the parameter a PostgreSQL error context names: the bind's own
+// context, always the last line of Where ("unnamed portal parameter $2 = '...'", `portal "p" parameter $2`),
+// the one whose value the server could not read. Earlier lines are inner contexts that may quote the value
+// itself (`JSON data, line 1: ...`), so they are never read.
 func failedParam(where string) (int, bool) {
-	_, after, ok := strings.Cut(where, "parameter $")
-	if !ok {
+	where = where[strings.LastIndexByte(where, '\n')+1:]
+	var after string
+	switch {
+	case strings.HasPrefix(where, "unnamed portal parameter $"):
+		after = where[len("unnamed portal parameter $"):]
+	case strings.HasPrefix(where, `portal "`):
+		_, rest, ok := strings.Cut(where, `" parameter $`)
+		if !ok {
+			return 0, false
+		}
+		after = rest
+	default:
 		return 0, false
 	}
 	end := strings.IndexFunc(after, func(r rune) bool { return r < '0' || r > '9' })

@@ -246,8 +246,15 @@ func TestWithRawArgHint(t *testing.T) {
 	if got := withRawArgHint(raw, []int{2, 5}).Error(); !strings.Contains(got, "may come from $5, a []byte") {
 		t.Errorf("named raw parameter: %v", got)
 	}
-	for where, want := range map[string]int{"unnamed portal parameter $12 = 'x'": 12, "parameter $7": 7,
-		"parameter $": 0, "parameter $0": 0, "SQL function \"f\"": 0, "": 0} {
+	for where, want := range map[string]int{
+		"unnamed portal parameter $12 = 'x'": 12, `portal "p" parameter $7`: 7,
+		"JSON data, line 1: x\nunnamed portal parameter $3": 3,
+		// an inner context quoting the value names nothing
+		"JSON data, line 1: \"parameter $2\" x\nunnamed portal parameter $1 = '...'": 1,
+		"JSON data, line 1: unnamed portal parameter $2":                             0,
+		"parameter $7": 0, "unnamed portal parameter $": 0, "unnamed portal parameter $0": 0, `portal "p"`: 0,
+		"SQL function \"f\"": 0, "": 0,
+	} {
 		if n, ok := failedParam(where); n != want || ok != (want > 0) {
 			t.Errorf("failedParam(%q) = %d, %v; want %d", where, n, ok, want)
 		}

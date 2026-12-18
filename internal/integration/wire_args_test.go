@@ -10,10 +10,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/wire"
@@ -239,12 +242,16 @@ func TestRealEngineRawByteHintNamesTheFailingParameter(t *testing.T) {
 			}{
 				"invalid JSON in a string": {[]any{"{", []byte{1}, "s", nil}, ""},
 				"a NUL in text":            {[]any{"{}", []byte{1}, "a\x00b", nil}, ""},
+				"JSON quoting a raw one":   {[]any{`"parameter $2" x`, []byte{1}, "s", nil}, ""},
 				"a []byte read as jsonb":   {[]any{"{}", []byte{1}, "s", []byte(`{"a":1}`)}, "from $4, a []byte"},
 			} {
 				err := wireInsert(t, wire, stmt, c.args...)
+				var pgErr *pgconn.PgError // a server error naming the parameter it could not read
 				switch {
 				case err == nil:
 					t.Errorf("%s: no error", name)
+				case c.hint == "" && (!errors.As(err, &pgErr) || pgErr.Where == ""):
+					t.Errorf("%s: %v is not a server error naming a parameter", name, err)
 				case c.hint == "" && strings.Contains(err.Error(), "pgxwire:"):
 					t.Errorf("%s: %v carries a hint about a parameter that did not fail", name, err)
 				case c.hint != "" && !strings.Contains(err.Error(), c.hint):
