@@ -914,14 +914,18 @@ func TestAnyHistoryIsEndedByAPassAndAWorker(t *testing.T) {
 func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
+	_, parts := a.paid(t, "", map[int]int64{0: 1})
+	a.due(t, parts[0])
+	a.overdueReturn(t)
 	control, sent := a.d.PlatformRecording(t, platform.RoleOperator)
+	db, ran := a.d.PlatformRecording(t, platform.RoleApp)
 	if _, err := a.pay.Reconcile(ctx, control, patient(0), func(app.Finding) {}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.ful.Sweep(ctx, control, 2, time.Minute, ignore); err != nil {
-		t.Fatal(err)
+	if n, err := app.NewFulfillment(db).Sweep(ctx, control, 2, time.Minute, ignore); err != nil ||
+		n != (app.Swept{Canceled: 1, Expired: 1}) {
+		t.Fatalf("swept %+v (%v)", n, err)
 	}
-	db, ran := a.d.PlatformRecording(t, platform.RoleApp)
 	pay := app.NewPayments(db, a.fake, func(platform.TenantID) []byte { return []byte(secret) },
 		items)
 	get(pay.PayOut(ctx, a.Tenant, 2, time.Minute))(t)
@@ -930,26 +934,30 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	get(tx.Exec(`SET LOCAL enable_seqscan = off`))(t)
 	explained := map[string]bool{}
 	for _, s := range append(sent.Take(), ran.Take()...) {
-		var index string
+		var indexes []string
 		switch {
 		case strings.Contains(s.SQL, "SET released_at"):
 			continue // by the keys of what the statement before it locked
 		case strings.Contains(s.SQL, "ORDER BY h.return_by"): // before what its holds say
-			index = "shipments_unreleased"
+			indexes = []string{"shipments_unreleased"}
 		case strings.Contains(s.SQL, "JOIN payments.intents i ON i.expires_at"):
-			index = "intents_unfinished"
+			indexes = []string{"intents_unfinished"}
 		case strings.Contains(s.SQL, "FROM payments.inbox n"):
-			index = "inbox_disputed"
+			indexes = []string{"inbox_disputed"}
 		case strings.Contains(s.SQL, "JOIN payments.refunds r ON r.attempted_at"):
-			index = "refunds_unfinished"
+			indexes = []string{"refunds_unfinished"}
 		case strings.Contains(s.SQL, "r.status = 'declined'"):
-			index = "refunds_declined"
+			indexes = []string{"refunds_declined"}
+		case strings.Contains(s.SQL, "SELECT h.tenant_id FROM fulfillment.shipments h"):
+			// the marketplaces with anything overdue: of the returns, either index holds only
+			// those requested
+			indexes = []string{"shipments_overdue", "returns_overdue|returns_one_open"}
 		case strings.Contains(s.SQL, "ORDER BY h.ship_by"):
-			index = "shipments_overdue"
+			indexes = []string{"shipments_overdue"}
 		case strings.Contains(s.SQL, "ORDER BY r.receive_by"):
-			index = "returns_overdue"
+			indexes = []string{"returns_overdue"}
 		case strings.Contains(s.SQL, "JOIN ledger.payouts p ON p.attempted_at"):
-			index = "payouts_one_in_flight"
+			indexes = []string{"payouts_one_in_flight"}
 		default:
 			continue
 		}
@@ -962,10 +970,13 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 			}
 			plan = append(plan, line)
 		}
-		if err := rows.Err(); err != nil || !strings.Contains(strings.Join(plan, "\n"), index) {
-			t.Errorf("not read through %s (%v):\n%s", index, err, strings.Join(plan, "\n"))
+		for _, index := range indexes {
+			if err := rows.Err(); err != nil || !slices.ContainsFunc(strings.Split(index, "|"),
+				func(i string) bool { return strings.Contains(strings.Join(plan, "\n"), i) }) {
+				t.Errorf("not read through %s (%v):\n%s", index, err, strings.Join(plan, "\n"))
+			}
+			explained[strings.Split(index, "|")[0]] = true
 		}
-		explained[index] = true
 	}
 	if len(explained) != 8 {
 		t.Fatalf("explained %v", explained)

@@ -63,7 +63,7 @@ var composed = map[string]map[string]string{
 		"Open":       "composes payments.CaptureOf and orders.Suborders (app tests)",
 		"Step":       "composes orders.SuborderNamed (app tests)",
 		"ShipmentOf": "composes orders.SuborderNamed (app tests)",
-		"Overdue":    "composes orders.Suborders (app tests)",
+		"Late":       "composes orders.Suborders (app tests)",
 		// returns and the release of a seller's money
 		"LockReturnable": "composes orders.SuborderNamed and OfBuyer (app tests)",
 		"OpenReturn":     "composes orders.SuborderNamed (app tests)",
@@ -73,6 +73,9 @@ var composed = map[string]map[string]string{
 		"Release":        "composes payments.HeldSuborders (app tests)",
 		"ReturnedValue":  "composes orders.Suborders and Lines (app tests)",
 		"Restocked":      "composes orders.Suborders and Lines (app tests)",
+	},
+	"inventory": {
+		"LockHeld": "composes payments.Holders (app tests)",
 	},
 	"ledger": {
 		"PostCapture":   "composes payments.CaptureOf and orders.Suborders (ledger tests)",
@@ -91,7 +94,8 @@ var composed = map[string]map[string]string{
 	},
 	"payments": {
 		"Open":       "composes orders.PlacedOrder (app tests)",
-		"OpenRefund": "composes orders.SuborderNamed (app tests)",
+		"OpenRefund": "composes orders.Suborders or fulfillment.ReturnedValue (app tests)",
+		"Holders":    "composes orders.Suborders (app tests)",
 	},
 	"pricing": {
 		"EndOpenPrices":   "composes the asking prices of sellers.PriceHistory (pricing tests)",

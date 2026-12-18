@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -204,27 +205,27 @@ func (o Ops) Open(captured sqlgen.Query) {
 
 // Ship queues the step of the seller's shipment of the suborder to Shipped.
 func (o Ops) Ship(seller int64, suborder platform.PublicID, t Tracking) {
-	o.step(Shipped, seller, suborder, &t.carrier, &t.number, false)
+	o.step(Shipped, seller, suborder, &t.carrier, &t.number)
 }
 
 // Deliver queues the step to Delivered.
 func (o Ops) Deliver(seller int64, suborder platform.PublicID) {
-	o.step(Delivered, seller, suborder, nil, nil, false)
+	o.step(Delivered, seller, suborder, nil, nil)
 }
 
-// Cancel queues the step to Canceled; with overdue, only of a shipment past its time to ship (by
-// the database's clock when the statement runs).
-func (o Ops) Cancel(seller int64, suborder platform.PublicID, overdue bool) {
-	o.step(Canceled, seller, suborder, nil, nil, overdue)
+// Cancel queues the step to Canceled, and returns the suborder's id as CancelOverdue returns the
+// ids of the suborders it canceled.
+func (o Ops) Cancel(seller int64, suborder platform.PublicID) sqlgen.Arg[string] {
+	return o.step(Canceled, seller, suborder, nil, nil).Arg()
 }
 
-func (o Ops) step(to Status, seller int64, suborder platform.PublicID, carrier, number *string,
-	overdue bool) {
-	o.pl.Step(fulfillmentdb.StepParams{Status: string(to), Carrier: carrier, Tracking: number,
-		Overdue: overdue, WindowSeconds: int64(ReturnWindow / time.Second),
+func (o Ops) step(to Status, seller int64, suborder platform.PublicID,
+	carrier, number *string) *sqlgen.RowFuture[string] {
+	return o.pl.Step(fulfillmentdb.StepParams{Status: string(to), Carrier: carrier,
+		Tracking: number, WindowSeconds: int64(ReturnWindow / time.Second),
 		AssumedSeconds: int64(AssumedDelivered / time.Second),
 		TenantID:       o.tenant, SellerID: seller, From: predecessors(to),
-		Suborder: orders.SuborderNamed(suborder)}).AssertRows(1).Label(labelStep)
+		Suborder: orders.SuborderNamed(suborder)}).AssertFound().Label(labelStep)
 }
 
 // Shipment reads the seller's shipment of the suborder.
@@ -232,8 +233,8 @@ func (o Ops) Shipment(seller int64, suborder platform.PublicID) Reading {
 	return Reading{o.pl.ShipmentOf(orders.SuborderNamed(suborder), o.tenant, seller)}
 }
 
-// Control is the view of a control-plane pipeline (platform.DB.Control): the shipments and returns
-// of every marketplace, for the sweep. It changes nothing: each is changed in its tenant's scope.
+// Control is the view of a control-plane pipeline (platform.DB.Control): the marketplaces a sweep
+// visits. It changes nothing: what is overdue is changed in its marketplace's scope (Ops).
 type Control struct{ pl *fulfillmentdb.Pipeline }
 
 // Across returns that view on p. The pipeline fails unless its role sees every tenant's rows.
@@ -242,16 +243,85 @@ func Across(p *sqlgen.Pipeline) Control {
 	return Control{fulfillmentdb.WrapPipeline(p)}
 }
 
-// Overdue is a shipment past its time to ship: whose it is and what it is called.
+// Overdue is a marketplace with a shipment awaiting, or a return requested, past its time at
+// Before.
 type Overdue = fulfillmentdb.Overdue
 
-// Overdue reads at most limit shipments awaiting past their time, the longest overdue first, after
-// the one given (nil: the first page, which fixes the instant the walk is of).
+// Overdue reads at most limit marketplaces with something overdue, by id, after the one given
+// (nil: the first page, which fixes the instant Before that a pass is of).
 func (c Control) Overdue(after *Overdue, limit int) *sqlgen.SliceFuture[Overdue] {
-	p := fulfillmentdb.OverdueParams{Suborders: orders.Suborders(), Limit: int64(limit)}
-	if after != nil {
-		p.Before, p.AfterShipBy = &after.Before, after.ShipBy
-		p.AfterTenant, p.AfterSuborder = after.TenantID, after.SuborderID
+	if after == nil {
+		return c.pl.Overdue(nil, 0, int64(limit)) // tenant ids start at 1
 	}
-	return c.pl.Overdue(p)
+	return c.pl.Overdue(&after.Before, after.TenantID, int64(limit))
+}
+
+// Pick is what of a marketplace's shipments awaiting and returns requested past their time at
+// Before (or now, by the database's clock, if that is earlier) a sweep takes in one pipeline: at
+// most Limit of each, the longest overdue first, but for those another transaction holds, which a
+// later sweep takes; of those named in Only, when it is not nil; and none named in Except.
+type Pick struct {
+	Before time.Time
+	Limit  int
+	Only   *Late
+	Except Late
+}
+
+// Late names overdue shipments, by the ids of their suborders, and returns, by theirs.
+type Late struct{ Suborders, Returns []int64 }
+
+// Add names the shipment or return.
+func (l *Late) Add(d Due) {
+	if d.IsReturn {
+		l.Returns = append(l.Returns, d.ID)
+		return
+	}
+	l.Suborders = append(l.Suborders, d.ID)
+}
+
+// Due is an overdue shipment (of a suborder) or return, as Ops.Late reads it.
+type Due = fulfillmentdb.Late
+
+// CancelOverdue queues the cancellation of the shipments of the pick, and returns the ids of the
+// suborders it canceled, as the text of a bigint[], for the statements that give back their
+// money and their stock and record it (as Cancel's).
+func (o Ops) CancelOverdue(p Pick) *sqlgen.RowFuture[string] {
+	var only *string
+	if p.Only != nil {
+		only = new(array(p.Only.Suborders))
+	}
+	return o.pl.CancelOverdue(fulfillmentdb.CancelOverdueParams{Before: p.Before,
+		OnlySuborders: only, ExceptSuborders: array(p.Except.Suborders), TenantID: o.tenant,
+		Limit: int64(p.Limit)})
+}
+
+// ExpireOverdue queues the expiry of the returns of the pick, and returns how many it expired.
+func (o Ops) ExpireOverdue(p Pick) *sqlgen.RowFuture[int64] {
+	var only *string
+	if p.Only != nil {
+		only = new(array(p.Only.Returns))
+	}
+	return o.pl.ExpireOverdue(fulfillmentdb.ExpireOverdueParams{Before: p.Before,
+		OnlyReturns: only, ExceptReturns: array(p.Except.Returns), TenantID: o.tenant,
+		Limit: int64(p.Limit)})
+}
+
+// Late reads what the pick would take, as it stands and whoever holds it, shipments first; Only
+// aside.
+func (o Ops) Late(p Pick) *sqlgen.SliceFuture[Due] {
+	return o.pl.Late(fulfillmentdb.LateParams{Suborders: orders.Suborders(), TenantID: o.tenant,
+		Before: p.Before, ExceptSuborders: array(p.Except.Suborders), Limit: int64(p.Limit),
+		ExceptReturns: array(p.Except.Returns)})
+}
+
+// array is the text of a bigint[] of the ids.
+func array(ids []int64) string {
+	b := []byte{'{'}
+	for i, id := range ids {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = strconv.AppendInt(b, id, 10)
+	}
+	return string(append(b, '}'))
 }

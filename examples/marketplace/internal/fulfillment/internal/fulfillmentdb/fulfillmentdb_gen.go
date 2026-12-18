@@ -173,12 +173,16 @@ type Row struct {
 // Overdue is a row of the statements that return it. A field the call did not fill holds its zero value:
 // a column left out of the call's SelectCols mask.
 type Overdue struct {
-	TenantID   int64
-	SuborderID int64
-	SellerID   int64
-	PublicID   platform.PublicID
-	ShipBy     time.Time
-	Before     time.Time
+	TenantID int64
+	Before   time.Time
+}
+
+// Late is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type Late struct {
+	IsReturn bool
+	ID       int64
+	PublicID platform.PublicID
 }
 
 // UnderRow is a row of the statements that return it. A field the call did not fill holds its zero value:
@@ -196,16 +200,6 @@ type ReturnRow struct {
 	PublicID  platform.PublicID
 	Status    string
 	ReceiveBy time.Time
-}
-
-// OverdueReturn is a row of the statements that return it. A field the call did not fill holds its zero value:
-// a column left out of the call's SelectCols mask.
-type OverdueReturn struct {
-	TenantID  int64
-	ID        int64
-	PublicID  platform.PublicID
-	ReceiveBy time.Time
-	Before    time.Time
 }
 
 type paramsOpen struct {
@@ -360,7 +354,6 @@ type StepParams struct {
 	Status         string
 	Carrier        *string
 	Tracking       *string
-	Overdue        bool
 	WindowSeconds  int64
 	AssumedSeconds int64
 	Suborder       sqlgen.Query
@@ -370,12 +363,12 @@ type StepParams struct {
 }
 
 var descStep = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "Step",
-	Package:  "fulfillmentdb",
-	StmtVerb: genrt.VerbUpdate,
-	Segments: []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS status, CAST(", " AS text) AS carrier,\n         CAST(", " AS text) AS tracking, CAST(", " AS bool) AS overdue,\n         make_interval(secs => ", ") AS return_window,\n         make_interval(secs => ", ") AS assumed\n)\nUPDATE fulfillment.shipments h\nSET status = a.status, carrier = COALESCE(a.carrier, h.carrier),\n    tracking = COALESCE(a.tracking, h.tracking),\n    shipped_at = CASE a.status WHEN 'shipped' THEN statement_timestamp()\n      ELSE h.shipped_at END,\n    delivered_at = CASE a.status WHEN 'delivered' THEN statement_timestamp()\n      ELSE h.delivered_at END,\n    return_by = CASE a.status\n      WHEN 'shipped' THEN statement_timestamp() + a.assumed + a.return_window\n      WHEN 'delivered' THEN LEAST(h.return_by, statement_timestamp() + a.return_window)\n      ELSE h.return_by END\nFROM a, (", ") AS s\nWHERE ", "h.tenant_id = ", " AND s.tenant_id = h.tenant_id\n  AND h.suborder_id = s.suborder_id AND h.seller_id = ", "\n  AND h.status IN (", ")\n  AND (NOT a.overdue OR h.ship_by <= statement_timestamp())", ""},
+	Name:         "Step",
+	Package:      "fulfillmentdb",
+	StmtVerb:     genrt.VerbUpdate,
+	HasReturning: true,
+	Segments:     []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS status, CAST(", " AS text) AS carrier,\n         CAST(", " AS text) AS tracking,\n         make_interval(secs => ", ") AS return_window,\n         make_interval(secs => ", ") AS assumed\n)\nUPDATE fulfillment.shipments h\nSET status = a.status, carrier = COALESCE(a.carrier, h.carrier),\n    tracking = COALESCE(a.tracking, h.tracking),\n    shipped_at = CASE a.status WHEN 'shipped' THEN statement_timestamp()\n      ELSE h.shipped_at END,\n    delivered_at = CASE a.status WHEN 'delivered' THEN statement_timestamp()\n      ELSE h.delivered_at END,\n    return_by = CASE a.status\n      WHEN 'shipped' THEN statement_timestamp() + a.assumed + a.return_window\n      WHEN 'delivered' THEN LEAST(h.return_by, statement_timestamp() + a.return_window)\n      ELSE h.return_by END\nFROM a, (", ") AS s\nWHERE ", "h.tenant_id = ", " AND s.tenant_id = h.tenant_id\n  AND h.suborder_id = s.suborder_id AND h.seller_id = ", "\n  AND h.status IN (", ")", "\nRETURNING CAST(ARRAY[h.suborder_id] AS text) AS moved", ""},
 	Slots: []genrt.Slot{
-		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -387,9 +380,12 @@ var descStep = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSlice},
 		{Kind: genrt.SlotBranchGuardClose},
+		{Kind: genrt.SlotColPreds},
 	},
-	NumSlices: 1,
-	NumSubs:   1,
+	ResultCols: []string{"moved"},
+	ResultExpr: "CAST(ARRAY[h.suborder_id] AS text)",
+	NumSlices:  1,
+	NumSubs:    1,
 })
 
 func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams, padLimit int) error {
@@ -398,7 +394,6 @@ func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams, padLimit 
 	*dst = append(*dst, p.Status)
 	*dst = append(*dst, p.Carrier)
 	*dst = append(*dst, p.Tracking)
-	*dst = append(*dst, p.Overdue)
 	*dst = append(*dst, p.WindowSeconds)
 	*dst = append(*dst, p.AssumedSeconds)
 	if err := genrt.AppendQueryArgs(&p.Suborder, dst, sqlEngine, "fulfillmentdb.Step", "Suborder"); err != nil {
@@ -416,6 +411,10 @@ func expandStepParams(dst *[]any, dialect genrt.Dialect, p StepParams, padLimit 
 	return nil
 }
 
+func expandStepArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandStepParams(dst, dialect, params.(StepParams), genrt.PadListLimit)
+}
+
 func computeStepKey(p StepParams, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
@@ -423,7 +422,7 @@ func computeStepKey(p StepParams, padLimit int) (genrt.VariantKey, uint64, uint6
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 14
+	approxArgs := 13
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Suborder)
 	var d1 uint64
@@ -433,13 +432,26 @@ func computeStepKey(p StepParams, padLimit int) (genrt.VariantKey, uint64, uint6
 	return vk, colMask, flagMask, approxArgs
 }
 
-func (q *Queries) Step(ctx context.Context, p StepParams) (sql.Result, error) {
+func scanStepRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Step(ctx context.Context, p StepParams) (string, error) {
+	var zero string
 	padLimit := genrt.PadListLimit
 	vk, colMask, flagMask, approxArgs := computeStepKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
 	if err := expandStepParams(argBuf, sqlDialect, p, padLimit); err != nil {
-		return nil, err
+		return zero, err
 	}
 	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
 		padLimit = 0
@@ -447,6 +459,7 @@ func (q *Queries) Step(ctx context.Context, p StepParams) (sql.Result, error) {
 		*argBuf = (*argBuf)[:0]
 		_ = expandStepParams(argBuf, sqlDialect, p, padLimit)
 	}
+	_ = colMask
 	var sliceLensBuf [1]int
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborder
@@ -457,10 +470,20 @@ func (q *Queries) Step(ctx context.Context, p StepParams) (sql.Result, error) {
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descStep.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descStep, &in, (*argBuf)...)
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descStep.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descStep, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanStepRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
 }
 
-func (pl *Pipeline) Step(p StepParams) *sqlgen.ExecFuture {
+func (pl *Pipeline) Step(p StepParams) *sqlgen.RowFuture[string] {
 	padLimit := genrt.PadListLimit
 	vk, colMask, flagMask, approxArgs := computeStepKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
@@ -481,8 +504,10 @@ func (pl *Pipeline) Step(p StepParams) *sqlgen.ExecFuture {
 		SliceLens: sliceLensBuf[:],
 		Subs:      subsBuf[:],
 	}
-	fut := pl.p.QueueExec(descStep.StmtID, descStep, in, vk, nil, argBuf, expandErr)
-	return (*sqlgen.ExecFuture)(fut)
+	fut := genrt.QueueRow(pl.p, descStep.StmtID, descStep, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanStepRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[string])(fut)
 }
 
 // ShipmentOfCols selects output columns of ShipmentOf: OR the ShipmentOfCol<X> constants together. The zero value
@@ -685,23 +710,16 @@ func (pl *Pipeline) ShipmentOf(suborder sqlgen.Query, tenantID int64, sellerID i
 type OverdueCols uint64
 
 const (
-	OverdueColTenantID   OverdueCols = 1 << 0
-	OverdueColSuborderID OverdueCols = 1 << 1
-	OverdueColSellerID   OverdueCols = 1 << 2
-	OverdueColPublicID   OverdueCols = 1 << 3
-	OverdueColShipBy     OverdueCols = 1 << 4
-	OverdueColBefore     OverdueCols = 1 << 5
-	OverdueColsAll       OverdueCols = (1 << 6) - 1
+	OverdueColTenantID OverdueCols = 1 << 0
+	OverdueColBefore   OverdueCols = 1 << 1
+	OverdueColsAll     OverdueCols = (1 << 2) - 1
 )
 
-type OverdueParams struct {
-	Before        *time.Time
-	Suborders     sqlgen.Query
-	AfterShipBy   time.Time
-	AfterTenant   int64
-	AfterSuborder int64
-	Limit         int64
-	SelectCols    OverdueCols
+type paramsOverdue struct {
+	Before      *time.Time
+	AfterTenant int64
+	Limit       int64
+	SelectCols  OverdueCols
 }
 
 var descOverdue = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
@@ -709,51 +727,45 @@ var descOverdue = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:     "fulfillmentdb",
 	StmtVerb:    genrt.VerbSelect,
 	TopOrderBy:  true,
-	SortKeys:    []string{"h.ship_by", "h.tenant_id", "h.suborder_id"},
-	SortKeyMods: []string{"", "", ""},
-	Segments:    []string{"SELECT ", "\n", "FROM (SELECT COALESCE(CAST(", " AS timestamptz),\n        statement_timestamp()) AS before) AS w\nJOIN fulfillment.shipments h ON h.ship_by <= w.before\nJOIN (", ") AS s\n  ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id\nWHERE h.status = 'awaiting'\n  AND (h.ship_by, h.tenant_id, h.suborder_id)\n        > (", ", ", ", ", ")\n", "ORDER BY h.ship_by, h.tenant_id, h.suborder_id\nLIMIT ", ""},
+	SortKeys:    []string{"t.tenant_id"},
+	SortKeyMods: []string{""},
+	StaticSQL:   "SELECT t.tenant_id, w.before\nFROM (SELECT COALESCE(CAST($1 AS timestamptz),\n        statement_timestamp()) AS before) AS w\nCROSS JOIN LATERAL (\n  SELECT h.tenant_id FROM fulfillment.shipments h\n  WHERE h.status = 'awaiting' AND h.ship_by <= w.before\n    AND h.tenant_id > $2\n  UNION\n  SELECT r.tenant_id FROM fulfillment.returns r\n  WHERE r.status = 'requested' AND r.receive_by <= w.before AND r.tenant_id > $3\n) AS t\nORDER BY t.tenant_id\nLIMIT $4",
+	Segments:    []string{"SELECT ", "\n", "FROM (SELECT COALESCE(CAST(", " AS timestamptz),\n        statement_timestamp()) AS before) AS w\nCROSS JOIN LATERAL (\n  SELECT h.tenant_id FROM fulfillment.shipments h\n  WHERE h.status = 'awaiting' AND h.ship_by <= w.before\n    AND h.tenant_id > ", "\n  UNION\n  SELECT r.tenant_id FROM fulfillment.returns r\n  WHERE r.status = 'requested' AND r.receive_by <= w.before AND r.tenant_id > ", "\n) AS t\n", "ORDER BY t.tenant_id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 		{Kind: genrt.SlotScalar},
 	},
-	SelectColExprs: []string{"h.tenant_id", "h.suborder_id", "h.seller_id", "s.public_id", "h.ship_by", "w.before"},
-	NumSubs:        1,
+	SelectColExprs: []string{"t.tenant_id", "w.before"},
 })
 
-func expandOverdueParams(dst *[]any, dialect genrt.Dialect, p OverdueParams) error {
+func expandOverdueParams(dst *[]any, dialect genrt.Dialect, p paramsOverdue) error {
 	_ = dialect
 	_ = p
 	if err := genrt.CheckCols("fulfillmentdb.Overdue", uint64(p.SelectCols), uint64(OverdueColsAll)); err != nil {
 		return err
 	}
 	*dst = append(*dst, p.Before)
-	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "fulfillmentdb.Overdue", "Suborders"); err != nil {
-		return err
-	}
-	*dst = append(*dst, p.AfterShipBy)
 	*dst = append(*dst, p.AfterTenant)
-	*dst = append(*dst, p.AfterSuborder)
+	*dst = append(*dst, p.AfterTenant)
 	*dst = append(*dst, p.Limit)
 	return nil
 }
 
 func expandOverdueArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandOverdueParams(dst, dialect, params.(OverdueParams))
+	return expandOverdueParams(dst, dialect, params.(paramsOverdue))
 }
 
-func computeOverdueKey(p OverdueParams) (genrt.VariantKey, uint64, uint64, int) {
+func computeOverdueKey(p paramsOverdue) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	colMask = uint64(p.SelectCols & OverdueColsAll)
 	if colMask != 0 {
-		colMask |= 0x20
+		colMask |= 0x2
 	}
 	if colMask == uint64(OverdueColsAll) {
 		colMask = 0
@@ -762,22 +774,23 @@ func computeOverdueKey(p OverdueParams) (genrt.VariantKey, uint64, uint64, int) 
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 10
-	var d0 uint64
-	d0 = genrt.QueryShapeTag(p.Suborders)
-	vk := genrt.MakeVariantKey(descOverdue.StmtID, colMask, flagMask, orderKey, d0)
+	approxArgs := 7
+	vk := genrt.MakeVariantKey(descOverdue.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // OverdueQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func OverdueQuery(p OverdueParams) sqlgen.Query {
+func OverdueQuery(before *time.Time, afterTenant int64, limit int64, selectCols ...OverdueCols) sqlgen.Query {
+	p := paramsOverdue{
+		Before:      before,
+		AfterTenant: afterTenant,
+		Limit:       limit,
+		SelectCols:  genrt.OrCols(selectCols),
+	}
 	_, colMask, flagMask, _ := computeOverdueKey(p)
-	var subsBuf [1]sqlgen.Query
-	subsBuf[0] = p.Suborders
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
-		Subs:     subsBuf[:],
 	}
 	return genrt.NewQuery(descOverdue, in, p, expandOverdueArgs)
 }
@@ -785,7 +798,7 @@ func OverdueQuery(p OverdueParams) sqlgen.Query {
 func scanOverdueRow(scanner interface{ Scan(...any) error }, dst *Overdue, colMask uint64) error {
 	_ = colMask
 	var item Overdue
-	var scanBuf [6]any
+	var scanBuf [2]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -796,22 +809,6 @@ func scanOverdueRow(scanner interface{ Scan(...any) error }, dst *Overdue, colMa
 		scanCount++
 	}
 	if (effMask & (1 << 1)) != 0 {
-		scanBuf[scanCount] = &item.SuborderID
-		scanCount++
-	}
-	if (effMask & (1 << 2)) != 0 {
-		scanBuf[scanCount] = &item.SellerID
-		scanCount++
-	}
-	if (effMask & (1 << 3)) != 0 {
-		scanBuf[scanCount] = &item.PublicID
-		scanCount++
-	}
-	if (effMask & (1 << 4)) != 0 {
-		scanBuf[scanCount] = &item.ShipBy
-		scanCount++
-	}
-	if (effMask & (1 << 5)) != 0 {
 		scanBuf[scanCount] = &item.Before
 		scanCount++
 	}
@@ -823,13 +820,19 @@ func scanOverdueRow(scanner interface{ Scan(...any) error }, dst *Overdue, colMa
 	return nil
 }
 
-func (q *Queries) Overdue(ctx context.Context, p OverdueParams) ([]Overdue, error) {
-	return sqlgen.AppendTo(nil, q.OverdueSeq(ctx, p))
+func (q *Queries) Overdue(ctx context.Context, before *time.Time, afterTenant int64, limit int64, selectCols ...OverdueCols) ([]Overdue, error) {
+	return sqlgen.AppendTo(nil, q.OverdueSeq(ctx, before, afterTenant, limit, selectCols...))
 }
 
-func (q *Queries) OverdueSeq(ctx context.Context, p OverdueParams) iter.Seq2[Overdue, error] {
+func (q *Queries) OverdueSeq(ctx context.Context, before *time.Time, afterTenant int64, limit int64, selectCols ...OverdueCols) iter.Seq2[Overdue, error] {
 	return func(yield func(Overdue, error) bool) {
 		var zero Overdue
+		p := paramsOverdue{
+			Before:      before,
+			AfterTenant: afterTenant,
+			Limit:       limit,
+			SelectCols:  genrt.OrCols(selectCols),
+		}
 		vk, colMask, flagMask, approxArgs := computeOverdueKey(p)
 		argBuf := genrt.AcquireArgsCap(approxArgs)
 		defer genrt.ReleaseArgs(argBuf)
@@ -838,15 +841,12 @@ func (q *Queries) OverdueSeq(ctx context.Context, p OverdueParams) iter.Seq2[Ove
 			return
 		}
 		_ = colMask
-		var subsBuf [1]sqlgen.Query
-		subsBuf[0] = p.Suborders
 		in := genrt.RenderInput{
 			ColMask:  colMask,
 			FlagMask: flagMask,
-			Subs:     subsBuf[:],
 		}
 		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descOverdue.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descOverdue, &in, (*argBuf)...)
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descOverdue.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, genrt.FastSlot(colMask, &q.fastSlots[0]), sqlDialect, descOverdue, &in, (*argBuf)...)
 		if err != nil {
 			yield(zero, err)
 			return
@@ -872,10 +872,359 @@ func (q *Queries) OverdueSeq(ctx context.Context, p OverdueParams) iter.Seq2[Ove
 	}
 }
 
-func (pl *Pipeline) Overdue(p OverdueParams) *sqlgen.SliceFuture[Overdue] {
+func (pl *Pipeline) Overdue(before *time.Time, afterTenant int64, limit int64, selectCols ...OverdueCols) *sqlgen.SliceFuture[Overdue] {
+	p := paramsOverdue{
+		Before:      before,
+		AfterTenant: afterTenant,
+		Limit:       limit,
+		SelectCols:  genrt.OrCols(selectCols),
+	}
 	vk, colMask, flagMask, approxArgs := computeOverdueKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandOverdueParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	var slot *atomic.Pointer[genrt.ManagedStmt]
+	if pl.q != nil {
+		slot = &pl.q.fastSlots[0]
+	}
+	fut := genrt.QueueSlice(pl.p, descOverdue.StmtID, descOverdue, in, vk, genrt.FastSlot(colMask, slot), argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Overdue) error { return scanOverdueRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[Overdue])(fut)
+}
+
+type CancelOverdueParams struct {
+	Before          time.Time
+	OnlySuborders   *string
+	ExceptSuborders string
+	TenantID        int64
+	Limit           int64
+}
+
+var descCancelOverdue = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "CancelOverdue",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 6, WithEnd: 88, WithMain: 89,
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH a AS (\n  SELECT CAST(", " AS timestamptz) AS before,\n         CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT h.suborder_id FROM a, fulfillment.shipments h\n  WHERE h.tenant_id = ", " AND h.status = 'awaiting'\n    AND h.ship_by <= LEAST(a.before, statement_timestamp())\n    AND (a.only IS NULL OR h.suborder_id = ANY (a.only))\n    AND h.suborder_id <> ALL (a.except)\n  ORDER BY h.ship_by, h.suborder_id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF h SKIP LOCKED\n), canceled AS (\n  UPDATE fulfillment.shipments h SET status = 'canceled'\n  FROM due d\n  WHERE h.tenant_id = ", " AND h.suborder_id = d.suborder_id AND h.status = 'awaiting'\n  RETURNING h.suborder_id\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM canceled ORDER BY suborder_id) AS text)\n  AS suborders", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"suborders"},
+	ResultExpr: "CAST(ARRAY(SELECT suborder_id FROM canceled ORDER BY suborder_id) AS text)",
+})
+
+func expandCancelOverdueParams(dst *[]any, dialect genrt.Dialect, p CancelOverdueParams) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.OnlySuborders)
+	*dst = append(*dst, p.ExceptSuborders)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandCancelOverdueArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandCancelOverdueParams(dst, dialect, params.(CancelOverdueParams))
+}
+
+func computeCancelOverdueKey(p CancelOverdueParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 9
+	vk := genrt.MakeVariantKey(descCancelOverdue.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CancelOverdueQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CancelOverdueQuery(p CancelOverdueParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeCancelOverdueKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descCancelOverdue, in, p, expandCancelOverdueArgs)
+}
+
+func scanCancelOverdueRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) CancelOverdue(ctx context.Context, p CancelOverdueParams) (string, error) {
+	var zero string
+	vk, colMask, flagMask, approxArgs := computeCancelOverdueKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandCancelOverdueParams(argBuf, sqlDialect, p)
+	_ = colMask
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCancelOverdue.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCancelOverdue, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanCancelOverdueRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) CancelOverdue(p CancelOverdueParams) *sqlgen.RowFuture[string] {
+	vk, colMask, flagMask, approxArgs := computeCancelOverdueKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandCancelOverdueParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueRow(pl.p, descCancelOverdue.StmtID, descCancelOverdue, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanCancelOverdueRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[string])(fut)
+}
+
+type ExpireOverdueParams struct {
+	Before        time.Time
+	OnlyReturns   *string
+	ExceptReturns string
+	TenantID      int64
+	Limit         int64
+}
+
+var descExpireOverdue = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "ExpireOverdue",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbSelect,
+	DataModCTE: true,
+	HoistWith:  true, WithSeg: 6, WithEnd: 62, WithMain: 63,
+	Ungatable: genrt.UngatableDataModCTE,
+	Segments:  []string{"WITH a AS (\n  SELECT CAST(", " AS timestamptz) AS before,\n         CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT r.id FROM a, fulfillment.returns r\n  WHERE r.tenant_id = ", " AND r.status = 'requested'\n    AND r.receive_by <= LEAST(a.before, statement_timestamp())\n    AND (a.only IS NULL OR r.id = ANY (a.only)) AND r.id <> ALL (a.except)\n  ORDER BY r.receive_by, r.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF r SKIP LOCKED\n), expired AS (\n  UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()\n  FROM due d\n  WHERE r.tenant_id = ", " AND r.id = d.id AND r.status = 'requested'\n  RETURNING r.id\n)\nSELECT count(*) AS expired ", "FROM expired", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"expired"},
+	ResultExpr: "count(*)",
+})
+
+func expandExpireOverdueParams(dst *[]any, dialect genrt.Dialect, p ExpireOverdueParams) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.OnlyReturns)
+	*dst = append(*dst, p.ExceptReturns)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandExpireOverdueArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandExpireOverdueParams(dst, dialect, params.(ExpireOverdueParams))
+}
+
+func computeExpireOverdueKey(p ExpireOverdueParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 9
+	vk := genrt.MakeVariantKey(descExpireOverdue.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ExpireOverdueQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ExpireOverdueQuery(p ExpireOverdueParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeExpireOverdueKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descExpireOverdue, in, p, expandExpireOverdueArgs)
+}
+
+func scanExpireOverdueRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) ExpireOverdue(ctx context.Context, p ExpireOverdueParams) (int64, error) {
+	var zero int64
+	vk, colMask, flagMask, approxArgs := computeExpireOverdueKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandExpireOverdueParams(argBuf, sqlDialect, p)
+	_ = colMask
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descExpireOverdue.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descExpireOverdue, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanExpireOverdueRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) ExpireOverdue(p ExpireOverdueParams) *sqlgen.RowFuture[int64] {
+	vk, colMask, flagMask, approxArgs := computeExpireOverdueKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandExpireOverdueParams(argBuf, sqlDialect, p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueRow(pl.p, descExpireOverdue.StmtID, descExpireOverdue, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanExpireOverdueRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int64])(fut)
+}
+
+// LateCols selects output columns of Late: OR the LateCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type LateCols uint64
+
+const (
+	LateColIsReturn LateCols = 1 << 0
+	LateColID       LateCols = 1 << 1
+	LateColPublicID LateCols = 1 << 2
+	LateColsAll     LateCols = (1 << 3) - 1
+)
+
+type LateParams struct {
+	Suborders       sqlgen.Query
+	TenantID        int64
+	Before          time.Time
+	ExceptSuborders string
+	Limit           int64
+	ExceptReturns   string
+	SelectCols      LateCols
+}
+
+var descLate = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "Late",
+	Package:  "fulfillmentdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT ", "\n", "FROM ((SELECT false AS is_return, h.suborder_id AS id, s.public_id\n       FROM fulfillment.shipments h\n       JOIN (", ") AS s\n         ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id\n       WHERE h.tenant_id = ", " AND h.status = 'awaiting'\n         AND h.ship_by <= LEAST(CAST(", " AS timestamptz),\n                              statement_timestamp())\n         AND h.suborder_id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY h.ship_by, h.suborder_id\n       LIMIT ", ")\n      UNION ALL\n      (SELECT true, r.id, r.public_id\n       FROM fulfillment.returns r\n       WHERE r.tenant_id = ", " AND r.status = 'requested'\n         AND r.receive_by <= LEAST(CAST(", " AS timestamptz), statement_timestamp())\n         AND r.id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY r.receive_by, r.id\n       LIMIT ", ")) AS l", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"l.is_return", "l.id", "l.public_id"},
+	NumSubs:        1,
+})
+
+func expandLateParams(dst *[]any, dialect genrt.Dialect, p LateParams) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("fulfillmentdb.Late", uint64(p.SelectCols), uint64(LateColsAll)); err != nil {
+		return err
+	}
+	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "fulfillmentdb.Late", "Suborders"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.ExceptSuborders)
+	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.ExceptReturns)
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandLateArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandLateParams(dst, dialect, params.(LateParams))
+}
+
+func computeLateKey(p LateParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & LateColsAll)
+	if colMask != 0 {
+		colMask |= 0x3
+	}
+	if colMask == uint64(LateColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 10
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Suborders)
+	vk := genrt.MakeVariantKey(descLate.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// LateQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func LateQuery(p LateParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computeLateKey(p)
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Suborders
 	in := genrt.RenderInput{
@@ -883,10 +1232,102 @@ func (pl *Pipeline) Overdue(p OverdueParams) *sqlgen.SliceFuture[Overdue] {
 		FlagMask: flagMask,
 		Subs:     subsBuf[:],
 	}
-	fut := genrt.QueueSlice(pl.p, descOverdue.StmtID, descOverdue, in, vk, nil, argBuf, expandErr,
-		func(rs genrt.RowScanner, dst *Overdue) error { return scanOverdueRow(rs, dst, colMask) },
+	return genrt.NewQuery(descLate, in, p, expandLateArgs)
+}
+
+func scanLateRow(scanner interface{ Scan(...any) error }, dst *Late, colMask uint64) error {
+	_ = colMask
+	var item Late
+	var scanBuf [3]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(LateColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.IsReturn
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.ID
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Late(ctx context.Context, p LateParams) ([]Late, error) {
+	return sqlgen.AppendTo(nil, q.LateSeq(ctx, p))
+}
+
+func (q *Queries) LateSeq(ctx context.Context, p LateParams) iter.Seq2[Late, error] {
+	return func(yield func(Late, error) bool) {
+		var zero Late
+		vk, colMask, flagMask, approxArgs := computeLateKey(p)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandLateParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		_ = colMask
+		var subsBuf [1]sqlgen.Query
+		subsBuf[0] = p.Suborders
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+			Subs:     subsBuf[:],
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descLate.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descLate, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
+		var item Late
+		for sqlRows.Next() {
+			call.Row()
+			if err := scanLateRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) Late(p LateParams) *sqlgen.SliceFuture[Late] {
+	vk, colMask, flagMask, approxArgs := computeLateKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandLateParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueSlice(pl.p, descLate.StmtID, descLate, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Late) error { return scanLateRow(rs, dst, colMask) },
 	)
-	return (*sqlgen.SliceFuture[Overdue])(fut)
+	return (*sqlgen.SliceFuture[Late])(fut)
 }
 
 type paramsLockReturnable struct {
@@ -1351,7 +1792,7 @@ func (q *Queries) ReceiveReturn(ctx context.Context, tenantID int64, returnParam
 		ColMask:  colMask,
 		FlagMask: flagMask,
 	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descReceiveReturn.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[0], sqlDialect, descReceiveReturn, &in, (*argBuf)...)
+	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descReceiveReturn.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descReceiveReturn, &in, (*argBuf)...)
 }
 
 func (pl *Pipeline) ReceiveReturn(tenantID int64, returnParam platform.PublicID, sellerID int64) *sqlgen.ExecFuture {
@@ -1369,7 +1810,7 @@ func (pl *Pipeline) ReceiveReturn(tenantID int64, returnParam platform.PublicID,
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[0]
+		slot = &pl.q.fastSlots[1]
 	}
 	fut := pl.p.QueueExec(descReceiveReturn.StmtID, descReceiveReturn, in, vk, slot, argBuf, expandErr)
 	return (*sqlgen.ExecFuture)(fut)
@@ -1470,7 +1911,7 @@ func (q *Queries) MarkRestock(ctx context.Context, restock string, tenantID int6
 		FlagMask: flagMask,
 	}
 	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
-	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descMarkRestock.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[1], sqlDialect, descMarkRestock, &in, (*argBuf)...)
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descMarkRestock.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descMarkRestock, &in, (*argBuf)...)
 	if err != nil {
 		return zero, err
 	}
@@ -1497,87 +1938,12 @@ func (pl *Pipeline) MarkRestock(restock string, tenantID int64, returnParam plat
 	}
 	var slot *atomic.Pointer[genrt.ManagedStmt]
 	if pl.q != nil {
-		slot = &pl.q.fastSlots[1]
+		slot = &pl.q.fastSlots[2]
 	}
 	fut := genrt.QueueRow(pl.p, descMarkRestock.StmtID, descMarkRestock, in, vk, slot, argBuf, expandErr,
 		func(rs genrt.RowScanner, dst *int32) error { return scanMarkRestockRow(rs, dst, colMask) },
 	)
 	return (*sqlgen.RowFuture[int32])(fut)
-}
-
-type paramsExpireReturn struct {
-	TenantID int64
-	Return   platform.PublicID
-}
-
-var descExpireReturn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "ExpireReturn",
-	Package:   "fulfillmentdb",
-	StmtVerb:  genrt.VerbUpdate,
-	StaticSQL: "UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()\nWHERE r.tenant_id = $1 AND r.public_id = $2\n  AND r.status = 'requested' AND r.receive_by <= statement_timestamp()",
-	Segments:  []string{"UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()\nWHERE ", "r.tenant_id = ", " AND r.public_id = ", "\n  AND r.status = 'requested' AND r.receive_by <= statement_timestamp()", ""},
-	Slots: []genrt.Slot{
-		{Kind: genrt.SlotBranchGuardOpen},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotBranchGuardClose},
-	},
-})
-
-func expandExpireReturnParams(dst *[]any, dialect genrt.Dialect, p paramsExpireReturn) error {
-	_ = dialect
-	_ = p
-	*dst = append(*dst, p.TenantID)
-	*dst = append(*dst, p.Return)
-	return nil
-}
-
-func computeExpireReturnKey(p paramsExpireReturn) (genrt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	var flagMask uint64
-	var orderSpec genrt.Order
-	var hasSeek bool
-	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 6
-	vk := genrt.MakeVariantKey(descExpireReturn.StmtID, colMask, flagMask, orderKey)
-	return vk, colMask, flagMask, approxArgs
-}
-
-func (q *Queries) ExpireReturn(ctx context.Context, tenantID int64, returnParam platform.PublicID) (sql.Result, error) {
-	p := paramsExpireReturn{
-		TenantID: tenantID,
-		Return:   returnParam,
-	}
-	vk, colMask, flagMask, approxArgs := computeExpireReturnKey(p)
-	argBuf := genrt.AcquireArgsCap(approxArgs)
-	defer genrt.ReleaseArgs(argBuf)
-	_ = expandExpireReturnParams(argBuf, sqlDialect, p)
-	in := genrt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return q.cache.Exec(ctx, q.db, q.txCache, q.usePrepared, vk, descExpireReturn.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, &q.fastSlots[2], sqlDialect, descExpireReturn, &in, (*argBuf)...)
-}
-
-func (pl *Pipeline) ExpireReturn(tenantID int64, returnParam platform.PublicID) *sqlgen.ExecFuture {
-	p := paramsExpireReturn{
-		TenantID: tenantID,
-		Return:   returnParam,
-	}
-	vk, colMask, flagMask, approxArgs := computeExpireReturnKey(p)
-	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandExpireReturnParams(argBuf, sqlDialect, p)
-	in := genrt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	var slot *atomic.Pointer[genrt.ManagedStmt]
-	if pl.q != nil {
-		slot = &pl.q.fastSlots[2]
-	}
-	fut := pl.p.QueueExec(descExpireReturn.StmtID, descExpireReturn, in, vk, slot, argBuf, expandErr)
-	return (*sqlgen.ExecFuture)(fut)
 }
 
 // ReturnUnderCols selects output columns of ReturnUnder: OR the ReturnUnderCol<X> constants together. The zero value
@@ -1972,194 +2338,6 @@ func (pl *Pipeline) ReturnOf(tenantID int64, returnParam platform.PublicID, sell
 	return (*sqlgen.RowFuture[ReturnRow])(fut)
 }
 
-// OverdueReturnsCols selects output columns of OverdueReturns: OR the OverdueReturnsCol<X> constants together. The zero value
-// selects every column; a bit that is not one of the constants makes the call fail with
-// sqlgen.ErrInvalidArgument.
-type OverdueReturnsCols uint64
-
-const (
-	OverdueReturnsColTenantID  OverdueReturnsCols = 1 << 0
-	OverdueReturnsColID        OverdueReturnsCols = 1 << 1
-	OverdueReturnsColPublicID  OverdueReturnsCols = 1 << 2
-	OverdueReturnsColReceiveBy OverdueReturnsCols = 1 << 3
-	OverdueReturnsColBefore    OverdueReturnsCols = 1 << 4
-	OverdueReturnsColsAll      OverdueReturnsCols = (1 << 5) - 1
-)
-
-type OverdueReturnsParams struct {
-	Before         *time.Time
-	AfterReceiveBy time.Time
-	AfterTenant    int64
-	AfterID        int64
-	Limit          int64
-	SelectCols     OverdueReturnsCols
-}
-
-var descOverdueReturns = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:        "OverdueReturns",
-	Package:     "fulfillmentdb",
-	StmtVerb:    genrt.VerbSelect,
-	TopOrderBy:  true,
-	SortKeys:    []string{"r.receive_by", "r.tenant_id", "r.id"},
-	SortKeyMods: []string{"", "", ""},
-	Segments:    []string{"SELECT ", "\n", "FROM (SELECT COALESCE(CAST(", " AS timestamptz),\n        statement_timestamp()) AS before) AS w\nJOIN fulfillment.returns r ON r.receive_by <= w.before\nWHERE r.status = 'requested'\n  AND (r.receive_by, r.tenant_id, r.id)\n        > (", ", ", ", ", ")\n", "ORDER BY r.receive_by, r.tenant_id, r.id\nLIMIT ", ""},
-	Slots: []genrt.Slot{
-		{Kind: genrt.SlotSelectCols},
-		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotScalar},
-		{Kind: genrt.SlotSelectGuardHaving},
-		{Kind: genrt.SlotScalar},
-	},
-	SelectColExprs: []string{"r.tenant_id", "r.id", "r.public_id", "r.receive_by", "w.before"},
-})
-
-func expandOverdueReturnsParams(dst *[]any, dialect genrt.Dialect, p OverdueReturnsParams) error {
-	_ = dialect
-	_ = p
-	if err := genrt.CheckCols("fulfillmentdb.OverdueReturns", uint64(p.SelectCols), uint64(OverdueReturnsColsAll)); err != nil {
-		return err
-	}
-	*dst = append(*dst, p.Before)
-	*dst = append(*dst, p.AfterReceiveBy)
-	*dst = append(*dst, p.AfterTenant)
-	*dst = append(*dst, p.AfterID)
-	*dst = append(*dst, p.Limit)
-	return nil
-}
-
-func expandOverdueReturnsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandOverdueReturnsParams(dst, dialect, params.(OverdueReturnsParams))
-}
-
-func computeOverdueReturnsKey(p OverdueReturnsParams) (genrt.VariantKey, uint64, uint64, int) {
-	_ = p
-	var colMask uint64
-	colMask = uint64(p.SelectCols & OverdueReturnsColsAll)
-	if colMask != 0 {
-		colMask |= 0x10
-	}
-	if colMask == uint64(OverdueReturnsColsAll) {
-		colMask = 0
-	}
-	var flagMask uint64
-	var orderSpec genrt.Order
-	var hasSeek bool
-	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 9
-	vk := genrt.MakeVariantKey(descOverdueReturns.StmtID, colMask, flagMask, orderKey)
-	return vk, colMask, flagMask, approxArgs
-}
-
-// OverdueReturnsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func OverdueReturnsQuery(p OverdueReturnsParams) sqlgen.Query {
-	_, colMask, flagMask, _ := computeOverdueReturnsKey(p)
-	in := genrt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	return genrt.NewQuery(descOverdueReturns, in, p, expandOverdueReturnsArgs)
-}
-
-func scanOverdueReturnsRow(scanner interface{ Scan(...any) error }, dst *OverdueReturn, colMask uint64) error {
-	_ = colMask
-	var item OverdueReturn
-	var scanBuf [5]any
-	scanCount := 0
-	effMask := colMask
-	if effMask == 0 {
-		effMask = uint64(OverdueReturnsColsAll)
-	}
-	if (effMask & (1 << 0)) != 0 {
-		scanBuf[scanCount] = &item.TenantID
-		scanCount++
-	}
-	if (effMask & (1 << 1)) != 0 {
-		scanBuf[scanCount] = &item.ID
-		scanCount++
-	}
-	if (effMask & (1 << 2)) != 0 {
-		scanBuf[scanCount] = &item.PublicID
-		scanCount++
-	}
-	if (effMask & (1 << 3)) != 0 {
-		scanBuf[scanCount] = &item.ReceiveBy
-		scanCount++
-	}
-	if (effMask & (1 << 4)) != 0 {
-		scanBuf[scanCount] = &item.Before
-		scanCount++
-	}
-	scanSlice := scanBuf[:scanCount]
-	if err := scanner.Scan(scanSlice...); err != nil {
-		return err
-	}
-	*dst = item
-	return nil
-}
-
-func (q *Queries) OverdueReturns(ctx context.Context, p OverdueReturnsParams) ([]OverdueReturn, error) {
-	return sqlgen.AppendTo(nil, q.OverdueReturnsSeq(ctx, p))
-}
-
-func (q *Queries) OverdueReturnsSeq(ctx context.Context, p OverdueReturnsParams) iter.Seq2[OverdueReturn, error] {
-	return func(yield func(OverdueReturn, error) bool) {
-		var zero OverdueReturn
-		vk, colMask, flagMask, approxArgs := computeOverdueReturnsKey(p)
-		argBuf := genrt.AcquireArgsCap(approxArgs)
-		defer genrt.ReleaseArgs(argBuf)
-		if err := expandOverdueReturnsParams(argBuf, sqlDialect, p); err != nil {
-			yield(zero, err)
-			return
-		}
-		_ = colMask
-		in := genrt.RenderInput{
-			ColMask:  colMask,
-			FlagMask: flagMask,
-		}
-		defer genrt.BeginParts(q.txCache, true).End()
-		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descOverdueReturns.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descOverdueReturns, &in, (*argBuf)...)
-		if err != nil {
-			yield(zero, err)
-			return
-		}
-		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
-		var item OverdueReturn
-		for sqlRows.Next() {
-			call.Row()
-			if err := scanOverdueReturnsRow(sqlRows, &item, colMask); err != nil {
-				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
-				yield(zero, err)
-				return
-			}
-			if !yield(item, nil) {
-				return
-			}
-		}
-		err = sqlRows.Err()
-		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
-		if err != nil {
-			yield(zero, err)
-		}
-	}
-}
-
-func (pl *Pipeline) OverdueReturns(p OverdueReturnsParams) *sqlgen.SliceFuture[OverdueReturn] {
-	vk, colMask, flagMask, approxArgs := computeOverdueReturnsKey(p)
-	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandOverdueReturnsParams(argBuf, sqlDialect, p)
-	in := genrt.RenderInput{
-		ColMask:  colMask,
-		FlagMask: flagMask,
-	}
-	fut := genrt.QueueSlice(pl.p, descOverdueReturns.StmtID, descOverdueReturns, in, vk, nil, argBuf, expandErr,
-		func(rs genrt.RowScanner, dst *OverdueReturn) error { return scanOverdueReturnsRow(rs, dst, colMask) },
-	)
-	return (*sqlgen.SliceFuture[OverdueReturn])(fut)
-}
-
 type paramsLockReleasable struct {
 	TenantID int64
 	Before   *time.Time
@@ -2467,7 +2645,7 @@ var descReturnedValue = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	Name:     "ReturnedValue",
 	Package:  "fulfillmentdb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT r.tenant_id, s.order_id, r.suborder_id,\n       sum(div(l.total_minor::numeric * (b.units + e.quantity), l.quantity)\n         - div(l.total_minor::numeric * b.units, l.quantity))::int8 AS total_minor\n", "FROM fulfillment.returns r\nJOIN fulfillment.return_lines e ON e.tenant_id = r.tenant_id AND e.return_id = r.id\nJOIN (", ") AS s\n  ON s.tenant_id = r.tenant_id AND s.suborder_id = r.suborder_id\nJOIN (", ") AS l ON l.tenant_id = r.tenant_id\n  AND l.order_id = s.order_id AND l.suborder_id = r.suborder_id\n  AND l.listing_id = e.listing_id\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(x.quantity), 0) AS units\n  FROM fulfillment.returns o\n  JOIN fulfillment.return_lines x ON x.tenant_id = o.tenant_id AND x.return_id = o.id\n  WHERE o.tenant_id = r.tenant_id AND o.suborder_id = r.suborder_id\n    AND o.status = 'received' AND o.id < r.id AND x.listing_id = e.listing_id\n) AS b\nWHERE r.tenant_id = ", " AND r.public_id = ", "\n  AND r.status = 'received'\nGROUP BY r.tenant_id, s.order_id, r.suborder_id", ""},
+	Segments: []string{"SELECT r.tenant_id, s.order_id, r.suborder_id, r.public_id,\n       sum(div(l.total_minor::numeric * (b.units + e.quantity), l.quantity)\n         - div(l.total_minor::numeric * b.units, l.quantity))::int8 AS total_minor\n", "FROM fulfillment.returns r\nJOIN fulfillment.return_lines e ON e.tenant_id = r.tenant_id AND e.return_id = r.id\nJOIN (", ") AS s\n  ON s.tenant_id = r.tenant_id AND s.suborder_id = r.suborder_id\nJOIN (", ") AS l ON l.tenant_id = r.tenant_id\n  AND l.order_id = s.order_id AND l.suborder_id = r.suborder_id\n  AND l.listing_id = e.listing_id\nCROSS JOIN LATERAL (\n  SELECT COALESCE(sum(x.quantity), 0) AS units\n  FROM fulfillment.returns o\n  JOIN fulfillment.return_lines x ON x.tenant_id = o.tenant_id AND x.return_id = o.id\n  WHERE o.tenant_id = r.tenant_id AND o.suborder_id = r.suborder_id\n    AND o.status = 'received' AND o.id < r.id AND x.listing_id = e.listing_id\n) AS b\nWHERE r.tenant_id = ", " AND r.public_id = ", "\n  AND r.status = 'received'\nGROUP BY r.tenant_id, s.order_id, r.suborder_id, r.public_id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotQuery},

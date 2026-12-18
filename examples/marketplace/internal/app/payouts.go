@@ -19,13 +19,15 @@ import (
 // how many sellers it pays.
 const MaxPayoutPage = 1000
 
-// MaxRunPages bounds the pages, and so the round trips, of a payout run of one marketplace.
+// MaxRunPages bounds the pages, and so the round trips, of a payout run or a sweep of one
+// marketplace.
 const MaxRunPages = 10_000
 
-// ErrRunCapped is the error of a payout run that made MaxRunPages pages and may not be done. What
-// it released and opened is done. The next run goes on with the releases, but takes the sellers
-// from the first again: those after the pages' last seller are reached only with a larger page.
-var ErrRunCapped = errors.New("app: the payout run stopped at its limit of pages")
+// ErrRunCapped is the error of a payout run, or of a marketplace's sweep, that made MaxRunPages
+// pages and may not be done. What it did is done. The next payout run goes on with the releases,
+// but takes the sellers from the first again: those after the pages' last seller are reached only
+// with a larger page. The next sweep goes on with what is overdue.
+var ErrRunCapped = errors.New("app: the run stopped at its limit of pages")
 
 // Run counts what a payout run did: suborders whose money was released and payouts opened.
 type Run struct{ Released, Opened int }

@@ -1130,13 +1130,19 @@ made, and the others are refused whole (`fulfillment.NotAllowed`).
 - `app.Fulfillment.Ship` takes the units off the shelf and out of the promise (`inventory.Commit` of what the order
   holds of that seller's items, all or nothing: a backorder not yet received refuses the shipment) and tells the
   order's history. `Deliver` records the arrival; there is no carrier's adapter, so the seller says it.
-- `Cancel` releases that seller's reservations, opens the refund of the suborder's total (`payments.Ops.OpenRefund`:
-  the refund, its amount reserved on the intent, the event and the enqueue of its workflow, in one statement) and
-  tells the history. A suborder that cost nothing has no refund.
-- `Sweep` cancels what is past its time, as `Cancel` does, in every marketplace: a keyset walk of the control plane
-  over the awaiting shipments, each canceled in its tenant's scope and within an attempt's time, so that a row held
-  elsewhere does not stop the sweep. One that fails is reported at Error and tried again by the next sweep; until a
-  sweep comes, the seller may still ship late.
+- `Cancel` releases that seller's reservations, opens the refund of the suborder's total (`payments.Ops.OpenRefunds`:
+  the refunds, their amounts reserved on the intents, the events and the enqueues of their workflows, in one
+  statement) and tells the history. A suborder that cost nothing has no refund. What a cancellation means is queued
+  over a set of suborders, the ids its first statement forwards (`queueCanceled`): `Cancel`'s set is one.
+- `Sweep` cancels what is past its time, as `Cancel` does, and expires the returns past theirs, in every marketplace:
+  one round trip of the control plane lists a page of the marketplaces with anything overdue, and each is swept in its
+  own scope (row-level security stays the backstop) by one pipeline per page of shipments and returns, set-based: the
+  first statement locks and cancels the page (`SKIP LOCKED`: a row another transaction holds is left to the next
+  sweep) and forwards the ids to the refunds, releases and history of `queueCanceled`. Sweeping 10 shipments and 10
+  returns of a marketplace costs 2 round trips (it cost 22). A page the database refuses (a row that breaks an
+  invariant) is read and run in halves, down to that row, which is reported at Error, left out for the rest of the
+  sweep and found again by every sweep until a person mends it: at most 2 log2(page) round trips more, on that path
+  only. Until a sweep comes, the seller may still ship late.
 
 A refund is `requested` until the provider's word ends it, once, as `refunded` or `declined`.
 `app.Payments.AttemptRefund` asks from the refund's work item (`payments.RefundItem`: the refund, its payment and its

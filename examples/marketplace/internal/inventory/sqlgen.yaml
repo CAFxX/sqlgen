@@ -232,6 +232,34 @@ statements:
       SELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids:string
       FROM (SELECT count(*) FROM locked) AS l
 
+  # LockPicked of the reservations, active or confirmed, of a set of holders, each at one seller:
+  # :held is a query with the columns tenant_id, key, holder and seller_id, of which the rows of the
+  # keys in :keys (a value of another operation, the text of a bigint[]) are taken, at most
+  # :per_key reservations of each key in all (a holder holds at most MaxLines).
+  - name: LockHeld
+    kind: one
+    sql: |
+      WITH a AS (
+        SELECT CAST(:keys:Arg[string] AS bigint[]) AS keys
+      ), picked AS MATERIALIZED (
+        SELECT r.id FROM a, (:held:sqlgen.Query) AS h
+        JOIN inventory.reservations r ON r.tenant_id = h.tenant_id AND r.holder = h.holder
+        JOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id
+          AND s.seller_id = h.seller_id
+        WHERE h.tenant_id = :tenant_id:int64 AND r.status IN ('active', 'confirmed')
+          AND h.key = ANY (a.keys)
+        LIMIT (SELECT cardinality(a.keys) * :per_key:int64 FROM a)
+      ), locked AS (
+        SELECT s.id FROM inventory.stock_items s
+        WHERE s.tenant_id = :tenant_id AND s.id IN (
+          SELECT r.stock_item_id FROM inventory.reservations r
+          WHERE r.tenant_id = :tenant_id AND r.id IN (SELECT id FROM picked))
+        ORDER BY s.id
+        FOR UPDATE OF s
+      )
+      SELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids:string
+      FROM (SELECT count(*) FROM locked) AS l
+
   # Confirms the holds among those LockPicked picked that have not run out (by the database's clock
   # when the statement runs): a confirmed reservation does not expire. Nothing moves: the units were
   # promised and stay promised. One row when it confirmed exactly :expected of them (a value of

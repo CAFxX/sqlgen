@@ -31,7 +31,8 @@ type Reconciliation struct {
 const MaxReconciliationPage = 1000
 
 // Finding is something a pass of Payments.Reconcile, of Fulfillment.Sweep or of the payout runs
-// could not settle. A finding of a tenant alone is of its payout run.
+// could not settle. A finding of a tenant alone is of its payout run, or of its sweep
+// (ErrNotSwept).
 type Finding struct {
 	Tenant  platform.TenantID
 	Payment platform.PublicID // zero when it is about no payment
@@ -40,7 +41,8 @@ type Finding struct {
 	// Refund is the refund the finding is about, and where it stands.
 	Refund       platform.PublicID
 	RefundStatus payments.RefundStatus
-	// Suborder is whose shipment a sweep could not cancel, Return the return it could not expire.
+	// Suborder is whose shipment a sweep could not cancel, Return the return it could not expire:
+	// the database refused it.
 	Suborder, Return platform.PublicID
 	// Payout is the payout the finding is about, and where it stands.
 	Payout       platform.PublicID
@@ -59,17 +61,18 @@ type Finding struct {
 // or does not fit the record; a capture was begun and its work stopped, so that the money may have
 // been taken; a refund was declined, so that the buyer has not had the money back, or a payout
 // failed, so that the seller has not had theirs; a refund or payout was sent and not recorded
-// (ErrUnrecorded); an overdue shipment was not canceled, so that the buyer has neither the goods
-// nor the money; or a payout run stopped at its limit (ErrRunCapped), so that sellers may go
-// unpaid; or reconciliation handed it back again (HandBacks of 2 or more), so that its workflows
-// stopped twice since it last moved, or gave it up (ErrGivenUp). What is unfinished is tried
-// again, by its workflow or the next pass, unless it was given up.
+// (ErrUnrecorded); an overdue shipment was not canceled, or a marketplace's sweep failed
+// (ErrNotSwept), so that a buyer may have neither the goods nor the money; or a payout run or a
+// sweep stopped at its limit (ErrRunCapped), so that sellers may go unpaid or buyers wait; or
+// reconciliation handed it back again (HandBacks of 2 or more), so that its workflows stopped twice
+// since it last moved, or gave it up (ErrGivenUp). What is unfinished is tried again, by its
+// workflow or the next pass, unless it was given up.
 func (f Finding) NeedsPerson() bool {
 	return f.Event != "" || f.Status == payments.Capturing ||
 		f.RefundStatus == payments.RefundDeclined || f.PayoutStatus == ledger.PayoutFailed ||
 		f.Suborder != platform.PublicID{} ||
 		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded) ||
-		errors.Is(f.Err, ErrRunCapped) || f.HandBacks > 1
+		errors.Is(f.Err, ErrRunCapped) || errors.Is(f.Err, ErrNotSwept) || f.HandBacks > 1
 }
 
 // ErrGivenUp is the error of a finding of a payment, refund or payout that stopped after its eighth

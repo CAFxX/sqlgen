@@ -56,16 +56,23 @@ func (o Ops) Refund(id platform.PublicID) RefundReading {
 	return RefundReading{o.pl.ReadRefund(o.tenant, id)}
 }
 
-// OpenRefund queues the refund of money of a suborder, which what names (a query with the columns
-// tenant_id, order_id, suborder_id and total_minor, the money to give back: orders.SuborderNamed
-// for all the suborder cost, fulfillment.ReturnedValue for a return's units), named by what caused
-// it (reference, once per marketplace: a repeat opens nothing), with the event that says so and the
-// durable workflow that returns the money (see RefundWorkflowInput). The payment of the suborder's
-// order must be captured and what must name a row, or the pipeline fails; of no money there is no
-// refund.
-func (o Ops) OpenRefund(what sqlgen.Query, reference string) {
-	o.pl.OpenRefund(what, o.tenant, reference, RefundWorkflowName, QueueName,
+// OpenRefund queues a refund of money of a suborder for each row of what (a query with the columns
+// tenant_id, order_id, suborder_id, total_minor, the money to give back, and public_id, of what
+// caused it: fulfillment.ReturnedValue for a return's units), named by the cause and that public
+// id (once per marketplace: a repeat opens nothing), with the event that says so and the durable
+// workflow that returns the money (see RefundWorkflowInput). The payment of each suborder's order
+// must be captured, or the pipeline fails; of no money there is no refund.
+func (o Ops) OpenRefund(what sqlgen.Query, cause string) {
+	o.pl.OpenRefund(what, o.tenant, cause, RefundWorkflowName, QueueName,
 		WorkflowInputVersion).AssertFound().Label(labelRefundable)
+}
+
+// OpenRefunds is OpenRefund of the rows of what whose suborder_id is among suborders (the text of
+// a bigint[], a value the pipeline may compute): of orders.Suborders, the refunds of all that the
+// suborders cost.
+func (o Ops) OpenRefunds(what sqlgen.Query, suborders sqlgen.Arg[string], cause string) {
+	o.pl.OpenRefund(what, o.tenant, cause, RefundWorkflowName, QueueName, WorkflowInputVersion,
+		paymentsdb.AmongArg(suborders)).AssertFound().Label(labelRefundable)
 }
 
 // RefundSeen are the conditions on what the provider's answer about a refund means, which

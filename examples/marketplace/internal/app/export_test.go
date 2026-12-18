@@ -5,20 +5,26 @@ import (
 	"time"
 
 	"github.com/CAFxX/sqlgen"
+	"github.com/CAFxX/sqlgen/examples/marketplace/internal/fulfillment"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/ledger"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/orders"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/payments"
 	"github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 )
 
-// CancelOverdue is what Sweep does with one shipment it found past its time.
-var CancelOverdue = (*Fulfillment).cancelOverdue
-
-// ExpireOverdue is what Sweep does with one return it found past its time.
-var ExpireOverdue = (*Fulfillment).expire
+// SweepOf is one pipeline of a sweep of the tenant, of what was overdue at before (or is now, if
+// that is earlier) and is named in only, when it is not nil.
+func SweepOf(f *Fulfillment, ctx context.Context, tenant platform.TenantID, before time.Time,
+	only *fulfillment.Late) (Swept, error) {
+	return f.sweepPage(ctx, tenant, fulfillment.Pick{Before: before, Limit: MaxSweepPage,
+		Only: only}, time.Minute)
+}
 
 // CapRuns lowers the pages of s's payout runs (MaxRunPages).
 func CapRuns(s *Payments, pages int) { s.runPages = pages }
+
+// CapSweeps lowers the pages of f's sweep of a marketplace (MaxRunPages).
+func CapSweeps(f *Fulfillment, pages int) { f.sweepPages = pages }
 
 // QueueCheckout queues the script of Checkout on p, for a test that measures its statements, and
 // returns the read of the order placed under the request's key.

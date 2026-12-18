@@ -94,9 +94,32 @@ func (w *till) cancel(p part) error {
 	return err
 }
 
-// cancelDue is what the sweep does with a shipment it found overdue.
+// cancelDue is what a sweep of the till's marketplace does with the shipment, and with nothing
+// else: errLeftAlone when it does not cancel it.
 func (w *till) cancelDue(p part) error {
-	return app.CancelOverdue(w.ful, ctx, w.Tenant, p.seller, p.name)
+	var id int64
+	if err := w.super.QueryRow(`SELECT id FROM orders.suborders
+		WHERE tenant_id = $1 AND public_id = $2`, w.Tenant, p.name).Scan(&id); err != nil &&
+		!errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return leftAlone(app.SweepOf(w.ful, ctx, w.Tenant, later,
+		&fulfillment.Late{Suborders: []int64{id}}))
+}
+
+// later is an instant past every time to ship and to receive a return that a test lets pass: what
+// is overdue by the database's clock is then what a sweep of one pipeline takes.
+var later = time.Now().Add(24 * time.Hour)
+
+// errLeftAlone is the error of a sweep of one shipment or return that did not end it, which
+// refusal calls not allowed, as the seller's or the buyer's step would be.
+var errLeftAlone = errors.New("the sweep left it alone")
+
+func leftAlone(swept app.Swept, err error) error {
+	if err == nil && swept == (app.Swept{}) {
+		return errLeftAlone
+	}
+	return err
 }
 
 // due lets the time a seller has to ship pass.
@@ -151,6 +174,9 @@ func refusal(t testing.TB, err error) string {
 	t.Helper()
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, errLeftAlone) {
+		return "not allowed"
 	}
 	if r, ok := fulfillment.AsRefusal(err); ok {
 		return map[fulfillment.Refusal]string{fulfillment.NotAllowed: "not allowed",
@@ -251,8 +277,6 @@ func TestAShipmentIsItsSellers(t *testing.T) {
 	w.refused(t, "not found", w.ship(t, stranger), w.cancel(stranger), w.deliver(stranger),
 		w.ship(t, part{name: platform.PublicID{1}, seller: parts[0].seller}),
 		w.cancel(part{name: parts[0].name}))
-	w.due(t, parts[0])
-	w.refused(t, "not found", w.cancelDue(stranger))
 	other := newTill(t)
 	_, err := w.ful.Cancel(ctx, other.Tenant, parts[0].seller, parts[0].name)
 	if got := refusal(t, err); got != "not found" {
@@ -570,18 +594,28 @@ func TestTheSweepCancelsWhatIsOverdue(t *testing.T) {
 	}
 }
 
-// A sweep goes on past what it cannot cancel and tells of it, what another got to first is no
-// finding, and a sweep ends with its context.
-func TestTheSweepGoesOnPastWhatItCannotCancel(t *testing.T) {
+// overdueReturn leaves the till a return past its time, of a suborder shipped and delivered.
+func (w *till) overdueReturn(t testing.TB) platform.PublicID {
+	t.Helper()
+	s, parts := w.paid(t, "", map[int]int64{0: 1})
+	if err := errors.Join(w.ship(t, parts[0]), w.deliver(parts[0])); err != nil {
+		t.Fatal(err)
+	}
+	back := get(w.sendBack(t, s, parts[0], units{0: 1}))(t).ID
+	w.late(t, back)
+	return back
+}
+
+// A sweep goes on past a marketplace it cannot sweep and tells of it, and ends with its context,
+// also while it waits for what holds a payment it refunds.
+func TestTheSweepGoesOnPastWhatItCannotSweep(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
-	_, parts := a.both(t)
-	if _, err := a.ful.Ship(ctx, a.Tenant, parts[0].seller, parts[0].name,
-		fulfillment.Tracking{}); !errors.Is(err, fulfillment.ErrBad) {
-		t.Errorf("shipped without tracking: %v", err)
-	}
+	other := tillIn(t, shopIn(t, a.d, nil))
+	s, parts := a.both(t)
+	_, theirs := other.both(t)
 	a.due(t, parts[0])
-	a.due(t, parts[1])
+	other.due(t, theirs[0])
 	gone := a.d.Platform(t, platform.RoleApp)
 	if err := gone.SQL().Close(); err != nil {
 		t.Fatal(err)
@@ -589,90 +623,224 @@ func TestTheSweepGoesOnPastWhatItCannotCancel(t *testing.T) {
 	var found []app.Finding
 	n, err := app.NewFulfillment(gone).Sweep(ctx, a.control, 1, time.Minute,
 		func(f app.Finding) { found = append(found, f) })
-	if err != nil || n != (app.Swept{}) || len(found) != 2 || found[0].Suborder != parts[0].name ||
-		found[1].Suborder != parts[1].name || found[0].Tenant != a.Tenant || found[0].Err == nil ||
-		!found[0].NeedsPerson() {
+	if err != nil || n != (app.Swept{}) || len(found) != 2 || found[0].Tenant != a.Tenant ||
+		found[1].Tenant != other.Tenant || !errors.Is(found[0].Err, app.ErrNotSwept) ||
+		!found[0].NeedsPerson() || found[0].Suborder != (platform.PublicID{}) {
 		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
 	}
 
-	// the sweep lists the shipment while another's step of it is under way, and waits for it
-	behind := func(p part, ctx context.Context,
-		then func(commit func() error)) (app.Swept, error) {
-		tx, pid := testpg.BeginScoped(t, a.DB(), a.Tenant, nil)
-		if _, err := tx.Exec(`UPDATE fulfillment.shipments h SET status = 'canceled'
-			FROM orders.suborders s WHERE s.tenant_id = h.tenant_id AND s.id = h.suborder_id
-				AND h.tenant_id = $1 AND s.public_id = $2`, a.Tenant, p.name); err != nil {
-			t.Fatal(err)
-		}
-		done := make(chan error, 1)
-		var swept app.Swept
-		go func() {
-			var err error
-			swept, err = a.ful.Sweep(ctx, a.control, 1, time.Minute,
-				func(f app.Finding) { t.Error(f) })
-			done <- err
-		}()
-		testpg.WaitBlockedBy(t, a.DB(), pid, 1, done)
-		then(tx.Commit)
-		err := <-done
-		return swept, err
+	// a payment another transaction holds costs the marketplace its attempt, not the pass
+	tx, pid := testpg.BeginScoped(t, a.DB(), a.Tenant, nil)
+	if _, err := tx.Exec(intentLock, a.Tenant, s.Payment); err != nil {
+		t.Fatal(err)
 	}
-	commit := func(commit func() error) {
-		if err := commit(); err != nil {
-			t.Fatal(err)
-		}
+	found = nil
+	n, err = a.ful.Sweep(ctx, a.control, 1, 100*time.Millisecond,
+		func(f app.Finding) { found = append(found, f) })
+	if err != nil || n != (app.Swept{Canceled: 1}) || len(found) != 1 ||
+		found[0].Tenant != a.Tenant || !errors.Is(found[0].Err, context.DeadlineExceeded) {
+		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
 	}
-	if n, err := behind(parts[0], ctx, commit); err != nil || n.Canceled != 1 {
-		t.Fatalf("swept %+v (%v), want the one nobody else took", n, err)
-	}
-	_, more := a.both(t)
-	a.due(t, more[0])
 	cut, cancel := context.WithCancel(ctx)
 	defer cancel()
-	n, err = behind(more[0], cut, func(func() error) { cancel() })
-	if !errors.Is(err, context.Canceled) || n != (app.Swept{}) {
-		t.Fatalf("a sweep cut short: %+v, %v", n, err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.ful.Sweep(cut, a.control, 1, time.Minute, func(f app.Finding) { t.Error(f) })
+		done <- err
+	}()
+	testpg.WaitBlockedBy(t, a.DB(), pid, 1, done)
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("a sweep cut short: %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := a.ful.Sweep(ctx, a.control, 1, time.Minute,
+		func(f app.Finding) { t.Error(f) }); err != nil || n != (app.Swept{Canceled: 1}) {
+		t.Fatalf("swept %+v (%v), want the one that waited", n, err)
+	}
+	a.check(t)
+}
+
+// A shipment or return that another transaction holds is left to the next sweep, which does not
+// wait for it: the rest of the page is done.
+func TestTheSweepSkipsWhatAnotherHolds(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	var parts []part
+	for range 3 {
+		_, ps := a.paid(t, "", map[int]int64{0: 1})
+		a.due(t, ps[0])
+		parts = append(parts, ps[0])
+	}
+	held, free := a.overdueReturn(t), a.overdueReturn(t)
+	tx, _ := testpg.BeginScoped(t, a.DB(), a.Tenant, nil)
+	for _, lock := range []struct {
+		sql string
+		id  platform.PublicID
+	}{{shipmentLock, parts[1].name}, {returnLock, held}} {
+		if _, err := tx.Exec(lock.sql, a.Tenant, lock.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []app.Swept{{Canceled: 2, Expired: 1}, {}} {
+		n, err := a.ful.Sweep(ctx, a.control, 10, time.Minute, func(f app.Finding) { t.Error(f) })
+		if err != nil || n != want {
+			t.Fatalf("swept %+v (%v), want %+v", n, err, want)
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	a.refused(t, "not allowed", a.cancelDue(parts[0]), a.cancelDue(parts[2]), a.expire(free))
+	n, err := a.ful.Sweep(ctx, a.control, 10, time.Minute, func(f app.Finding) { t.Error(f) })
+	if err != nil || n != (app.Swept{Canceled: 1, Expired: 1}) {
+		t.Fatalf("swept %+v (%v), want what was held", n, err)
+	}
+	if open := len(a.refunds(t)); open != 3 {
+		t.Errorf("%d refunds open, want one of each canceled shipment", open)
+	}
+	a.check(t)
+}
+
+// A row that breaks an invariant fails the page it is in: the sweep takes the page apart, does
+// the rest of it and of the pages after it, and tells of that row alone; so does every sweep, until
+// the row is mended.
+func TestTheSweepIsolatesARowTheDatabaseRefuses(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	var (
+		sales []sale
+		parts []part
+	)
+	for range 5 {
+		s, ps := a.paid(t, "", map[int]int64{0: 1})
+		a.due(t, ps[0])
+		sales, parts = append(sales, s), append(parts, ps[0])
+	}
+	backs := []platform.PublicID{a.overdueReturn(t), a.overdueReturn(t)}
+	// a hand edit: the payment of a shipment overdue is no longer captured, so that its refund
+	// cannot be opened
+	poison := func(status string) {
+		t.Helper()
+		a.superExec(t, `UPDATE payments.intents SET status = $3
+			WHERE tenant_id = $1 AND public_id = $2`, a.Tenant, sales[2].Payment, status)
+	}
+	poison("authorized")
+	for _, c := range []struct {
+		page int
+		want app.Swept
+	}{{2, app.Swept{Canceled: 4, Expired: 2}}, {1, app.Swept{}}, {10, app.Swept{}}} {
+		var found []app.Finding
+		n, err := a.ful.Sweep(ctx, a.control, c.page, time.Minute,
+			func(f app.Finding) { found = append(found, f) })
+		if err != nil || n != c.want || len(found) != 1 || found[0].Suborder != parts[2].name ||
+			found[0].Tenant != a.Tenant || platform.AssertionLabel(found[0].Err) == "" ||
+			!found[0].NeedsPerson() {
+			t.Fatalf("page %d: swept %+v (%v), found %+v", c.page, n, err, found)
+		}
+	}
+	poison("captured")
+	a.refused(t, "not allowed", a.cancelDue(parts[0]), a.cancelDue(parts[4]), a.expire(backs[1]))
+	if n, err := a.ful.Sweep(ctx, a.control, 2, time.Minute,
+		func(f app.Finding) { t.Error(f) }); err != nil || n != (app.Swept{Canceled: 1}) {
+		t.Fatalf("swept %+v (%v), want the one mended", n, err)
+	}
+	if open := len(a.refunds(t)); open != 5 {
+		t.Errorf("%d refunds open, want one of each canceled shipment", open)
+	}
+	a.check(t)
+}
+
+// One pipeline cancels every part of an order at once: a refund of each, reserved on the one
+// payment, the events of both numbered one after the other, and each seller's stock given back.
+func TestASweepCancelsEveryPartOfAnOrderAtOnce(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	for range 2 {
+		_, parts := a.both(t)
+		for _, p := range parts {
+			a.due(t, p)
+		}
+	}
+	n, err := a.ful.Sweep(ctx, a.control, 10, time.Minute, func(f app.Finding) { t.Error(f) })
+	if err != nil || n != (app.Swept{Canceled: 4}) {
+		t.Fatalf("swept %+v (%v)", n, err)
+	}
+	if open := len(a.refunds(t)); open != 4 {
+		t.Errorf("%d refunds open, want one of each canceled shipment", open)
+	}
+	a.check(t)
+}
+
+// A sweep of a marketplace takes what is overdue, the longest overdue first, a page at a time, up
+// to MaxRunPages pages, and tells of a marketplace it did not finish.
+func TestTheSweepOfAMarketplaceStopsAtItsLimit(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	var parts []part
+	for range 3 {
+		_, ps := a.paid(t, "", map[int]int64{0: 1})
+		parts = append(parts, ps[0])
+	}
+	for _, i := range []int{2, 0, 1} { // the order they are due in
+		a.due(t, parts[i])
+	}
+	capped := app.NewFulfillment(a.db)
+	app.CapSweeps(capped, 2)
+	var found []app.Finding
+	n, err := capped.Sweep(ctx, a.control, 1, time.Minute,
+		func(f app.Finding) { found = append(found, f) })
+	if err != nil || n != (app.Swept{Canceled: 2}) || len(found) != 1 ||
+		!errors.Is(found[0].Err, app.ErrRunCapped) || !found[0].NeedsPerson() {
+		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
+	}
+	a.refused(t, "not allowed", a.cancelDue(parts[2]), a.cancelDue(parts[0]))
+	if err := a.cancelDue(parts[1]); err != nil {
+		t.Fatalf("the one due last: %v", err)
 	}
 }
 
-// A shipment whose row another transaction holds costs the sweep its attempt, not the pass.
-func TestTheSweepDoesNotWaitOnAHeldShipment(t *testing.T) {
+// A pipeline of a sweep takes what was overdue at its instant, not after; and it keeps to its
+// marketplace by its own predicates, not only by row-level security: as a role that security does
+// not bind, it takes nothing of another, also when told to.
+func TestASweepTakesWhatWasOverdueInItsMarketplace(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
-	_, parts := a.both(t)
-	var holders []*sql.Tx
-	for _, p := range parts {
-		a.due(t, p)
-		tx, _ := testpg.BeginScoped(t, a.DB(), a.Tenant, nil)
-		if _, err := tx.Exec(shipmentLock, a.Tenant, p.name); err != nil {
-			t.Fatal(err)
-		}
-		holders = append(holders, tx)
+	other := tillIn(t, shopIn(t, a.d, nil))
+	_, parts := a.paid(t, "", map[int]int64{0: 1})
+	a.due(t, parts[0])
+	if n, err := app.SweepOf(a.ful, ctx, a.Tenant, time.Now().Add(-time.Hour), nil); err != nil ||
+		n != (app.Swept{}) {
+		t.Fatalf("swept %+v (%v) of what was not due an hour ago", n, err)
 	}
-	// fails a sweep that waits for the holders, which outlast it
-	guarded, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	var found []app.Finding
-	n, err := a.ful.Sweep(guarded, a.control, 1, 100*time.Millisecond,
-		func(f app.Finding) { found = append(found, f) })
-	if err != nil || n != (app.Swept{}) || len(found) != 2 || found[0].Suborder != parts[0].name ||
-		found[1].Suborder != parts[1].name ||
-		!errors.Is(found[0].Err, context.DeadlineExceeded) {
-		t.Fatalf("swept %+v (%v), found %+v", n, err, found)
-	}
-	for _, tx := range holders {
-		if err := tx.Rollback(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// an attempt given up may still reach the server: each is canceled by one of the two, once
-	if _, err := a.ful.Sweep(ctx, a.control, 2, time.Minute,
-		func(f app.Finding) { t.Error(f) }); err != nil {
+	_, theirs := other.paid(t, "", map[int]int64{0: 1})
+	other.due(t, theirs[0])
+	back := other.overdueReturn(t)
+	var their fulfillment.Late
+	var shipment, sentBack int64
+	if err := a.super.QueryRow(`SELECT (SELECT h.suborder_id FROM fulfillment.shipments h
+			WHERE h.tenant_id = $1 AND h.status = 'awaiting'),
+		(SELECT r.id FROM fulfillment.returns r WHERE r.tenant_id = $1)`, other.Tenant).Scan(
+		&shipment, &sentBack); err != nil {
 		t.Fatal(err)
 	}
-	if open := a.refunds(t); len(open) != 2 {
-		t.Errorf("%d refunds open, want one of each canceled shipment", len(open))
+	their.Suborders, their.Returns = []int64{shipment}, []int64{sentBack}
+	above := app.NewFulfillment(a.d.PlatformAboveSecurity(t))
+	for _, c := range []struct {
+		only *fulfillment.Late
+		want app.Swept
+	}{{&their, app.Swept{}}, {nil, app.Swept{Canceled: 1}}} {
+		if n, err := app.SweepOf(above, ctx, a.Tenant, later, c.only); err != nil || n != c.want {
+			t.Fatalf("swept %+v (%v), want %+v of its own", n, err, c.want)
+		}
 	}
+	if err := errors.Join(other.cancelDue(theirs[0]), other.expire(back)); err != nil {
+		t.Fatalf("another's: %v", err)
+	}
+	a.check(t)
+	other.check(t)
 }
 
 // ---- Races ----
@@ -681,6 +849,10 @@ func TestTheSweepDoesNotWaitOnAHeldShipment(t *testing.T) {
 const shipmentLock = `SELECT 1 FROM fulfillment.shipments h JOIN orders.suborders s
 	ON s.tenant_id = h.tenant_id AND s.id = h.suborder_id
 	WHERE h.tenant_id = $1 AND s.public_id = $2 FOR UPDATE OF h`
+
+// returnLock selects the return's row, which every step of it writes first.
+const returnLock = `SELECT 1 FROM fulfillment.returns WHERE tenant_id = $1 AND public_id = $2
+	FOR UPDATE`
 
 // once runs the steps, all held at the lock, and requires that exactly one is accepted and every
 // other refused as not allowed.
@@ -694,7 +866,7 @@ func (w *till) once(t *testing.T, lock string, args []any, steps ...func() error
 	for i, step := range steps {
 		all = append(all, func() error {
 			err := step()
-			if r, ok := fulfillment.AsRefusal(err); ok && r == fulfillment.NotAllowed {
+			if refusal(t, err) == "not allowed" {
 				return nil
 			}
 			if err == nil {
@@ -718,9 +890,7 @@ func TestShipAndCancelEndInExactlyOne(t *testing.T) {
 	t.Parallel()
 	w := newTill(t)
 	for _, order := range [][]string{
-		{"ship", "cancel"}, {"cancel", "ship"}, {"ship", "due"}, {"due", "ship"},
-		{"cancel", "due"}, {"due", "cancel"}, {"due", "ship", "cancel"}, {"ship", "ship"},
-		{"cancel", "cancel"}, {"due", "due"},
+		{"ship", "cancel"}, {"cancel", "ship"}, {"ship", "ship"}, {"cancel", "cancel"},
 	} {
 		_, parts := w.paid(t, "", map[int]int64{0: 1, 1: 2})
 		p := parts[0]
@@ -732,7 +902,6 @@ func TestShipAndCancelEndInExactlyOne(t *testing.T) {
 				return err
 			},
 			"cancel": func() error { return w.cancel(p) },
-			"due":    func() error { return w.cancelDue(p) },
 		}
 		var racing []func() error
 		for _, name := range order {
@@ -748,6 +917,31 @@ func TestShipAndCancelEndInExactlyOne(t *testing.T) {
 	deliver := func() error { return w.deliver(parts[0]) }
 	w.once(t, shipmentLock, []any{w.Tenant, parts[0].name}, deliver, deliver)
 	w.check(t)
+
+	// the sweep does not wait for a step: it leaves alone the shipment one holds, whatever becomes
+	// of it, and takes it once nobody does, after which no step is taken
+	for _, step := range []string{"ship", "cancel", "due"} {
+		_, parts := w.paid(t, "", map[int]int64{0: 1, 1: 2})
+		p := parts[0]
+		w.due(t, p)
+		tx, _ := testpg.BeginScoped(t, w.DB(), w.Tenant, nil)
+		if _, err := tx.Exec(shipmentLock, w.Tenant, p.name); err != nil {
+			t.Fatal(err)
+		}
+		w.refused(t, "not allowed", w.cancelDue(p))
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if step == "ship" {
+			if err := w.ship(t, p); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := map[string]func(part) error{"cancel": w.cancel,
+			"due": w.cancelDue}[step](p); err != nil {
+			t.Fatal(err)
+		}
+		w.refused(t, "not allowed", w.ship(t, p), w.cancel(p), w.cancelDue(p))
+	}
 }
 
 // An answer about a refund that ended is no news only when it says what the refund ended as: one
@@ -956,7 +1150,7 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 		before, short := state(p)
 		want := ""
 		switch {
-		case before == "":
+		case before == "" && name != "due": // a sweep is no one's step: it leaves it alone
 			want = "not found"
 		case before != from:
 			want = "not allowed"

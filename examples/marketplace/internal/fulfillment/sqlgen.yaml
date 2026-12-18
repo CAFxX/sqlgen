@@ -5,8 +5,8 @@ extra_imports:
   - "github.com/CAFxX/sqlgen/examples/marketplace/internal/platform"
 
 # A shipment is one row per suborder, with the returns of its units. Every statement carries the
-# tenant predicate itself, those of the sweep aside, which are the control plane's. A statement
-# names each argument once.
+# tenant predicate itself, but for the list of the marketplaces a sweep visits, which is the control
+# plane's. A statement names each argument once.
 
 statements:
   # The shipments of a captured order (:captured, a query with the columns tenant_id and order_id:
@@ -29,18 +29,18 @@ statements:
 
   # The one step of a shipment: to :status from the states that may be followed by it (:from, from
   # the module's table of transitions), by its seller, with the parcel's carrier and number when it
-  # ships and, when only an overdue one may take the step (:overdue), once its time to ship is past.
-  # Shipping opens the return window as of a delivery assumed :assumed_seconds from now, and a
-  # delivery moves its end to :window_seconds from now, never later than it was. Concurrent steps
+  # ships. Shipping opens the return window as of a delivery assumed :assumed_seconds from now, and
+  # a delivery moves its end to :window_seconds from now, never later than it was. Concurrent steps
   # take turns on the row, and the one that waited checks the state the first committed (READ
-  # COMMITTED), so a state is left once. No row otherwise.
+  # COMMITTED), so a state is left once. One row, the suborder's id as a one-element bigint[] (what
+  # a cancellation's other statements take, as they take CancelOverdue's), none otherwise.
   - name: Step
-    kind: exec
+    kind: one
     args: struct
     sql: |
       WITH a AS (
         SELECT CAST(:status:string AS text) AS status, CAST(:carrier:*string AS text) AS carrier,
-               CAST(:tracking:*string AS text) AS tracking, CAST(:overdue:bool AS bool) AS overdue,
+               CAST(:tracking:*string AS text) AS tracking,
                make_interval(secs => :window_seconds:int64) AS return_window,
                make_interval(secs => :assumed_seconds:int64) AS assumed
       )
@@ -59,7 +59,7 @@ statements:
       WHERE h.tenant_id = :tenant_id:int64 AND s.tenant_id = h.tenant_id
         AND h.suborder_id = s.suborder_id AND h.seller_id = :seller_id:int64
         AND h.status IN (:from:[]string)
-        AND (NOT a.overdue OR h.ship_by <= statement_timestamp())
+      RETURNING CAST(ARRAY[h.suborder_id] AS text) AS moved:string
 
   - name: ShipmentOf
     kind: one
@@ -71,26 +71,114 @@ statements:
       JOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id
       WHERE h.tenant_id = :tenant_id:int64 AND h.seller_id = :seller_id:int64
 
-  # The shipments awaiting past their time, in every marketplace, the longest overdue first, after
-  # the one at (:after_ship_by, :after_tenant, :after_suborder). The first page fixes the instant,
-  # which later ones pass back as :before: a walk of the pages ends.
+  # ---- The sweep ----
+
+  # The marketplaces with a shipment awaiting, or a return requested, past its time, after
+  # :after_tenant. The first page fixes the instant, which later ones pass back as :before, and
+  # each marketplace's sweep is of what was overdue then: a pass ends.
   - name: Overdue
     kind: many
-    args: struct
     result_type: Overdue
     sql: |
-      SELECT h.tenant_id:int64, h.suborder_id:int64, h.seller_id:int64,
-             s.public_id:platform.PublicID, h.ship_by:time.Time, w.before:time.Time
+      SELECT t.tenant_id:int64, w.before:time.Time
       FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz),
               statement_timestamp()) AS before) AS w
-      JOIN fulfillment.shipments h ON h.ship_by <= w.before
-      JOIN (:suborders:sqlgen.Query) AS s
-        ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id
-      WHERE h.status = 'awaiting'
-        AND (h.ship_by, h.tenant_id, h.suborder_id)
-              > (:after_ship_by:time.Time, :after_tenant:int64, :after_suborder:int64)
-      ORDER BY h.ship_by, h.tenant_id, h.suborder_id
+      CROSS JOIN LATERAL (
+        SELECT h.tenant_id FROM fulfillment.shipments h
+        WHERE h.status = 'awaiting' AND h.ship_by <= w.before
+          AND h.tenant_id > :after_tenant:int64
+        UNION
+        SELECT r.tenant_id FROM fulfillment.returns r
+        WHERE r.status = 'requested' AND r.receive_by <= w.before AND r.tenant_id > :after_tenant
+      ) AS t
+      ORDER BY t.tenant_id
       LIMIT :limit:int64
+
+  # A sweep of one marketplace takes a page of what was overdue at :before (or now, if that is
+  # earlier), at most :limit of each kind, the longest overdue first, in two statements of one
+  # pipeline. A row another transaction holds is skipped (SKIP LOCKED): a later sweep takes it. The
+  # page is narrowed to the ids in :only_suborders and :only_returns, when they are not NULL, and
+  # leaves out those in :except_suborders and :except_returns (each the text of a bigint[]).
+  #
+  # The first cancels the shipments still awaiting and returns the ids of their suborders, as a
+  # bigint[], for the statements that give back their money, their stock and record it.
+  - name: CancelOverdue
+    kind: one
+    args: struct
+    sql: |
+      WITH a AS (
+        SELECT CAST(:before:time.Time AS timestamptz) AS before,
+               CAST(:only_suborders:*string AS bigint[]) AS only,
+               CAST(:except_suborders:string AS bigint[]) AS except
+      ), due AS (
+        SELECT h.suborder_id FROM a, fulfillment.shipments h
+        WHERE h.tenant_id = :tenant_id:int64 AND h.status = 'awaiting'
+          AND h.ship_by <= LEAST(a.before, statement_timestamp())
+          AND (a.only IS NULL OR h.suborder_id = ANY (a.only))
+          AND h.suborder_id <> ALL (a.except)
+        ORDER BY h.ship_by, h.suborder_id
+        LIMIT :limit:int64
+        FOR NO KEY UPDATE OF h SKIP LOCKED
+      ), canceled AS (
+        UPDATE fulfillment.shipments h SET status = 'canceled'
+        FROM due d
+        WHERE h.tenant_id = :tenant_id AND h.suborder_id = d.suborder_id AND h.status = 'awaiting'
+        RETURNING h.suborder_id
+      )
+      SELECT CAST(ARRAY(SELECT suborder_id FROM canceled ORDER BY suborder_id) AS text)
+        AS suborders:string
+
+  # The second expires the returns still requested, and counts them.
+  - name: ExpireOverdue
+    kind: one
+    args: struct
+    sql: |
+      WITH a AS (
+        SELECT CAST(:before:time.Time AS timestamptz) AS before,
+               CAST(:only_returns:*string AS bigint[]) AS only,
+               CAST(:except_returns:string AS bigint[]) AS except
+      ), due AS (
+        SELECT r.id FROM a, fulfillment.returns r
+        WHERE r.tenant_id = :tenant_id:int64 AND r.status = 'requested'
+          AND r.receive_by <= LEAST(a.before, statement_timestamp())
+          AND (a.only IS NULL OR r.id = ANY (a.only)) AND r.id <> ALL (a.except)
+        ORDER BY r.receive_by, r.id
+        LIMIT :limit:int64
+        FOR NO KEY UPDATE OF r SKIP LOCKED
+      ), expired AS (
+        UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()
+        FROM due d
+        WHERE r.tenant_id = :tenant_id AND r.id = d.id AND r.status = 'requested'
+        RETURNING r.id
+      )
+      SELECT count(*) AS expired:int64 FROM expired
+
+  # What such a page would take, as it stands (no lock): the overdue shipments, by their suborders,
+  # and returns, for a sweep that splits a page the database refused.
+  - name: Late
+    kind: many
+    args: struct
+    result_type: Late
+    sql: |
+      SELECT l.is_return:bool, l.id:int64, l.public_id:platform.PublicID
+      FROM ((SELECT false AS is_return, h.suborder_id AS id, s.public_id
+             FROM fulfillment.shipments h
+             JOIN (:suborders:sqlgen.Query) AS s
+               ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id
+             WHERE h.tenant_id = :tenant_id:int64 AND h.status = 'awaiting'
+               AND h.ship_by <= LEAST(CAST(:before:time.Time AS timestamptz),
+                                    statement_timestamp())
+               AND h.suborder_id <> ALL (CAST(:except_suborders:string AS bigint[]))
+             ORDER BY h.ship_by, h.suborder_id
+             LIMIT :limit:int64)
+            UNION ALL
+            (SELECT true, r.id, r.public_id
+             FROM fulfillment.returns r
+             WHERE r.tenant_id = :tenant_id AND r.status = 'requested'
+               AND r.receive_by <= LEAST(CAST(:before AS timestamptz), statement_timestamp())
+               AND r.id <> ALL (CAST(:except_returns:string AS bigint[]))
+             ORDER BY r.receive_by, r.id
+             LIMIT :limit)) AS l
 
   # ---- Returns ----
 
@@ -185,14 +273,6 @@ statements:
       SELECT 1 AS marked:int32 FROM a
       WHERE (SELECT count(*) FILTER (WHERE restock) FROM marked) = cardinality(a.listings)
 
-  # A requested return whose units did not arrive in time. No row otherwise.
-  - name: ExpireReturn
-    kind: exec
-    sql: |
-      UPDATE fulfillment.returns r SET status = 'expired', updated_at = statement_timestamp()
-      WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
-        AND r.status = 'requested' AND r.receive_by <= statement_timestamp()
-
   # The return of the buyer's suborder asked for under :key, and whether it is of exactly :lines
   # (each listing once): one row when the buyer has such a shipment, its first columns NULL when
   # nothing was asked under the key.
@@ -226,23 +306,6 @@ statements:
       JOIN fulfillment.shipments h ON h.tenant_id = r.tenant_id AND h.suborder_id = r.suborder_id
       WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
         AND h.seller_id = :seller_id:int64
-
-  # The returns requested past their time, in every marketplace, paged as Overdue is.
-  - name: OverdueReturns
-    kind: many
-    args: struct
-    result_type: OverdueReturn
-    sql: |
-      SELECT r.tenant_id:int64, r.id:int64, r.public_id:platform.PublicID,
-             r.receive_by:time.Time, w.before:time.Time
-      FROM (SELECT COALESCE(CAST(:before:*time.Time AS timestamptz),
-              statement_timestamp()) AS before) AS w
-      JOIN fulfillment.returns r ON r.receive_by <= w.before
-      WHERE r.status = 'requested'
-        AND (r.receive_by, r.tenant_id, r.id)
-              > (:after_receive_by:time.Time, :after_tenant:int64, :after_id:int64)
-      ORDER BY r.receive_by, r.tenant_id, r.id
-      LIMIT :limit:int64
 
   # ---- Releasing the money ----
 
@@ -300,7 +363,7 @@ statements:
   - name: ReturnedValue
     kind: subquery
     sql: |
-      SELECT r.tenant_id, s.order_id, r.suborder_id,
+      SELECT r.tenant_id, s.order_id, r.suborder_id, r.public_id,
              sum(div(l.total_minor::numeric * (b.units + e.quantity), l.quantity)
                - div(l.total_minor::numeric * b.units, l.quantity))::int8 AS total_minor
       FROM fulfillment.returns r
@@ -319,7 +382,7 @@ statements:
       ) AS b
       WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
         AND r.status = 'received'
-      GROUP BY r.tenant_id, s.order_id, r.suborder_id
+      GROUP BY r.tenant_id, s.order_id, r.suborder_id, r.public_id
 
   - name: Restocked
     kind: subquery

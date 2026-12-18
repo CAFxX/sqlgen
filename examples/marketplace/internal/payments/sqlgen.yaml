@@ -289,46 +289,57 @@ statements:
 
   # ---- Refunds ----
 
-  # Opens the refund of money (total_minor) of a suborder of a captured payment, as :suborder says
-  # (a query with the columns tenant_id, order_id, suborder_id and total_minor), once per cause
-  # (:reference: a repeat opens nothing). One statement writes the refund, reserves its amount on
-  # the intent (whose constraint keeps what is refunded within what was captured, and whose row lock
-  # makes the refunds of one payment take turns), appends the event and enqueues the refund's
-  # durable workflow (as HandOver does a payment's): none of them without the others. One row when
-  # the suborder is of a captured payment, none otherwise; no money gets no refund.
+  # Opens the refund of money (total_minor) of suborders of captured payments, one for each row of
+  # :what (a query with the columns tenant_id, order_id, suborder_id, total_minor and public_id),
+  # or, with Among, of each of its rows whose suborder is in :suborders (the text of a bigint[], a
+  # value the pipeline may compute), once per cause (named :cause:public_id: a repeat opens
+  # nothing). One statement writes the refunds, reserves their amounts on the intents (whose
+  # constraint keeps what is refunded within what was captured, and whose row locks make the
+  # refunds of one payment take turns), appends an event for each and enqueues each refund's
+  # durable workflow (as HandOver does a payment's): none of them without the others. One row, the
+  # number of refunds opened, when every suborder is of a captured payment; none otherwise. No
+  # money gets no refund.
   - name: OpenRefund
     kind: one
     sql: |
       WITH sale AS MATERIALIZED (
-        SELECT i.tenant_id, i.id AS intent_id, s.suborder_id, s.total_minor
-        FROM (:suborder:sqlgen.Query) AS s
-        JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id
-        WHERE i.tenant_id = :tenant_id:int64 AND i.status = 'captured'
+        SELECT w.tenant_id, w.suborder_id, w.total_minor, w.public_id, i.id AS intent_id
+        FROM (:what:sqlgen.Query) AS w
+        LEFT JOIN payments.intents i ON i.tenant_id = w.tenant_id AND i.order_id = w.order_id
+          AND i.status = 'captured'
+        WHERE w.tenant_id = :tenant_id:int64
+          {?Among: AND w.suborder_id = ANY (CAST(:suborders:Arg[string] AS bigint[]))}
       ), refund AS (
         INSERT INTO payments.refunds (tenant_id, intent_id, suborder_id, reference, amount_minor)
-        SELECT tenant_id, intent_id, suborder_id, :reference:string, total_minor
-        FROM sale WHERE total_minor > 0
+        SELECT tenant_id, intent_id, suborder_id, :cause:string || ':' || public_id, total_minor
+        FROM sale WHERE intent_id IS NOT NULL AND total_minor > 0
+        ORDER BY intent_id, suborder_id
         ON CONFLICT (tenant_id, reference) DO NOTHING
-        RETURNING tenant_id, public_id, intent_id, amount_minor
+        RETURNING tenant_id, id, public_id, intent_id, amount_minor
       ), reserved AS (
         UPDATE payments.intents i
-        SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + 1,
+        SET refunded_minor = i.refunded_minor + r.amount_minor, version = i.version + r.n,
             updated_at = statement_timestamp()
-        FROM refund r
-        WHERE i.tenant_id = :tenant_id:int64 AND i.id = r.intent_id
-        RETURNING i.tenant_id, i.id, i.version, r.amount_minor
+        FROM (SELECT intent_id, sum(amount_minor)::bigint AS amount_minor, count(*)::int AS n
+              FROM refund GROUP BY intent_id) AS r
+        WHERE i.tenant_id = :tenant_id AND i.id = r.intent_id
+        RETURNING i.tenant_id, i.id, i.version - r.n AS version
       ), logged AS (
         INSERT INTO payments.events (tenant_id, intent_id, sequence, kind, amount_minor)
-        SELECT tenant_id, id, version, 'refund_requested', amount_minor FROM reserved
+        SELECT v.tenant_id, v.id,
+               v.version + row_number() OVER (PARTITION BY f.intent_id ORDER BY f.id),
+               'refund_requested', f.amount_minor
+        FROM reserved v JOIN refund f ON f.intent_id = v.id
       )
-      SELECT (SELECT dbos.enqueue_workflow(
-               workflow_name => :workflow:string,
-               queue_name => :queue:string,
-               positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
-                 'tenant', r.tenant_id, 'refund', r.public_id)],
-               workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id)
-             FROM refund r) AS workflow_id:*string
-      FROM sale
+      SELECT count(e.workflow_id) AS opened:int64
+      FROM (SELECT dbos.enqueue_workflow(
+              workflow_name => :workflow:string,
+              queue_name => :queue:string,
+              positional_args => ARRAY[json_build_object('v', CAST(:version:int32 AS int),
+                'tenant', r.tenant_id, 'refund', r.public_id)],
+              workflow_id => 'refund:' || r.tenant_id || ':' || r.public_id) AS workflow_id
+            FROM refund r) AS e
+      HAVING NOT EXISTS (SELECT 1 FROM sale WHERE intent_id IS NULL)
 
   - name: ReadRefund
     kind: one
@@ -620,6 +631,13 @@ statements:
       FROM (:suborder:sqlgen.Query) AS s
       JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id
       WHERE i.tenant_id = :tenant_id:int64
+
+  - name: Holders
+    kind: subquery
+    sql: |
+      SELECT s.tenant_id, s.suborder_id AS key, s.seller_id, i.checkout_reference AS holder
+      FROM (:suborders:sqlgen.Query) AS s
+      JOIN payments.intents i ON i.tenant_id = s.tenant_id AND i.order_id = s.order_id
 
   - name: HeldSuborders
     kind: subquery

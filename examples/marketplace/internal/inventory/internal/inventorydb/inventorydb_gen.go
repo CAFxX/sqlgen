@@ -1817,6 +1817,168 @@ func (pl *Pipeline) LockPicked(picked sqlgen.Query, tenantID int64) *sqlgen.RowF
 	return (*sqlgen.RowFuture[string])(fut)
 }
 
+type paramsLockHeld struct {
+	Keys     string
+	Held     sqlgen.Query
+	TenantID int64
+	PerKey   int64
+}
+
+var descLockHeld = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "LockHeld",
+	Package:  "inventorydb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"WITH a AS (\n  SELECT CAST(", " AS bigint[]) AS keys\n), picked AS MATERIALIZED (\n  SELECT r.id FROM a, (", ") AS h\n  JOIN inventory.reservations r ON r.tenant_id = h.tenant_id AND r.holder = h.holder\n  JOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\n    AND s.seller_id = h.seller_id\n  WHERE h.tenant_id = ", " AND r.status IN ('active', 'confirmed')\n    AND h.key = ANY (a.keys)\n  LIMIT (SELECT cardinality(a.keys) * ", " FROM a)\n), locked AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.id IN (\n    SELECT r.stock_item_id FROM inventory.reservations r\n    WHERE r.tenant_id = ", " AND r.id IN (SELECT id FROM picked))\n  ORDER BY s.id\n  FOR UPDATE OF s\n)\nSELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids\n", "FROM (SELECT count(*) FROM locked) AS l", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"ids"},
+	ResultExpr: "CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text)",
+	NumSubs:    1,
+})
+
+func expandLockHeldParams(dst *[]any, dialect genrt.Dialect, p paramsLockHeld) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.Keys)
+	if err := genrt.AppendQueryArgs(&p.Held, dst, sqlEngine, "inventorydb.LockHeld", "Held"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.PerKey)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandLockHeldPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsLockHeld, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, genrt.BindArg(h, "inventorydb.LockHeld", "Keys", fwd0))
+	if err := genrt.AppendQueryArgs(&p.Held, dst, sqlEngine, "inventorydb.LockHeld", "Held"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.PerKey)
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.TenantID)
+	return nil
+}
+
+func expandLockHeldArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandLockHeldParams(dst, dialect, params.(paramsLockHeld))
+}
+
+func computeLockHeldKey(p paramsLockHeld) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 8
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Held)
+	vk := genrt.MakeVariantKey(descLockHeld.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// LockHeldQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func LockHeldQuery(keys string, held sqlgen.Query, tenantID int64, perKey int64) sqlgen.Query {
+	p := paramsLockHeld{
+		Keys:     keys,
+		Held:     held,
+		TenantID: tenantID,
+		PerKey:   perKey,
+	}
+	_, colMask, flagMask, _ := computeLockHeldKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Held
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descLockHeld, in, p, expandLockHeldArgs)
+}
+
+func scanLockHeldRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) LockHeld(ctx context.Context, keys string, held sqlgen.Query, tenantID int64, perKey int64) (string, error) {
+	var zero string
+	p := paramsLockHeld{
+		Keys:     keys,
+		Held:     held,
+		TenantID: tenantID,
+		PerKey:   perKey,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockHeldKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandLockHeldParams(argBuf, sqlDialect, p); err != nil {
+		return zero, err
+	}
+	_ = colMask
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Held
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descLockHeld.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descLockHeld, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanLockHeldRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) LockHeld(keys sqlgen.Arg[string], held sqlgen.Query, tenantID int64, perKey int64) *sqlgen.RowFuture[string] {
+	p := paramsLockHeld{
+		Held:     held,
+		TenantID: tenantID,
+		PerKey:   perKey,
+	}
+	vk, colMask, flagMask, approxArgs := computeLockHeldKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandLockHeldPipelineParams(argBuf, sqlDialect, p, pl.p, keys)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Held
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descLockHeld.StmtID, descLockHeld, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanLockHeldRow(rs, dst, colMask) },
+	)
+	pl.p.BindForwarded()
+	return (*sqlgen.RowFuture[string])(fut)
+}
+
 type paramsConfirm struct {
 	TenantID int64
 	Picked   string
