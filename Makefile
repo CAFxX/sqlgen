@@ -30,9 +30,11 @@ shard_regex = go run ./internal/testshard plan -dir internal/integration -durati
 # uses pgx's stdlib driver: the same suite then checks sqlgen's sequential calls run in-band (test-postgres18 runs both).
 PG_POOL ?=
 
-# t.Parallel width of the engine suites. YugabyteDB gets fewer: every backend costs memory of its own, and the
+# t.Parallel width of the engine suites: 8 per engine of ENGINES, as a test runs its engines one after the other.
+# With YugabyteDB among them (as when ENGINES is empty: all of them) 4: every backend costs memory of its own, and the
 # server's get killed at the compose stack's 4 GiB limit.
-PARALLEL ?= $(if $(filter yugabyte,$(or $(subst $(comma), ,$(ENGINES)),yugabyte)),4,8)
+engine_words = $(subst $(comma), ,$(ENGINES))
+PARALLEL ?= $(if $(filter yugabyte,$(or $(engine_words),yugabyte)),4,$(shell echo $$((8 * $(words $(engine_words))))))
 
 comma := ,
 ENV := . scripts/engines-env.sh &&
@@ -41,7 +43,7 @@ ENV := . scripts/engines-env.sh &&
 FUZZTIME ?= 3m
 BENCHTIME ?= 100ms
 
-.PHONY: all test test-cover test-race check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-marketplace-app test-marketplace-slow test-marketplace-rest marketplace-packages test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-integration-pgxwire test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
+.PHONY: all test test-cover test-race test-race-hermetic check gen api fuzz bench-smoke test-fuzz-sqlite-full test-fuzz-sqlite-race test-fuzz-sqlite-random test-integration-random test-marketplace test-marketplace-app test-marketplace-slow test-marketplace-rest marketplace-packages test-postgres18 marketplace-build engines-up engines-build engines-down test-engines test-integration test-integration-pgxwire test-pgxwire test-pgxwire-engine test-mysqlwire test-mysqlwire-engine test-wire-hermetic test-fuzz-sqlite bench-engines test-verify verify
 
 all: check test
 
@@ -56,6 +58,13 @@ test-cover:
 
 test-race:
 	go test -race -count=1 ./...
+
+# CI's race job: every hermetic suite under the race detector, at once on one machine (the SQLite ones are mostly
+# single-goroutine loops, which alone leave most cores idle): the root module's, the wire drivers', sqlgen-verify's and
+# every configuration verified against SQLite, and the SQLite differential fuzz. A failing suite does not stop the
+# others; make names each one at the end.
+test-race-hermetic:
+	+$(MAKE) --no-print-directory -k -j4 --output-sync=target test-race test-wire-hermetic verify test-fuzz-sqlite-race ENGINES=sqlite
 
 # Native Go fuzzing, FUZZTIME per target of scripts/fuzz-targets.txt (.github/workflows/fuzz.yml runs it nightly).
 fuzz:
@@ -111,19 +120,18 @@ test-marketplace-app test-marketplace-slow test-marketplace-rest: test-marketpla
 # Every suite that runs against PostgreSQL 18 (the engine suites and the marketplace's), in the groups that CI runs as
 # the jobs engines-postgres18-<group> (one runner and one server each; the groups are balanced by their duration), and
 # `make test-postgres18` runs all of them at once on one server. A failing suite does not stop the others; make names
-# each one at the end.
-pg18_integration = test-integration
-pg18_integration-pgxwire = test-integration-pgxwire
-pg18_drivers = test-verify test-pgxwire
+# each one at the end. integration: the integration suite on both pools; rest: sqlgen-verify's and pgxwire's own tests
+# and the marketplace's other packages.
+pg18_integration = test-integration test-integration-pgxwire
 pg18_marketplace-app = test-marketplace-app
 pg18_marketplace-slow = test-marketplace-slow
-pg18_marketplace-rest = test-marketplace-rest
+pg18_rest = test-marketplace-rest test-verify test-pgxwire
 pg18 = +$(MAKE) --no-print-directory -k -j4 --output-sync=target ENGINES=postgres18
 
 test-postgres18:
 	$(pg18) $(foreach g,$(pg18_groups),$(pg18_$(g)))
 
-pg18_groups = integration integration-pgxwire drivers marketplace-app marketplace-slow marketplace-rest
+pg18_groups = integration marketplace-app marketplace-slow rest
 pg18_targets = $(addprefix test-postgres18-,$(pg18_groups))
 .PHONY: $(pg18_targets)
 $(pg18_targets): test-postgres18-%:
