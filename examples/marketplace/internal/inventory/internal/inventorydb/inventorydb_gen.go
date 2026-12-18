@@ -306,12 +306,12 @@ func (q *Queries) EnsureItems(ctx context.Context, tenantID int64, lines []Recei
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("inventorydb.EnsureItems", "Lines")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 3) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 1, 3) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "EnsureItems",
 			Package:   "inventorydb",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 3),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 1, 3),
 			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
@@ -319,7 +319,7 @@ func (q *Queries) EnsureItems(ctx context.Context, tenantID int64, lines []Recei
 		TenantID: tenantID,
 		Lines:    lines,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 3)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 1, 3)
 	var sortedIdx *[]int
 	if !isReceiptLineSorted(lines) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
@@ -3135,7 +3135,7 @@ func (q *Queries) StockOfSeq(ctx context.Context, availability sqlgen.Query, var
 			yield(zero, err)
 			return
 		}
-		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 			padLimit = 0
 			vk, _, _, _ = computeStockOfKey(p, padLimit)
 			*argBuf = (*argBuf)[:0]
@@ -3189,7 +3189,7 @@ func (pl *Pipeline) StockOf(availability sqlgen.Query, variantIDs []int64, selec
 	vk, colMask, flagMask, approxArgs := computeStockOfKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandStockOfParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeStockOfKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]

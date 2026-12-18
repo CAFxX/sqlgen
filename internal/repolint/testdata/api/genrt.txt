@@ -126,7 +126,7 @@ func (c *IfChain[P]) Taken(i int) bool
 func (c *StmtCache) Close() error
 func (c *StmtCache) Exec(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (res sql.Result, err error)
 func (c *StmtCache) LookupState(key VariantKey, sqlStr string) EntryState
-func (c *StmtCache) MaxRowsPerBatch(dialect Dialect, scalarCount, tupleFields int) int
+func (c *StmtCache) MaxRowsPerBatch(engine Engine, scalarCount, tupleFields int) int
 func (c *StmtCache) PlanBatchChunk(stmtID uint32, colMask, flagMask uint64, remainingRows, maxRowsPerStmt int, isFirstChunk bool) int
 func (c *StmtCache) Query(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (_ *sql.Rows, call Call, err error)
 func (c *StmtCache) QueryRow(ctx context.Context, db *sql.DB, txCache *TxStmtCache, usePrepared bool, key VariantKey, stmtID uint32, shapeTag uint64, batchSize int, fastSlot *atomic.Pointer[ManagedStmt], dialect Dialect, desc *QueryDescriptor, in *RenderInput, args ...any) (_ *sql.Row, call Call, err error)
@@ -295,7 +295,7 @@ func OrCols[T ~uint64](cols []T) T
 func PackOrder[T ~uint8](numCols int, terms ...T) Order
 func PadArgs(args *[]any, n, limit int)
 func PadLen(n, limit int) int
-func PastParamLimit(dialect Dialect, args int) bool
+func PastParamLimit(engine Engine, args int) bool
 func PrepareHint(ctx context.Context) (prepare int, ok bool)
 func QueryChunk[T any](r *ChunkRun, out *[]T, vk VariantKey, size int, in RenderInput, args *[]any, scan func(rs RowScanner, dst *T, colMask, flagMask uint64) error) error
 func QuerySQL(q Query, dialect Dialect) string

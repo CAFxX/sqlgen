@@ -739,16 +739,16 @@ func (q *Queries) Move(ctx context.Context, p MoveParams) (sql.Result, error) {
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("paymentsdb.Move", "From")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 8, 1) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 8, 1) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "Move",
 			Package:   "paymentsdb",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 8, 1),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 8, 1),
 			Reason:    "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 		}
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 8, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 8, 1)
 	_, colMask, flagMask, _ := computeMoveKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descMove.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -789,7 +789,7 @@ func (pl *Pipeline) Move(p MoveParams) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeMoveKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandMoveParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeMoveKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]

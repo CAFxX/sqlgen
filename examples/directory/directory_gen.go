@@ -481,7 +481,7 @@ func (q *Queries) SearchMembersSeq(ctx context.Context, orgID int64, after Searc
 			yield(zero, err)
 			return
 		}
-		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 			padLimit = 0
 			vk, _, _, _ = computeSearchMembersKey(p, padLimit)
 			*argBuf = (*argBuf)[:0]
@@ -540,7 +540,7 @@ func (pl *Pipeline) SearchMembers(orgID int64, after SearchMembersSeek, sort Sea
 	if expandErr == nil {
 		expandErr = expandSearchMembersParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeSearchMembersKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]

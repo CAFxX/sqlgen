@@ -199,7 +199,7 @@ func TestBatchOverTheLimitChunksInOneTransaction(t *testing.T) {
 	ctx := context.Background()
 	// 40 parameters / 4 columns = 10 rows per statement for InsertQuadBatch.
 	q, tr := setupTraceDB(t, sqlgen.WithMaxBatchParams(40))
-	maxRows := q.cache.MaxRowsPerBatch(genrt.DialectQuestion, 0, 4)
+	maxRows := q.cache.MaxRowsPerBatch(genrt.EngineSQLite, 0, 4)
 	if maxRows != 10 {
 		t.Fatalf("test setup: max rows per statement = %d, want 10", maxRows)
 	}
@@ -439,7 +439,7 @@ func TestNonDecomposableStatementIsNeverChunked(t *testing.T) {
 func TestPipelineOperationOverTheLimitFailsBeforeSending(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The limit is the wire's (32766 placeholders on SQLite), not the WithMaxBatchParams chunk size.
+	// The limit is the engine's (SQLite's 32766 placeholders), not the WithMaxBatchParams chunk size.
 	small, trs := setupTraceDB(t, sqlgen.WithMaxBatchParams(10))
 	ids := make([]int64, 32767)
 	rows := make([]BatchUserInput, 10923) // 3 fields: at most 10922 rows per statement

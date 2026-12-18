@@ -1136,7 +1136,7 @@ func (q *Queries) DropItems(ctx context.Context, p DropItemsParams) (sql.Result,
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("a.DropItems", "IDs")
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 1, 1)
 	elems := p.IDs
 	if totalRows > maxRows {
 		elems = genrt.DistinctElems(elems)
@@ -1182,7 +1182,7 @@ func (pl *Pipeline) DropItems(p DropItemsParams) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeDropItemsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandDropItemsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeDropItemsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]

@@ -20,7 +20,7 @@ const (
 	defaultMaxPartialBytes  = 16 << 20 // 16 MB
 	defaultPromoteThreshold = 2
 	defaultMaxBatchParams   = 16384
-	maxRowsPerChunk         = 65535 // the largest wire limit of any placeholder style ($N): one row per parameter
+	maxRowsPerChunk         = maxPlaceholders // the largest parameter limit of any engine: one row per parameter
 	inexactKeyBit           = uint64(1) << 63
 )
 
@@ -687,7 +687,7 @@ func (e *invalidArgumentError) Unwrap() error { return e.kind }
 // returned before anything is sent: the method of a non-decomposable one-collection statement (one whose
 // result is not the concatenation of the results of its chunks) when its collection holds more items than
 // one statement may carry (Limit, see WithMaxBatchParams), and any call or pipeline operation whose bound
-// parameters pass the wire's limit (Params). errors.Is(err, ErrCollectionTooLarge) is true for it.
+// parameters pass the engine's limit (Params). errors.Is(err, ErrCollectionTooLarge) is true for it.
 type CollectionTooLargeError struct {
 	Statement    string
 	Package      string // the name of the generated package that owns the statement
@@ -700,7 +700,7 @@ type CollectionTooLargeError struct {
 	Pipeline bool
 	// Params is set when Items and Limit count bound parameters, not the items of one collection: the
 	// statement's arguments (all its collections' elements, its scalars, a composed query's and, in a
-	// pipeline, its conditions') passed the wire's parameter limit (65535 for $N, 32766 for ?).
+	// pipeline, its conditions') passed the engine's parameter limit (65535; SQLite's 32766).
 	Params bool
 }
 
@@ -709,7 +709,7 @@ func (e *CollectionTooLargeError) Error() string {
 		" items exceeds the single-statement limit of " + strconv.Itoa(e.Limit) + " items"
 	if e.Params {
 		msg = "sqlgen: statement " + strconv.Quote(qualify(e.Package, e.Statement)) + ": its " + strconv.Itoa(e.Items) +
-			" bound parameters exceed the wire's limit of " + strconv.Itoa(e.Limit) + " for one statement"
+			" bound parameters exceed the engine's limit of " + strconv.Itoa(e.Limit) + " for one statement"
 	}
 	switch {
 	case e.Reason != "":

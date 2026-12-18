@@ -236,7 +236,7 @@ func TestPaddedListsMatchExactLists(t *testing.T) {
 	}
 }
 
-// Padding never takes a statement past the parameter limit of the wire (32766 for ?): a statement that cannot
+// Padding never takes a statement past the engine's parameter limit (SQLite's 32766): a statement that cannot
 // bound its parameters (two lists) sends its lists as they are when padded ones would not fit, through the method
 // and the pipeline alike. Padded, 32000 + 600 ids would be 32000 + 1024.
 func TestPaddingStaysWithinTheParameterLimit(t *testing.T) {

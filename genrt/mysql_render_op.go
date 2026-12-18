@@ -251,9 +251,6 @@ type opStatement struct {
 	wcCols  []int
 }
 
-// mysqlMaxPlaceholders is the most placeholders a prepared statement may have (MySQL, MariaDB and TiDB).
-const mysqlMaxPlaceholders = 65535
-
 // statement writes operation i's statement, ';' included. A hot operation (PipelineOp.Prepare) runs as a
 // statement prepared on the connection, when the batch has a preparer that has room for it: its text, with a
 // placeholder for every value, is prepared under the name the preparer gives (PREPARE, unless the connection
@@ -340,7 +337,7 @@ func (r *mysqlBatchRender) writeStatement(w *strings.Builder, i int, op *Pipelin
 // through @sqlgen_a<k> (k: the placeholder's position), forwarded values through their own variables.
 func (r *mysqlBatchRender) named(i int, op *PipelineOp) bool {
 	text, bind := r.sb.String(), r.st.bind
-	if len(bind) > mysqlMaxPlaceholders || !r.o.Flavor.plainQuotable(text) {
+	if len(bind) > maxPlaceholders || !r.o.Flavor.plainQuotable(text) {
 		return false
 	}
 	name, prepare, ok := r.o.Preparer.Plan(i, text, op.Prepare)

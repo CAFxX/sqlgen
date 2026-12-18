@@ -26,21 +26,25 @@ func (c *StmtCache) batchParamLimit() int {
 	return c.maxBatchParams
 }
 
-// wireParamLimit is the most placeholders one statement may carry in dialect: PostgreSQL's 65535 for $N, and
-// SQLite's 32766 for ? (MySQL, MariaDB and TiDB take 65535, but one limit per dialect keeps the chunks and the
-// refusals of a statement the same on every engine of its dialect).
-func wireParamLimit(dialect Dialect) int {
-	if dialect == DialectQuestion {
+// maxPlaceholders is the most placeholders one statement may carry on every engine but SQLite: the 16-bit
+// parameter count of PostgreSQL's protocol (CockroachDB's too) and of MySQL's prepared statements (MariaDB's
+// and TiDB's too).
+const maxPlaceholders = 65535
+
+// paramLimit is the most parameters one statement may bind on e: maxPlaceholders, but SQLite's 32766
+// (SQLITE_MAX_VARIABLE_NUMBER). The zero Engine of a descriptor built by hand takes maxPlaceholders.
+func (e Engine) paramLimit() int {
+	if e == EngineSQLite {
 		return 32766
 	}
-	return 65535
+	return maxPlaceholders
 }
 
 // PadListLimit is the longest an IN list is padded to (PadLen) wherever the generated code does not bound the
 // statement's parameter count: every statement but a batch one (one collection at the top level of a kind: exec or
 // kind: many statement without Order, Seek or composed queries), every Pipeline method (a pipeline condition adds
 // parameters) and every composed query. Such a list gains fewer than PadListLimit/2 parameters, and a method or
-// Pipeline method whose padded arguments pass the wire's limit (PastParamLimit) sends its lists unpadded instead.
+// Pipeline method whose padded arguments pass the engine's limit (PastParamLimit) sends its lists unpadded instead.
 // The method of a batch statement pads up to its chunk's row limit, which bounds it exactly.
 const PadListLimit = 1024
 
@@ -56,21 +60,21 @@ func PadLen(n, limit int) int {
 	return min(1<<bits.Len(uint(n-1)), limit)
 }
 
-// PastParamLimit reports whether a statement of args arguments passes the parameter limit of dialect's wire. A
-// statement whose lists were padded to PadListLimit and that passes it is made again with its lists as they are
-// (a limit of 0), so padding never fails a statement that fits without it.
-func PastParamLimit(dialect Dialect, args int) bool { return args > wireParamLimit(dialect) }
+// PastParamLimit reports whether a statement of args arguments passes engine's parameter limit. A statement
+// whose lists were padded to PadListLimit and that passes it is made again with its lists as they are (a limit
+// of 0), so padding never fails a statement that fits without it.
+func PastParamLimit(engine Engine, args int) bool { return args > engine.paramLimit() }
 
 // checkParamLimit returns the *CollectionTooLargeError of a statement of desc that binds n parameters when n
-// passes the parameter limit of dialect's wire, and nil otherwise. Every path runs it before sending anything
+// passes engine's parameter limit, and nil otherwise. Every path runs it before sending anything
 // (StmtCache.Query, QueryRow and Exec; a pipeline's flush, its conditions' parameters counted), so a
 // statement too large for one statement fails alike on every driver and path, never with the error of
 // whichever driver it reached. The methods of a chunked statement stay within it by construction.
-func checkParamLimit(desc *QueryDescriptor, dialect Dialect, n int, pipeline bool) error {
-	if !PastParamLimit(dialect, n) {
+func checkParamLimit(desc *QueryDescriptor, engine Engine, n int, pipeline bool) error {
+	if !PastParamLimit(engine, n) {
 		return nil
 	}
-	return &CollectionTooLargeError{Statement: desc.Name, Package: desc.Package, Items: n, Limit: wireParamLimit(dialect), Params: true,
+	return &CollectionTooLargeError{Statement: desc.Name, Package: desc.Package, Items: n, Limit: engine.paramLimit(), Params: true,
 		Reason: desc.NotChunked, Pipeline: pipeline}
 }
 
@@ -86,10 +90,10 @@ func PadArgs(args *[]any, n, limit int) {
 	}
 }
 
-// MaxRowsPerBatch computes the maximum rows per statement given dialect wire limits,
+// MaxRowsPerBatch computes the maximum rows per statement given engine's parameter limit,
 // WithMaxBatchParams, scalar parameter count S, and tuple arity F.
-func (c *StmtCache) MaxRowsPerBatch(dialect Dialect, scalarCount, tupleFields int) int {
-	wireLimit := wireParamLimit(dialect)
+func (c *StmtCache) MaxRowsPerBatch(engine Engine, scalarCount, tupleFields int) int {
+	wireLimit := engine.paramLimit()
 	budget := c.batchParamLimit()
 	if budget > wireLimit {
 		budget = wireLimit
@@ -154,7 +158,7 @@ func (c *StmtCache) recordPreparedBatchSize(stmtID uint32, shapeTag uint64, batc
 
 // PlanBatchChunk selects the next chunk size for a collection-slice statement.
 //
-// A collection that fits one statement under the wire limit (remainingRows <= maxRowsPerStmt, and at most
+// A collection that fits one statement under the engine's limit (remainingRows <= maxRowsPerStmt, and at most
 // maxRowsPerChunk) is always planned as ONE chunk of exactly remainingRows rows, whether the size is new or
 // recurring: one round trip, statement-level atomicity, no implicit transaction. A larger collection is planned
 // as full-limit chunks (a single, bounded statement shape) followed by the remainder as one exact chunk.

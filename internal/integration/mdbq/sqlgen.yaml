@@ -354,7 +354,7 @@ statements:
     kind: one
     sql: SELECT COUNT(*) AS n:int64 FROM sg_items WHERE org_id = :org_id:int64
 
-  # ---- statements no method chunks: past the wire's parameter limit they fail alike on every path ----
+  # ---- statements no method chunks: past the engine's parameter limit they fail alike on every path ----
   - name: CountByTwoLists
     kind: one
     sql: SELECT COUNT(*) AS n:int64 FROM sg_items WHERE id IN (:ids:[]int64) OR org_id IN (:orgs:[]int64) OR score = :score:int64

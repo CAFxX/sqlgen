@@ -1081,7 +1081,7 @@ func TestPropertyBatchChunkDecompositionConservation(t *testing.T) {
 		flagMask := uint64(0x01)
 		scalarParams := rng.IntN(10)
 		fieldsPerRow := rng.IntN(6) + 1
-		maxRows := cache.MaxRowsPerBatch(DialectQuestion, scalarParams, fieldsPerRow)
+		maxRows := cache.MaxRowsPerBatch(EngineSQLite, scalarParams, fieldsPerRow)
 
 		// Randomly promote 1..5 heavy-hitter chunk sizes (they must not influence the plan)
 		shapeTag := ComputeBatchShapeTag(colMask, flagMask)
@@ -1929,8 +1929,8 @@ func TestPipelineWirePipelinerAndSequentialCoverage(t *testing.T) {
 	if sqliteCache.batchParamLimit() != 1024 || (*StmtCache)(nil).batchParamLimit() != defaultMaxBatchParams {
 		t.Fatalf("unexpected batchParamLimit")
 	}
-	_ = sqliteCache.MaxRowsPerBatch(DialectDollar, 0, 0)
-	_ = sqliteCache.MaxRowsPerBatch(DialectQuestion, 40000, 1)
+	_ = sqliteCache.MaxRowsPerBatch(EnginePostgres, 0, 0)
+	_ = sqliteCache.MaxRowsPerBatch(EngineSQLite, 40000, 1)
 	_ = (*StmtCache)(nil).PlanBatchChunk(1, 0, 0, 0, 100, true)
 	_ = (*StmtCache)(nil).PlanBatchChunk(1, 0, 0, 50, 100, true)
 	_ = (*StmtCache)(nil).LookupState(vk, "")

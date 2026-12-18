@@ -1705,7 +1705,7 @@ func (q *Queries) PublishListingsSeq(ctx context.Context, tenantID int64, ids []
 			yield(zero, err)
 			return
 		}
-		if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 			padLimit = 0
 			vk, _, _, _ = computePublishListingsKey(p, padLimit)
 			*argBuf = (*argBuf)[:0]
@@ -1770,7 +1770,7 @@ func (pl *Pipeline) PublishListings(tenantID int64, ids []int64, variants sqlgen
 	vk, colMask, flagMask, approxArgs := computePublishListingsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandPublishListingsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computePublishListingsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]

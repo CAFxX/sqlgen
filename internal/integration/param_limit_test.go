@@ -1,9 +1,10 @@
 package integration
 
-// A statement whose bound parameters pass the wire's limit (65,535 for $N, 32,766 for ?) fails with a
-// *sqlgen.CollectionTooLargeError before anything is sent, on every driver and path: the database/sql driver,
-// pgxwire and mysqlwire, each sequential and pipelined, a pipeline's condition parameters counted. At the
-// limit it runs, and so does the next call on the same pool.
+// A statement whose bound parameters pass the engine's limit (65,535 on every server engine: PostgreSQL,
+// CockroachDB, MySQL, MariaDB and TiDB) fails with a *sqlgen.CollectionTooLargeError before anything is sent,
+// on every driver and path: the database/sql driver, pgxwire and mysqlwire, each sequential and pipelined, a
+// pipeline's condition parameters counted. At the limit it runs, and so does the next call on the same pool,
+// also when padding its lists would pass the limit (they are then sent as they are).
 
 import (
 	"context"
@@ -12,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/CAFxX/sqlgen"
-	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/internal/integration/myq"
 	"github.com/CAFxX/sqlgen/internal/integration/pgq"
 )
@@ -23,6 +23,7 @@ type paramLimitAPI struct {
 	one      func(ctx context.Context, ids []int64) error       // CountByIDs
 	pipeTwo  func(ctx context.Context, ids, orgs []int64, tx bool) error
 	pipeCond func(ctx context.Context, ids []int64) error // ItemsByIDs and a condition of one parameter
+	stats    func() sqlgen.CacheStats
 }
 
 func pgParamLimitAPI(q *pgq.Queries) paramLimitAPI {
@@ -47,6 +48,7 @@ func pgParamLimitAPI(q *pgq.Queries) paramLimitAPI {
 			p.If(pgq.ItemsByIDsWhere(f).ScoreAtLeast(1), func(p *pgq.Pipeline) { p.CountOrgItems(1) })
 			return p.Flush()
 		},
+		stats: q.CacheStats,
 	}
 }
 
@@ -72,18 +74,16 @@ func myParamLimitAPI(q *myq.Queries) paramLimitAPI {
 			p.If(myq.ItemsByIDsWhere(f).ScoreAtLeast(1), func(p *myq.Pipeline) { p.CountOrgItems(1) })
 			return p.Flush()
 		},
+		stats: q.CacheStats,
 	}
 }
 
-func TestRealEngineParamLimitIsUniform(t *testing.T) {
+func TestRealEngineParamLimit(t *testing.T) {
 	t.Parallel()
 	forEachEngine(t, func(t *testing.T, e engine, db *sql.DB) {
 		setupItems(t, db)
 		ctx := ctxT(t)
-		limit := 65535
-		if e.dialect == genrt.DialectQuestion {
-			limit = 32766
-		}
+		const limit = 65535 // the server's own: 65536 placeholders fail on each engine
 		seq := func(n int) []int64 {
 			s := make([]int64, n)
 			for i := range s {
@@ -137,11 +137,45 @@ func TestRealEngineParamLimitIsUniform(t *testing.T) {
 				"pipeline":             api.pipeTwo(ctx, seq(limit-2), seq(1), false),
 				"PipelineTx":           api.pipeTwo(ctx, seq(limit-2), seq(1), true),
 				"pipeline's condition": api.pipeCond(ctx, seq(limit-1)),
+				// 513 orgs padded to 1024 would pass the limit by 511
+				"two lists, padding past the limit": api.two(ctx, seq(limit-1-513), seq(513)),
+				"pipeline, padding past the limit":  api.pipeTwo(ctx, seq(limit-1-513), seq(513), false),
 			}
 			for name, err := range at {
 				if err != nil {
 					t.Errorf("%s, %s at the limit: %v", path, name, err)
 				}
+			}
+			if e.isPG() {
+				continue // the text of limit $N placeholders exceeds the cache's 256 KB per statement: never prepared
+			}
+			// Hot at the limit (MySQL family), the statement's method still runs, and the cache counts it a
+			// prepared hit each call: the driver runs it as a *sql.Stmt the server prepared with limit
+			// placeholders; mysqlwire prepares it in-band or, when the server refuses, sends it as text.
+			hot := false
+			for i := 0; i < 4 && !hot; i++ {
+				before := api.stats().PreparedHits
+				if err := api.two(ctx, seq(limit-2), seq(1)); err != nil {
+					t.Fatalf("%s, hot method at the limit: %v", path, err)
+				}
+				hot = api.stats().PreparedHits-before == 1
+			}
+			if !hot {
+				t.Errorf("%s: the method at the limit never ran prepared: %+v", path, api.stats())
+			}
+		}
+		if e.isPG() {
+			return
+		}
+		// Hot at the limit, a pipeline on mysqlwire still runs (on a fresh cache both operations turn hot on
+		// their second use). Whether the connection prepares the operation at the limit or sends it as text
+		// is mysqlwire's choice: MySQL 8.4 overruns its thread stack on a SET of ~30,000 session variables.
+		q := myq.New(wireDB)
+		t.Cleanup(func() { _ = q.Close() })
+		fresh := myParamLimitAPI(q)
+		for i := range 3 {
+			if err := fresh.pipeTwo(ctx, seq(limit-2), seq(1), false); err != nil {
+				t.Fatalf("mysqlwire, pipeline %d at the limit: %v", i, err)
 			}
 		}
 	})

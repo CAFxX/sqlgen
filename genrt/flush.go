@@ -199,7 +199,7 @@ func (p *Pipeline) runOps() error {
 }
 
 // checkParamLimits fails the pipeline, before anything is sent, with the *CollectionTooLargeError of the first
-// operation whose arguments, with its conditions' (ColPreds), pass the wire's parameter limit. The count is
+// operation whose arguments, with its conditions' (ColPreds), pass the engine's parameter limit. The count is
 // the same on every path (the wire and the sequential ones, PostgreSQL and MySQL flavors), so a pipeline is
 // refused or run alike everywhere; a pipeline operation is never chunked.
 func (p *Pipeline) checkParamLimits() error {
@@ -209,7 +209,7 @@ func (p *Pipeline) checkParamLimits() error {
 		for _, cp := range op.Input.ColPreds {
 			n += len(cp.Args)
 		}
-		if err := checkParamLimit(op.Desc, p.dialect, n, true); err != nil {
+		if err := checkParamLimit(op.Desc, p.engine, n, true); err != nil {
 			return err
 		}
 	}

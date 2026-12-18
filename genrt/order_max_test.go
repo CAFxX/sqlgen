@@ -125,21 +125,17 @@ func TestMaxRowsPerBatchDefaultsAndWireLimits(t *testing.T) {
 	t.Parallel()
 	c := NewStmtCache()
 	defer func() { _ = c.Close() }()
-	// Default budget (defaultMaxBatchParams) binds on both placeholder styles.
-	if got := c.MaxRowsPerBatch(DialectDollar, 0, 2); got != defaultMaxBatchParams/2 {
-		t.Errorf("dollar default = %d", got)
-	}
-	if got := c.MaxRowsPerBatch(DialectQuestion, 0, 2); got != defaultMaxBatchParams/2 {
-		t.Errorf("question default = %d", got)
-	}
-	// A larger budget is clamped to the wire limit of the placeholder style.
+	// The default budget (defaultMaxBatchParams) binds on every engine, and a larger one is clamped to the
+	// engine's parameter limit.
 	big := NewStmtCache(WithMaxBatchParams(1 << 20))
 	defer func() { _ = big.Close() }()
-	if got := big.MaxRowsPerBatch(DialectDollar, 0, 2); got != 65535/2 {
-		t.Errorf("dollar clamped = %d, want %d", got, 65535/2)
-	}
-	if got := big.MaxRowsPerBatch(DialectQuestion, 0, 2); got != 32766/2 {
-		t.Errorf("question clamped = %d, want %d", got, 32766/2)
+	for engine, limit := range engineParamLimits {
+		if got := c.MaxRowsPerBatch(engine, 0, 2); got != defaultMaxBatchParams/2 {
+			t.Errorf("%v default = %d, want %d", engine, got, defaultMaxBatchParams/2)
+		}
+		if got := big.MaxRowsPerBatch(engine, 0, 2); got != limit/2 {
+			t.Errorf("%v clamped = %d, want %d", engine, got, limit/2)
+		}
 	}
 }
 

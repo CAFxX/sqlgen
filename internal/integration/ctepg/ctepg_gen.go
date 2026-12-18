@@ -929,19 +929,19 @@ func (q *Queries) DeleteIDs(ctx context.Context, ids []int64) (sql.Result, error
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("ctepg.DeleteIDs", "IDs")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 1) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 1) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "DeleteIDs",
 			Package:   "ctepg",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 1),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 1),
 			Reason:    "the collection is not a conjunct of the WHERE clause",
 		}
 	}
 	p := paramsDeleteIDs{
 		IDs: ids,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 	_, colMask, flagMask, _ := computeDeleteIDsKey(p, maxRows)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descDeleteIDs.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -985,7 +985,7 @@ func (pl *Pipeline) DeleteIDs(ids []int64) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeDeleteIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteIDsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeDeleteIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -1089,19 +1089,19 @@ func scanInsRowsRow(scanner interface{ Scan(...any) error }, dst *IDRow, colMask
 
 func (q *Queries) InsRows(ctx context.Context, rows []NewA) ([]IDRow, error) {
 	totalRows := len(rows)
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 2) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "InsRows",
 			Package:   "ctepg",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 2),
 			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
 	p := paramsInsRows{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 	_, colMask, flagMask, _ := computeInsRowsKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descInsRows.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -1136,12 +1136,12 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 			yield(zero, genrt.EmptySliceError("ctepg.InsRows", "Rows"))
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
+		if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 2) {
 			yield(zero, &sqlgen.CollectionTooLargeError{
 				Statement: "InsRows",
 				Package:   "ctepg",
 				Items:     totalRows,
-				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+				Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 2),
 				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
@@ -1149,7 +1149,7 @@ func (q *Queries) InsRowsSeq(ctx context.Context, rows []NewA) iter.Seq2[IDRow, 
 		p := paramsInsRows{
 			Rows: rows,
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 		_, colMask, flagMask, _ := computeInsRowsKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descInsRows.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1488,12 +1488,12 @@ func scanInsOrderedRow(scanner interface{ Scan(...any) error }, dst *KeyRow, col
 
 func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...InsOrderedCols) ([]KeyRow, error) {
 	totalRows := len(rows)
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 2) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "InsOrdered",
 			Package:   "ctepg",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 2),
 			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
@@ -1504,7 +1504,7 @@ func (q *Queries) InsOrdered(ctx context.Context, rows []NewA, selectCols ...Ins
 	if err := genrt.CheckCols("ctepg.InsOrdered", uint64(p.SelectCols), uint64(InsOrderedColsAll)); err != nil {
 		return nil, err
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 	_, colMask, flagMask, _ := computeInsOrderedKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descInsOrdered.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -1539,12 +1539,12 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 			yield(zero, genrt.EmptySliceError("ctepg.InsOrdered", "Rows"))
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
+		if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 2) {
 			yield(zero, &sqlgen.CollectionTooLargeError{
 				Statement: "InsOrdered",
 				Package:   "ctepg",
 				Items:     totalRows,
-				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+				Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 2),
 				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
@@ -1557,7 +1557,7 @@ func (q *Queries) InsOrderedSeq(ctx context.Context, rows []NewA, selectCols ...
 			yield(zero, err)
 			return
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 		_, colMask, flagMask, _ := computeInsOrderedKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descInsOrdered.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1765,16 +1765,16 @@ func (q *Queries) InsFiltered(ctx context.Context, rows []NewA, opts ...InsFilte
 		return nil, optErr
 	}
 	totalRows := len(rows)
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 1, 2) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "InsFiltered",
 			Package:   "ctepg",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 2),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 1, 2),
 			Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 		}
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 1, 2)
 	_, colMask, flagMask, _ := computeInsFilteredKey(p)
 	firstChunk := q.cache.PlanBatchChunk(descInsFiltered.StmtID, colMask, flagMask, totalRows, maxRows, false)
 	targetQ := q
@@ -1816,17 +1816,17 @@ func (q *Queries) InsFilteredSeq(ctx context.Context, rows []NewA, opts ...InsFi
 			yield(zero, genrt.EmptySliceError("ctepg.InsFiltered", "Rows"))
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 1, 2) {
+		if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 1, 2) {
 			yield(zero, &sqlgen.CollectionTooLargeError{
 				Statement: "InsFiltered",
 				Package:   "ctepg",
 				Items:     totalRows,
-				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 1, 2),
+				Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 1, 2),
 				Reason:    "the VALUES list feeds a CTE, sub-query or derived table",
 			})
 			return
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 1, 2)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 1, 2)
 		_, colMask, flagMask, _ := computeInsFilteredKey(p)
 		shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 		firstChunk := q.cache.PlanBatchChunk(descInsFiltered.StmtID, colMask, flagMask, totalRows, maxRows, true)

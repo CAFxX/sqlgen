@@ -400,12 +400,12 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 	if totalRows == 0 {
 		return nil, genrt.EmptySliceError("inventory.GetInventoryBySKUs", "Keys")
 	}
-	if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
+	if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 2) {
 		return nil, &sqlgen.CollectionTooLargeError{
 			Statement: "GetInventoryBySKUs",
 			Package:   "inventory",
 			Items:     totalRows,
-			Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+			Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 2),
 			Reason:    "it uses ORDER BY",
 		}
 	}
@@ -416,7 +416,7 @@ func (q *Queries) GetInventoryBySKUs(ctx context.Context, keys []SKUKey, selectC
 	if err := genrt.CheckCols("inventory.GetInventoryBySKUs", uint64(p.SelectCols), uint64(GetInventoryBySKUsColsAll)); err != nil {
 		return nil, err
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 	var sortedIdx *[]int
 	if !isSKUKeySorted(keys) {
 		sortedIdx = genrt.AcquireIndices(totalRows)
@@ -480,12 +480,12 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 			yield(zero, genrt.EmptySliceError("inventory.GetInventoryBySKUs", "Keys"))
 			return
 		}
-		if totalRows > q.cache.MaxRowsPerBatch(sqlDialect, 0, 2) {
+		if totalRows > q.cache.MaxRowsPerBatch(sqlEngine, 0, 2) {
 			yield(zero, &sqlgen.CollectionTooLargeError{
 				Statement: "GetInventoryBySKUs",
 				Package:   "inventory",
 				Items:     totalRows,
-				Limit:     q.cache.MaxRowsPerBatch(sqlDialect, 0, 2),
+				Limit:     q.cache.MaxRowsPerBatch(sqlEngine, 0, 2),
 				Reason:    "it uses ORDER BY",
 			})
 			return
@@ -498,7 +498,7 @@ func (q *Queries) GetInventoryBySKUsSeq(ctx context.Context, keys []SKUKey, sele
 			yield(zero, err)
 			return
 		}
-		maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 2)
+		maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 2)
 		var sortedIdx *[]int
 		if !isSKUKeySorted(keys) {
 			sortedIdx = genrt.AcquireIndices(totalRows)
@@ -698,7 +698,7 @@ func (q *Queries) CountByTwoLists(ctx context.Context, warehouses []int64, skus 
 	if err := expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
-	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeCountByTwoListsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -735,7 +735,7 @@ func (pl *Pipeline) CountByTwoLists(warehouses []int64, skus []string) *sqlgen.R
 	vk, colMask, flagMask, approxArgs := computeCountByTwoListsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeCountByTwoListsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -847,7 +847,7 @@ func (q *Queries) CountByWarehouses(ctx context.Context, warehouses []int64) (in
 	if err := expandCountByWarehousesParams(argBuf, sqlDialect, p, padLimit); err != nil {
 		return zero, err
 	}
-	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeCountByWarehousesKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -882,7 +882,7 @@ func (pl *Pipeline) CountByWarehouses(warehouses []int64) *sqlgen.RowFuture[int6
 	vk, colMask, flagMask, approxArgs := computeCountByWarehousesKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandCountByWarehousesParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeCountByWarehousesKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
@@ -956,7 +956,7 @@ func (q *Queries) InsertOrderItems(ctx context.Context, items []NewOrderItem) (s
 	p := paramsInsertOrderItems{
 		Items: items,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 4)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 4)
 	_, colMask, flagMask, _ := computeInsertOrderItemsKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descInsertOrderItems.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1304,7 +1304,7 @@ func (q *Queries) InsertArchivedOrders(ctx context.Context, rows []ArchivedOrder
 	p := paramsInsertArchivedOrders{
 		Rows: rows,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 5)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 5)
 	_, colMask, flagMask, _ := computeInsertArchivedOrdersKey(p)
 	shapeTag := genrt.ComputeBatchShapeTag(colMask, flagMask)
 	firstChunk := q.cache.PlanBatchChunk(descInsertArchivedOrders.StmtID, colMask, flagMask, totalRows, maxRows, true)
@@ -1472,7 +1472,7 @@ func (q *Queries) DeleteFulfilledOrdersByIDs(ctx context.Context, ids []int64) (
 	p := paramsDeleteFulfilledOrdersByIDs{
 		IDs: ids,
 	}
-	maxRows := q.cache.MaxRowsPerBatch(sqlDialect, 0, 1)
+	maxRows := q.cache.MaxRowsPerBatch(sqlEngine, 0, 1)
 	elems := ids
 	if totalRows > maxRows {
 		elems = genrt.DistinctElems(elems)
@@ -1535,7 +1535,7 @@ func (pl *Pipeline) DeleteFulfilledOrdersByIDs(ids []int64) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeDeleteFulfilledOrdersByIDsKey(p, padLimit)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandDeleteFulfilledOrdersByIDsParams(argBuf, sqlDialect, p, padLimit)
-	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+	if expandErr == nil && genrt.PastParamLimit(sqlEngine, len(*argBuf)) {
 		padLimit = 0
 		vk, _, _, _ = computeDeleteFulfilledOrdersByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]

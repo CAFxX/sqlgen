@@ -16,7 +16,7 @@ statements:
       WHERE (warehouse_id, sku) IN (:keys:[]SKUKey(WarehouseID:int64 ASC, SKU:string ASC))
       ORDER BY warehouse_id ASC, sku ASC
 
-  # No method chunks these: past the wire's parameter limit they fail before anything is sent.
+  # No method chunks these: past the engine's parameter limit they fail before anything is sent.
   - name: CountByTwoLists
     kind: one
     sql: |
