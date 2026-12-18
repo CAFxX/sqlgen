@@ -1336,3 +1336,73 @@ func TestObserveCallThatPanics(t *testing.T) {
 		t.Fatalf("a call that panicked:\n%s", tr)
 	}
 }
+
+// A condition's arguments are part of the statement the Trace shows, at the placeholders of its column: on the MySQL
+// flavor's wire path (which inlines them into its batch, so the operation's own Args lack them) as on the sequential
+// path. H14.
+func TestObserveWireStatementHasTheArgumentsOfItsConditions(t *testing.T) {
+	t.Parallel()
+	// The condition column sits before the operation's arguments (a plain SELECT), or between them.
+	descs := []struct {
+		desc *QueryDescriptor
+		own  []any
+		sql  string
+		args func(cond ...any) []any
+	}{
+		{&QueryDescriptor{Name: "Get", StmtID: 2, StmtVerb: VerbSelect, Package: "obs",
+			Segments: []string{"SELECT id ", "FROM t WHERE id = ", ""},
+			Slots:    []Slot{{Kind: SlotColPreds}, {Kind: SlotScalar}}},
+			[]any{int64(1)}, "SELECT id , CASE WHEN (%s) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM t WHERE id = ?",
+			func(c ...any) []any { return append(slices.Clone(c), int64(1)) }},
+		{&QueryDescriptor{Name: "Mid", StmtID: 2, StmtVerb: VerbSelect, Package: "obs",
+			Segments: []string{"SELECT id + ", " ", "FROM t WHERE id = ", ""},
+			Slots:    []Slot{{Kind: SlotScalar}, {Kind: SlotColPreds}, {Kind: SlotScalar}}},
+			[]any{int64(7), int64(1)},
+			"SELECT id + ? , CASE WHEN (%s) THEN 1 ELSE 0 END AS _sqlgen_wc1 FROM t WHERE id = ?",
+			func(c ...any) []any { return append([]any{int64(7)}, append(slices.Clone(c), int64(1))...) }},
+	}
+	preds := []struct {
+		pred string
+		args []any
+	}{
+		{"n >= ?", []any{int64(3)}},
+		{"n BETWEEN ? AND ?", []any{int64(3), int64(9)}},
+		{"n IS NOT NULL", nil},
+	}
+	for _, d := range descs {
+		for _, pr := range preds {
+			for _, mode := range []string{"mysql wire", "prerendered wire", "sequential"} {
+				cfg := &mockDriverConfig{enableWire: mode != "sequential", rowsCols: []string{"id", "_sqlgen_wc1"},
+					rowsData: [][]driver.Value{{int64(1), int64(1)}}}
+				if mode == "mysql wire" {
+					cfg.flavor = WireFlavorMySQL
+				}
+				cfg.wireHandler = func(_ context.Context, ops []PipelineOp) error {
+					fl := &MySQLFlavor{Returning: true, Forwarding: true}
+					_, err := RenderMySQLBatch(ops, MySQLRenderOptions{Flavor: fl})
+					return err
+				}
+				e := newObsEnv(t, cfg, WithObservedArgs())
+				p := NewPipeline(context.Background(), e.db, e.cache, nil, true, EngineMySQL)
+				key := MakeVariantKey(d.desc.StmtID, 0, 0, 0)
+				f := QueueRow[int64](p, d.desc.StmtID, d.desc, RenderInput{}, key, nil, argsOf(d.own...), nil,
+					func(s RowScanner, dst *int64) error { return s.Scan(dst) })
+				ifThen(p, f.WhereCol(pr.pred, pr.args...), func(p *Pipeline) { e.queue(p, int64(3), int64(4)) })
+				if err := p.Flush(); err != nil {
+					t.Fatalf("%s %s: %v", d.desc.Name, mode, err)
+				}
+				tr := e.log.one(t)
+				if tr.Wire != (mode != "sequential") {
+					t.Fatalf("%s %s: wire %v:\n%s", d.desc.Name, mode, tr.Wire, tr)
+				}
+				st := tr.Statements[0]
+				wantSQL := strings.Replace(d.sql, "%s", pr.pred, 1)
+				if st.SQL != wantSQL || !slices.Equal(st.Args, d.args(pr.args...)) ||
+					strings.Count(st.SQL, "?") != len(st.Args) {
+					t.Fatalf("%s %s %q:\nsql  %s\nwant %s\nargs %v, want %v",
+						d.desc.Name, mode, pr.pred, st.SQL, wantSQL, st.Args, d.args(pr.args...))
+				}
+			}
+		}
+	}
+}
