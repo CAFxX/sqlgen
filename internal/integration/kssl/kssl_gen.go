@@ -1213,8 +1213,8 @@ var descKsParam = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "kssl",
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
-	SortKeys:   []string{"score", "id"},
-	Segments:   []string{"SELECT ", "\n", "FROM (SELECT b.id, abs(b.score - ", ") AS score FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id) AS d\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
+	SortKeys:   []string{"(d.score)", "(b.id)"},
+	Segments:   []string{"SELECT ", "\n", "FROM (SELECT b.id, abs(b.score - ", ") AS score FROM sg_ks_b b JOIN sg_ks_a a ON a.id = b.a_id) AS d\nJOIN sg_ks_b b ON b.id = d.id\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -1224,8 +1224,10 @@ var descKsParam = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotOrder},
 		{Kind: genrt.SlotScalar},
 	},
-	SelectColExprs: []string{"id", "score"},
+	SelectColExprs: []string{"b.id", "d.score"},
 	OrderCols:      []string{"score", "id"},
+	OrderSQL:       []string{"d.score", "b.id"},
+	SeekExprs:      []string{"d.score", "b.id"},
 })
 
 func expandKsParamParams(dst *[]any, dialect genrt.Dialect, p KsParamParams) error {
