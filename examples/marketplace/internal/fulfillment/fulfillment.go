@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -294,21 +293,21 @@ func (o Ops) WaitForLocks(wait time.Duration) {
 func (o Ops) CancelOverdue(p Pick) *sqlgen.RowFuture[string] {
 	var only *string
 	if p.Only != nil {
-		only = new(array(p.Only.Suborders))
+		only = new(platform.IDArray(p.Only.Suborders))
 	}
 	return o.pl.CancelOverdue(fulfillmentdb.CancelOverdueParams{Before: p.Before,
-		OnlySuborders: only, ExceptSuborders: array(p.Except.Suborders), TenantID: o.tenant,
-		Limit: int64(p.Limit)})
+		OnlySuborders: only, ExceptSuborders: platform.IDArray(p.Except.Suborders),
+		TenantID: o.tenant, Limit: int64(p.Limit)})
 }
 
 // ExpireOverdue queues the expiry of the returns of the pick, and returns how many it expired.
 func (o Ops) ExpireOverdue(p Pick) *sqlgen.RowFuture[int64] {
 	var only *string
 	if p.Only != nil {
-		only = new(array(p.Only.Returns))
+		only = new(platform.IDArray(p.Only.Returns))
 	}
 	return o.pl.ExpireOverdue(fulfillmentdb.ExpireOverdueParams{Before: p.Before,
-		OnlyReturns: only, ExceptReturns: array(p.Except.Returns), TenantID: o.tenant,
+		OnlyReturns: only, ExceptReturns: platform.IDArray(p.Except.Returns), TenantID: o.tenant,
 		Limit: int64(p.Limit)})
 }
 
@@ -317,18 +316,6 @@ func (o Ops) ExpireOverdue(p Pick) *sqlgen.RowFuture[int64] {
 // transaction).
 func (o Ops) Late(p Pick) *sqlgen.SliceFuture[Due] {
 	return o.pl.Late(fulfillmentdb.LateParams{Suborders: orders.Suborders(), TenantID: o.tenant,
-		Before: p.Before, ExceptSuborders: array(p.Except.Suborders), Limit: int64(p.Limit),
-		ExceptReturns: array(p.Except.Returns)})
-}
-
-// array is the text of a bigint[] of the ids.
-func array(ids []int64) string {
-	b := []byte{'{'}
-	for i, id := range ids {
-		if i > 0 {
-			b = append(b, ',')
-		}
-		b = strconv.AppendInt(b, id, 10)
-	}
-	return string(append(b, '}'))
+		Before: p.Before, ExceptSuborders: platform.IDArray(p.Except.Suborders),
+		Limit: int64(p.Limit), ExceptReturns: platform.IDArray(p.Except.Returns)})
 }

@@ -1141,7 +1141,7 @@ made, and the others are refused whole (`fulfillment.NotAllowed`).
   sweep) and forwards the ids to the refunds, releases and history of `queueCanceled`. Sweeping 10 shipments and 10
   returns of a marketplace costs 2 round trips (it cost 22). A page that fails for a row (the database refuses one
   that breaks an invariant, or it meets another transaction: a payment, stock item or order it touches stays locked
-  past `SweepLockWait` at each of `Write`'s attempts, or a deadlock its retries meet again) is read and run in halves,
+  past `RunLockWait` at each of `Write`'s attempts, or a deadlock its retries meet again) is read and run in halves,
   down to that row, which is left out for the rest of the sweep: a round trip for the read and about
   2 log2(2 page) more for each such row, on that path only (with a held row, each failing one waits its attempts
   out). A refused row is reported at Error and found again by every sweep until a person mends it; a held one at
@@ -1197,10 +1197,23 @@ requested -> received          (the seller says the units arrived: restock, refu
   ended that waited for the shipment's row. The release skips a shipment held by another transaction.
 - **Payout run** (`app.Payments.PayOut`, `PayOutAll`; a worker with a control plane makes one as it starts and every
   `PayoutEvery`, 24h): a transaction, one round trip, releases at most a page and, once a page of releases is not
-  full, takes the next page of sellers by id (a keyset over those ever owed something available, reading their
-  postings only) and opens a payout of what is available to each that has none under way, with its workflow. So a
-  run pays a seller once at most. Its number (the seller's payouts so far plus one) is read with the balance, so that
-  a run that did not see another's payout opens one of the same number, which the unique key refuses.
+  full, takes the next page of sellers by id (`ledger.Ops.Payees`: a keyset over those ever owed something available,
+  reading their postings only) and opens a payout of what is available to each that has none under way, with its
+  workflow. So a run pays a seller once at most. Its number (the seller's payouts so far plus one) is read with the
+  balance, so that a run that did not see another's payout opens one of the same number, which the unique key refuses.
+- `PayOutAll` is the runs of every marketplace with work: one round trip of the control plane lists a page of them
+  (`ledger.Control.Payable`: of the marketplaces with terms, those with money past its window and held by nothing
+  (`fulfillment.Releasable`, the release's conditions), or a seller owed something with no payout under way), and each
+  is paid out in its own scope (row-level security stays the backstop), from the instant of the list. A pass over
+  five marketplaces with nothing to pay costs that one round trip (it cost 6), and one more per marketplace with work
+  per page. A page that fails for a row (a suborder whose release, or a seller whose payout, the database refuses, or
+  one that meets another transaction past `RunLockWait`) is read and run in halves as a sweep's is (7.12), down to that
+  row, which is left out of the run and reported (`app.Finding.Seller`, and `Suborder` for a release): at Error, and
+  by every run until a person mends it, or at Warn (`ErrHeld`), and the next run takes it. A page of sellers taken
+  apart is done, and the run goes on after them, so that it opens a seller one payout at most; a page with releases is
+  taken apart for those alone, and the next page pays their sellers. A marketplace whose run fails otherwise (more
+  than 64 such rows, rows refused together and not alone, or the database unreachable or slower than a page's
+  attempt) is reported at Error (`app.ErrNotPaidOut`), as a sweep's is (`app.ErrNotSwept`).
 - A run makes at most `app.MaxRunPages` (10 000) pages of a marketplace, then fails with `app.ErrRunCapped`, which is
   logged at Error. What it released and opened is done and the next run goes on with the releases, but takes the
   sellers from the first again: those past its last page are never reached until the page is larger (the worker's is
@@ -1361,7 +1374,8 @@ client of the modules, not a shortcut around them.
   releases such a suborder.
 - **Balances** are summed from all of a seller's postings at each payout run, whose cost grows with the history; a
   kept balance waits for a measured need. A run looks at every seller ever owed something, and stops at
-  `app.MaxRunPages` pages of them (7.13).
+  `app.MaxRunPages` pages of them (7.13); the list of marketplaces with work sums the balances of each marketplace
+  it looks at, until it has a page of them.
 - **A seller whose payouts keep failing** is tried by every run, each logged at Error; there is no backoff or block.
 - **Per-tenant settings schema**: `tenants.settings` stores JSON by key; a typed registry of known keys (with defaults
   and validation) is worth adding with the first module that reads one.

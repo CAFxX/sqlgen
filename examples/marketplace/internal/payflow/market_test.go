@@ -90,6 +90,14 @@ func newMarket(t *testing.T) *market {
 	return m
 }
 
+// unexpected fails the test at any finding.
+func unexpected(t testing.TB) func(app.Finding) {
+	return func(f app.Finding) {
+		t.Helper()
+		t.Errorf("found %+v", f)
+	}
+}
+
 func get[T any](v T, err error) func(testing.TB) T {
 	return func(tb testing.TB) T {
 		tb.Helper()

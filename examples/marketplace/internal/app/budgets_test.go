@@ -176,7 +176,8 @@ var budgets = map[string]trips{
 	"Sweep: nothing to do":                                  {control: 1},
 	"Sweep: 10 shipments and 10 returns":                    {app: 1, control: 1},
 	"Sweep: what was overdue has ended":                     {control: 1},
-	"PayOutAll: 5 marketplaces":                             {app: 5, control: 1},
+	"PayOutAll: 5 marketplaces":                             {control: 1},
+	"PayOutAll: 5 marketplaces, 1 with work":                {app: 1, control: 1},
 
 	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step
 	// (of a payment, a run of attempts that ends final or waiting), and 4 to complete. A
@@ -993,10 +994,19 @@ func TestBudgetsOfPasses(t *testing.T) {
 	for range 4 {
 		m.d.NewTenant(t)
 	}
-	m.succeeds(t, "PayOutAll: 5 marketplaces", func() error {
-		_, err := m.pay.PayOutAll(ctx, m.control, 100, time.Minute, ignore)
-		return err
-	})
+	payOutAll := func(row string, want app.Run) {
+		t.Helper()
+		m.succeeds(t, row, func() error {
+			got, err := m.pay.PayOutAll(ctx, m.control, 100, time.Minute, ignore)
+			if got != want {
+				t.Errorf("%s: %+v, want %+v", row, got, want)
+			}
+			return err
+		})
+	}
+	payOutAll("PayOutAll: 5 marketplaces", app.Run{}) // the run lists those with work only
+	m.owes(t, m.seller(t, "owed-more"), 100)
+	payOutAll("PayOutAll: 5 marketplaces, 1 with work", app.Run{Opened: 1})
 }
 
 // flows is a worker on counted pools, in a database of its own.

@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/CAFxX/sqlgen"
@@ -81,15 +79,6 @@ func NewRestock(listings ...int64) (Restock, error) {
 	return Restock{sorted}, nil
 }
 
-// array is the listings as PostgreSQL writes a bigint[].
-func (r Restock) array() string {
-	elements := make([]string, len(r.listings))
-	for i, l := range r.listings {
-		elements[i] = strconv.FormatInt(l, 10)
-	}
-	return "{" + strings.Join(elements, ",") + "}"
-}
-
 // ErrKeyReused is the error of a request under a key that opened a return of other lines of the
 // suborder.
 var ErrKeyReused = errors.New("fulfillment: the idempotency key asked for another return")
@@ -117,7 +106,7 @@ func (o Ops) RequestReturn(buyer int64, suborder platform.PublicID, key orders.I
 // and the shelf is the application's (ReturnedValue, Restocked).
 func (o Ops) ReceiveReturn(seller int64, id platform.PublicID, r Restock) {
 	o.pl.ReceiveReturn(o.tenant, id, seller).AssertRows(1).Label(labelStep)
-	o.pl.MarkRestock(r.array(), o.tenant, id).
+	o.pl.MarkRestock(platform.IDArray(r.listings), o.tenant, id).
 		AssertFound().Label(labelRestock)
 }
 
@@ -167,12 +156,45 @@ func (o Ops) Return(seller int64, id platform.PublicID) ReturnReading {
 	return ReturnReading{o.pl.ReturnOf(o.tenant, id, seller)}
 }
 
-// Release queues the release of at most limit suborders whose return window had ended at before
-// (nil: now) and that have no return open and are not held for their money (held, a query with a
-// column suborder_id: payments.HeldSuborders), and returns which they are, for the statement that
-// posts their money (ledger.Ops.PostReleases). A released suborder is never returned again. It
-// needs READ COMMITTED.
-func (o Ops) Release(before *time.Time, held sqlgen.Query, limit int) sqlgen.Arg[string] {
-	locked := o.pl.LockReleasable(o.tenant, before, held, int64(limit)).Arg()
-	return o.pl.Release(o.tenant, locked, held).Arg()
+// Releases is what of the marketplace's suborders a page of a payout run releases: at most Limit
+// whose return window had ended at Before (nil: now) and that have no return open and are not held
+// for their money, the longest due first, but for those another transaction holds, which a later
+// run takes; of those named in Only, when it is not nil; and none named in Except (by the ids of
+// the suborders).
+type Releases struct {
+	Before *time.Time
+	Limit  int
+	Only   *[]int64
+	Except []int64
+}
+
+// Release queues the release of what r takes (held, a query with columns tenant_id and
+// suborder_id: payments.HeldSuborders, says what is held), and returns which suborders it
+// released, for the statement that posts their money (ledger.Ops.PostReleases). A released suborder
+// is never returned again. It needs READ COMMITTED.
+func (o Ops) Release(r Releases, held sqlgen.Query) sqlgen.Arg[string] {
+	return o.pl.Release(o.tenant, o.LockReleasable(r, held), held).Arg()
+}
+
+// LockReleasable locks what r takes, as Release does, and returns which suborders those are (as
+// the text of a bigint[]), but releases nothing: for a payout run that reads what a page that
+// failed would take (Releasing).
+func (o Ops) LockReleasable(r Releases, held sqlgen.Query) sqlgen.Arg[string] {
+	var only *string
+	if r.Only != nil {
+		only = new(platform.IDArray(*r.Only))
+	}
+	return o.pl.LockReleasable(fulfillmentdb.LockReleasableParams{TenantID: o.tenant,
+		Before: r.Before, Held: held, Limit: int64(r.Limit), OnlySuborders: only,
+		ExceptSuborders: platform.IDArray(r.Except)}).Arg()
+}
+
+// Releasing is a shipment whose money a payout run would release: of its suborder, by id and
+// public id, and its seller.
+type Releasing = fulfillmentdb.Releasing
+
+// Releasing reads the shipments of the suborders locked names (as LockReleasable says them), by
+// their suborders' ids.
+func (o Ops) Releasing(locked sqlgen.Arg[string]) *sqlgen.SliceFuture[Releasing] {
+	return o.pl.Releasing(orders.Suborders(), o.tenant, locked)
 }

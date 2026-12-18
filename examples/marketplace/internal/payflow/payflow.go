@@ -307,6 +307,10 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 	return func(f app.Finding) {
 		what := "a payment"
 		switch {
+		case f.Seller != 0 && f.Suborder != platform.PublicID{}:
+			what = "the release of a seller's money"
+		case f.Seller != 0:
+			what = "a seller's payout"
 		case f.Suborder != platform.PublicID{}:
 			what = "an overdue shipment"
 		case f.Return != platform.PublicID{}:
@@ -317,8 +321,8 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 			what = "a payout"
 		case errors.Is(f.Err, app.ErrNotSwept):
 			what = "a marketplace's sweep"
-		case f.Payment == platform.PublicID{} && f.Status == "" && f.Event == "":
-			what = "a payout run"
+		case errors.Is(f.Err, app.ErrNotPaidOut):
+			what = "a marketplace's payout run"
 		}
 		level, says := slog.LevelWarn, " is not ended"
 		if f.NeedsPerson() {
@@ -327,8 +331,8 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 		w.cfg.Logger.Log(ctx, level, "payflow: "+what+says, "tenant", f.Tenant,
 			"payment", f.Payment, "status", f.Status, "refund", f.Refund,
 			"refund_status", f.RefundStatus, "suborder", f.Suborder, "return", f.Return,
-			"payout", f.Payout, "payout_status", f.PayoutStatus, "provider", f.Provider,
-			"event", f.Event, "hand_backs", f.HandBacks, "reason", f.Err)
+			"seller", f.Seller, "payout", f.Payout, "payout_status", f.PayoutStatus,
+			"provider", f.Provider, "event", f.Event, "hand_backs", f.HandBacks, "reason", f.Err)
 	}
 }
 

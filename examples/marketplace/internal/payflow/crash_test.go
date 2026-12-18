@@ -599,7 +599,8 @@ func TestAPayoutSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 	}
 	const amount = 900
 	sellers := m.owed(t, len(runs), amount)
-	if got := get(m.pay.PayOut(ctx, m.Tenant, 3, patience))(t); got.Opened != len(runs) {
+	got := get(m.pay.PayOut(ctx, m.Tenant, 3, patience, unexpected(t)))(t)
+	if got.Opened != len(runs) {
 		t.Fatalf("the run opened %+v, want %d", got, len(runs))
 	}
 	seller := map[*run]int64{}
@@ -621,7 +622,7 @@ func TestAPayoutSurvivesAWorkerStoppedAnywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	again := get(m.pay.PayOut(ctx, m.Tenant, 100, patience))(t)
+	again := get(m.pay.PayOut(ctx, m.Tenant, 100, patience, unexpected(t)))(t)
 	failed := 0
 	for _, r := range runs {
 		sent := m.fake.Payouts(payments.Payee{Tenant: m.Tenant, Seller: seller[r]})

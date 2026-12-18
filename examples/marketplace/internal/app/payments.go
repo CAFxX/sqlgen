@@ -31,7 +31,8 @@ type Payments struct {
 	provider payments.Provider
 	secret   func(platform.TenantID) []byte
 	items    payments.ItemKey
-	runPages int // MaxRunPages, which a test lowers
+	runPages int           // MaxRunPages, which a test lowers
+	lockWait time.Duration // RunLockWait, which a test changes
 }
 
 // NewPayments returns the payments of the marketplaces on db. secret is the key each marketplace's
@@ -42,7 +43,7 @@ func NewPayments(db *platform.DB, provider payments.Provider,
 	if items.IsZero() {
 		panic("app: NewPayments without the key of the work items")
 	}
-	return &Payments{db, provider, secret, items, MaxRunPages}
+	return &Payments{db, provider, secret, items, MaxRunPages, RunLockWait}
 }
 
 // ErrUnconfirmed is the error of an answer of the provider that confirms nothing the payment can

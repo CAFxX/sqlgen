@@ -59,23 +59,45 @@ func (o Ops) PostReleases(released sqlgen.Arg[string]) *sqlgen.RowFuture[int64] 
 	return o.pl.PostReleases(released, orders.Suborders(), int64(o.tenant))
 }
 
+// Payees is which sellers a page of a payout run pays: at most Limit, by id after After (0 for
+// the first page), who were ever owed something available; of those named in Only, when it is not
+// nil; and none named in Except.
+type Payees struct {
+	After  int64
+	Limit  int
+	Only   *[]int64
+	Except []int64
+}
+
+// Payees queues the read of which sellers the page pays (as the text of a bigint[]), for
+// OpenPayouts. released is what the same transaction released, a page of at most limit: after a
+// full one there are none, for a page that follows may release more of the same sellers, and a
+// payout is of all that the run releases.
+func (o Ops) Payees(released sqlgen.Arg[string], pick Payees) *sqlgen.RowFuture[string] {
+	var only *string
+	if pick.Only != nil {
+		only = new(platform.IDArray(*pick.Only))
+	}
+	return o.pl.Payees(ledgerdb.PayeesPipelineParams{TenantID: int64(o.tenant),
+		AfterSeller: pick.After, Limit: int64(pick.Limit), Released: released,
+		OnlySellers: only, ExceptSellers: platform.IDArray(pick.Except)})
+}
+
 // Opened is what a page of a payout run came to: the instant the run began (Before), how many
 // sellers it looked at (Sellers, a full page of them when more may follow), the last of them
 // (LastSeller, which the next page goes on after) and how many payouts it opened.
 type Opened = ledgerdb.Opened
 
-// OpenPayouts queues the next page of a payout run: of the next limit sellers by id after
-// afterSeller (0 for the first page), those who are owed something available and have no payout
-// under way get one, with its workflow, of all they have available up to orders.MaxDueMinor. before
-// is the instant of the run (nil for the first page, which says it). released is what the same
-// transaction released, a page of at most limit: after a full one nothing is opened and the run
-// stays where it was, for a page that follows may release more of the same sellers.
-func (o Ops) OpenPayouts(released sqlgen.Arg[string], before *time.Time, afterSeller int64,
-	limit int) *sqlgen.RowFuture[Opened] {
+// OpenPayouts queues the payouts of a page of a payout run: of the sellers of payees (as Payees
+// says them), those who are owed something available and have no payout under way get one, with
+// its workflow, of all they have available up to orders.MaxDueMinor. before is the instant of the
+// run (nil for the first page, which says it), after the seller the page went on after.
+func (o Ops) OpenPayouts(payees sqlgen.Arg[string], before *time.Time,
+	after int64) *sqlgen.RowFuture[Opened] {
 	return o.pl.OpenPayouts(ledgerdb.OpenPayoutsPipelineParams{TenantID: int64(o.tenant),
-		Before: before, AfterSeller: afterSeller, Released: released,
-		MaxMinor: orders.MaxDueMinor, Limit: int64(limit), Workflow: PayoutWorkflowName,
-		Queue: payments.QueueName, Version: payments.WorkflowInputVersion})
+		Before: before, AfterSeller: after, Payees: payees, MaxMinor: orders.MaxDueMinor,
+		Workflow: PayoutWorkflowName, Queue: payments.QueueName,
+		Version: payments.WorkflowInputVersion})
 }
 
 // PayoutReading is the future of a Payout.
@@ -144,11 +166,27 @@ func (o Ops) EndPayout(id platform.PublicID, to PayoutStatus) {
 	}
 }
 
-// Across returns the control-plane view of the payouts on p, for reconciliation, which reads only.
+// Across returns the control-plane view of the payouts on p, for reconciliation and the payout
+// runs, which read only.
 // The pipeline fails unless its role sees every tenant's rows.
 func Across(p *sqlgen.Pipeline) Control {
 	platform.RequireEveryTenant(p)
 	return Control{ledgerdb.WrapPipeline(p)}
+}
+
+// Payable is a marketplace where a payout run has work at Before: money to release, or a seller
+// owed something available with no payout under way.
+type Payable = ledgerdb.Payable
+
+// Payable reads at most limit marketplaces where a payout run has work, by id, after the one given
+// (nil: the first page, which fixes the instant Before that a pass is of). releasable is what may
+// be released of every marketplace, by when (fulfillment.Releasable).
+func (c Control) Payable(releasable sqlgen.Query, after *Payable,
+	limit int) *sqlgen.SliceFuture[Payable] {
+	if after == nil {
+		return c.pl.Payable(nil, 0, releasable, int64(limit)) // tenant ids start at 1
+	}
+	return c.pl.Payable(&after.Before, after.TenantID, releasable, int64(limit))
 }
 
 // PayoutStall is payments.Stall of the payouts, which have no window.

@@ -33,3 +33,16 @@ func ReturnedValue(tenant platform.TenantID, id platform.PublicID) sqlgen.Query 
 func Restocked(tenant platform.TenantID, id platform.PublicID) sqlgen.Query {
 	return fulfillmentdb.RestockedQuery(orders.Suborders(), orders.Lines(), int64(tenant), id)
 }
+
+// Releasable is, of every marketplace, the shipments whose money a payout run releases once their
+// return window ends (Ops.Release, but for the instant and the marketplace): for the control
+// plane's list of the marketplaces with money to release (ledger.Control.Payable), which
+// correlates on tenant_id. held is Release's.
+//
+// Columns:
+//
+//	tenant_id bigint
+//	return_by timestamptz  when its return window ends
+func Releasable(held sqlgen.Query) sqlgen.Query {
+	return fulfillmentdb.ReleasableQuery(held)
+}

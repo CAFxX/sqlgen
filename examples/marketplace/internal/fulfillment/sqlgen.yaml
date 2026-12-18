@@ -326,24 +326,33 @@ statements:
   # ---- Releasing the money ----
 
   # A suborder's money is released once its return window has ended with no return of it open and
-  # nothing holding its money (:held, a query with a column suborder_id). Two statements: the first
-  # locks at most :limit such shipments, the longest due first, skipping what another transaction
-  # holds (a later run takes it), and says which they are; the second marks those that still hold
-  # nothing as it sees them, which is after whoever held a row committed (READ COMMITTED). :before
-  # is the instant the windows are judged at: now for a run's first page.
+  # nothing holding its money (:held, a query with columns tenant_id and suborder_id). Two
+  # statements: the first locks at most :limit such shipments, the longest due first, skipping what
+  # another transaction holds (a later run takes it), of :only_suborders when it is not NULL and
+  # none of :except_suborders (each the text of a bigint[]), and says which they are; the second
+  # marks those that still hold nothing as it sees them, which is after whoever held a row
+  # committed (READ COMMITTED). :before is the instant the windows are judged at: now for a run's
+  # first page. Releasable says the same of every marketplace: the three keep the same conditions.
   - name: LockReleasable
     kind: one
+    args: struct
     sql: |
-      WITH due AS (
-        SELECT h.suborder_id FROM fulfillment.shipments h
+      WITH a AS (
+        SELECT CAST(:only_suborders:*string AS bigint[]) AS only,
+               CAST(:except_suborders:string AS bigint[]) AS except
+      ), due AS (
+        SELECT h.suborder_id FROM a, fulfillment.shipments h
         WHERE h.tenant_id = :tenant_id:int64 AND h.released_at IS NULL
           AND h.return_by <= COALESCE(CAST(:before:*time.Time AS timestamptz), now())
+          AND (a.only IS NULL OR h.suborder_id = ANY (a.only))
+          AND h.suborder_id <> ALL (a.except)
           AND NOT EXISTS (
             SELECT 1 FROM fulfillment.returns r
             WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id
               AND r.status = 'requested')
           AND NOT EXISTS (
-            SELECT 1 FROM (:held:sqlgen.Query) AS x WHERE x.suborder_id = h.suborder_id)
+            SELECT 1 FROM (:held:sqlgen.Query) AS x
+            WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)
         ORDER BY h.return_by, h.suborder_id
         LIMIT :limit:int64
         FOR NO KEY UPDATE OF h SKIP LOCKED
@@ -362,11 +371,26 @@ statements:
             WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id
               AND r.status = 'requested')
           AND NOT EXISTS (
-            SELECT 1 FROM (:held:sqlgen.Query) AS x WHERE x.suborder_id = h.suborder_id)
+            SELECT 1 FROM (:held:sqlgen.Query) AS x
+            WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)
         RETURNING h.suborder_id
       )
       SELECT CAST(ARRAY(SELECT suborder_id FROM released ORDER BY suborder_id) AS text)
         AS ids:string
+
+  # The shipments of the suborders :locked names (as LockReleasable says them), with their
+  # suborders' public ids and their sellers, for a payout run that takes apart a page that failed.
+  - name: Releasing
+    kind: many
+    result_type: Releasing
+    sql: |
+      SELECT h.suborder_id:int64, s.public_id:platform.PublicID, h.seller_id:int64
+      FROM fulfillment.shipments h
+      JOIN (:suborders:sqlgen.Query) AS s
+        ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id
+      WHERE h.tenant_id = :tenant_id:int64
+        AND h.suborder_id = ANY (CAST(:locked:Arg[string] AS bigint[]))
+      ORDER BY h.suborder_id
 
   # ---- Public query contracts (see contract.go) ----
 
@@ -414,3 +438,20 @@ statements:
       WHERE r.tenant_id = :tenant_id:int64 AND r.public_id = :return:platform.PublicID
         AND r.status = 'received' AND e.restock
       GROUP BY l.variant_id, l.seller_id
+
+  # Of every marketplace, the shipments whose money a payout run releases once their return window
+  # has ended (return_by): LockReleasable's conditions but the instant and the tenant, which the
+  # consumer correlates on (:held as LockReleasable's).
+  - name: Releasable
+    kind: subquery
+    sql: |
+      SELECT h.tenant_id, h.return_by
+      FROM fulfillment.shipments h
+      WHERE h.released_at IS NULL AND h.return_by IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM fulfillment.returns r
+          WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id
+            AND r.status = 'requested')
+        AND NOT EXISTS (
+          SELECT 1 FROM (:held:sqlgen.Query) AS x
+          WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)

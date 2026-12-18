@@ -1205,6 +1205,7 @@ func TestTheSequentialPathFulfillsAsTheWirePathDoes(t *testing.T) {
 func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 	t.Helper()
 	r := rand.New(rand.NewPCG(seed, 5))
+	control := w.d.Platform(t, platform.RoleOperator)
 	var (
 		of  [][]part // by sale
 		all []part
@@ -1305,7 +1306,13 @@ func fulfill(t *testing.T, w *till, seed uint64, got *reached) {
 			}
 		}
 		if len(open) == 0 || r.IntN(3) == 0 {
-			run := get(pay.PayOut(ctx, w.Tenant, 1+r.IntN(3), time.Minute))(t)
+			// the control plane lists the marketplace for the runs when, and only when, its run
+			// does something
+			listed := slices.Contains(get(app.PayableMarketplaces(ctx, control))(t), w.Tenant)
+			run := get(pay.PayOut(ctx, w.Tenant, 1+r.IntN(3), time.Minute, unexpected(t)))(t)
+			if listed != (run != app.Run{}) {
+				t.Fatalf("seed %d: listed %v for a run that did %+v", seed, listed, run)
+			}
 			if run.Released > 0 {
 				got.add("released")
 			}

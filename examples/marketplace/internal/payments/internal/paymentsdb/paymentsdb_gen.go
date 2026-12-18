@@ -4126,18 +4126,16 @@ func HoldersQuery(suborders sqlgen.Query) sqlgen.Query {
 }
 
 type paramsHeldSuborders struct {
-	TenantID int64
 }
 
 var descHeldSuborders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "HeldSuborders",
 	Package:   "paymentsdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT r.suborder_id\nFROM payments.refunds r\nWHERE r.tenant_id = $1\n  AND r.status IN ('requested', 'declined')",
-	Segments:  []string{"SELECT r.suborder_id\n", "FROM payments.refunds r\nWHERE r.tenant_id = ", "\n  AND r.status IN ('requested', 'declined')", ""},
+	StaticSQL: "SELECT r.tenant_id, r.suborder_id\nFROM payments.refunds r\nWHERE r.status IN ('requested', 'declined')",
+	Segments:  []string{"SELECT r.tenant_id, r.suborder_id\n", "FROM payments.refunds r\nWHERE r.status IN ('requested', 'declined')", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
-		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
 })
@@ -4145,12 +4143,11 @@ var descHeldSuborders = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 func expandHeldSubordersParams(dst *[]any, dialect genrt.Dialect, p paramsHeldSuborders) error {
 	_ = dialect
 	_ = p
-	*dst = append(*dst, p.TenantID)
 	return nil
 }
 
 func expandHeldSubordersArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandHeldSubordersParams(dst, dialect, params.(paramsHeldSuborders))
+	return expandHeldSubordersParams(dst, dialect, paramsHeldSuborders{})
 }
 
 func computeHeldSubordersKey(p paramsHeldSuborders) (genrt.VariantKey, uint64, uint64, int) {
@@ -4160,16 +4157,14 @@ func computeHeldSubordersKey(p paramsHeldSuborders) (genrt.VariantKey, uint64, u
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 5
+	approxArgs := 4
 	vk := genrt.MakeVariantKey(descHeldSuborders.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
 
 // HeldSubordersQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func HeldSubordersQuery(tenantID int64) sqlgen.Query {
-	p := paramsHeldSuborders{
-		TenantID: tenantID,
-	}
+func HeldSubordersQuery() sqlgen.Query {
+	p := paramsHeldSuborders{}
 	_, colMask, flagMask, _ := computeHeldSubordersKey(p)
 	in := genrt.RenderInput{
 		ColMask:  colMask,
