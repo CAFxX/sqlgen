@@ -288,7 +288,7 @@ func (w *Worker) pass(ctx context.Context) {
 		w.cfg.Logger.ErrorContext(ctx, "payflow: reconciliation failed", "error", err)
 	case tally != app.Tally{}:
 		w.cfg.Logger.InfoContext(ctx, "payflow: reconciled", "handed_back", tally.HandedBack,
-			"given_up", tally.GivenUp, "disputed", tally.Disputed, "declined", tally.Declined)
+			"disputed", tally.Disputed, "declined", tally.Declined)
 	}
 	swept, err := w.cfg.Fulfillment.Sweep(ctx, w.cfg.Control, reconcilePage,
 		w.cfg.AttemptTimeout, w.report(ctx))

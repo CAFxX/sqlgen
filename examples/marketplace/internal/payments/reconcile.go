@@ -78,31 +78,30 @@ func (c Control) DeclinedRefunds(after *DeclinedRefund,
 }
 
 // HandedBack is a payment Ops.HandBack handed back: which, where it stands, and the id of the
-// workflow it was handed back to (nil: it was given up).
+// workflow it was handed back to, and how many times it was handed back since it last moved.
 type HandedBack = paymentsdb.HandedBack
 
 // HandBack queues the hand-back of at most limit of the tenant's payments that had stopped by the
 // cutoffs of the stall (StalledPayments) to a new workflow each, which begins as the checkout's
 // does (WorkflowInput). A payment is marked attempted as it is handed back, so that it is handed
 // back once however many passes meet it; the workflow's id adds to WorkflowID's the attempt the
-// payment was idle since. One that stops again before an attempt records an answer about it is
-// given up instead (no workflow), so that it has at most two live workflows. Rows another
-// transaction holds are skipped: someone is on them.
-func (o Ops) HandBack(s Stall, limit int) *sqlgen.SliceFuture[HandedBack] {
+// payment was idle since. Each hand-back since the payment last moved doubles the wait before the
+// next (idle, the stall's, times 2^n, n at most 8), so that its live workflows stay few however
+// long it goes unanswered. Rows another transaction holds are skipped: someone is on them.
+func (o Ops) HandBack(s Stall, idle time.Duration, limit int) *sqlgen.SliceFuture[HandedBack] {
 	return o.pl.HandBack(paymentsdb.HandBackParams{TenantID: o.tenant, Ended: s.Ended,
-		Quiet: s.Quiet, Limit: int64(limit), Workflow: WorkflowName, Queue: QueueName,
-		Version: WorkflowInputVersion})
+		Quiet: s.Quiet, IdleUs: idle.Microseconds(), Limit: int64(limit),
+		Workflow: WorkflowName, Queue: QueueName, Version: WorkflowInputVersion})
 }
 
-// HandedBackRefund is a refund Ops.HandBackRefunds handed back, or gave up, and the payment it is
-// of.
+// HandedBackRefund is a refund Ops.HandBackRefunds handed back, and the payment it is of.
 type HandedBackRefund = paymentsdb.HandedBackRefund
 
 // HandBackRefunds is HandBack of the tenant's refunds still requested (StalledRefunds), to a new
 // workflow each, which begins as Ops.OpenRefund's does.
-func (o Ops) HandBackRefunds(s RefundStall,
+func (o Ops) HandBackRefunds(s RefundStall, idle time.Duration,
 	limit int) *sqlgen.SliceFuture[HandedBackRefund] {
 	return o.pl.HandBackRefunds(paymentsdb.HandBackRefundsParams{TenantID: o.tenant,
-		Quiet: s.Quiet, Limit: int64(limit), Workflow: RefundWorkflowName, Queue: QueueName,
-		Version: WorkflowInputVersion})
+		Quiet: s.Quiet, IdleUs: idle.Microseconds(), Limit: int64(limit),
+		Workflow: RefundWorkflowName, Queue: QueueName, Version: WorkflowInputVersion})
 }

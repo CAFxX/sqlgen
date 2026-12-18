@@ -98,7 +98,7 @@ CREATE TABLE ledger.payouts (
     updated_at   timestamptz NOT NULL DEFAULT now(),
     -- as payments.intents'
     attempted_at timestamptz NOT NULL DEFAULT statement_timestamp(),
-    handbacks    smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 2),
+    handbacks    smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 8),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
     CONSTRAINT payouts_numbered_once UNIQUE (tenant_id, seller_id, number),

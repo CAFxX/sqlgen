@@ -1055,16 +1055,21 @@ back to DBOS's queue.
   first one's plus the attempt the item was idle since (`pay:<tenant>:<payment>:r<µs>`), and a concurrent pass skips
   the locked row (`SKIP LOCKED`) or finds it attempted since. Each is reported at Warn, a `capturing` payment, whose
   money may have been taken, at Error.
-- **Given up**: an item is handed back once between two answers (`handbacks`, which the hand-back sets to 1 and every
-  recorded answer resets to 0). One that goes another `Idle` with no answer is given up (`handbacks` 2), reported
-  once at Error (`app.ErrGivenUp`) and not looked at again until an attempt records an answer about it, or a person
-  resets `handbacks` (as the application, in the marketplace's scope). So an item has at most two live workflows, its
-  own and the one handed it, however long the provider is away or an attempt fails before it gets an answer
-  (`TestAHandBackIsBoundedThroughAnOutage`); each repeats the call under the same key, and no money moves twice.
+- **Backoff**: each hand-back waits twice as long as the one before. `handbacks` counts the hand-backs since the item
+  last moved (the hand-back adds one, up to 8; a payment's move resets it, and a refund or payout leaves the lists
+  when it moves), and an item is handed back again only after `Idle × 2^handbacks` with no answer recorded
+  (`TestAHandBackWaitsLongerEachTime`). An answer that moves nothing puts the next hand-back off and does not reset
+  the count (`TestAMoveResetsTheHandBacks`), so a provider that comes and goes does not multiply them. However long
+  the provider is away, an item has a hand-back for each doubling of the outage, at most eight in about a workflow's
+  life (`2^8 × Idle`, some five days, near the `Attempts` a workflow waits), then one in each such span: about nine
+  live workflows at most, each of which repeats the call under the same key, so no money moves twice. However its
+  workflows died, an item is handed back again: nothing is stranded. From its second hand-back since it last moved
+  an item is reported at Error (`Finding.HandBacks`), every time.
 
 What needs a person (`Finding.NeedsPerson`: money held or moved that the record does not settle, such as
 `app.ErrUnconfirmed`, a payment still `capturing`, money sent back or out and not recorded, `app.ErrUnrecorded`, a
-failed payout, an overdue shipment not canceled, or a payout run that stopped at its limit) is logged at Error, by the
+failed payout, an overdue shipment not canceled, a payout run that stopped at its limit, or an item handed back again)
+is logged at Error, by the
 pass or by the workflow that met it; else at Warn. The same timer then sweeps the shipments and returns past their
 time (7.12, 7.13).
 
@@ -1084,10 +1089,10 @@ Consequences to know: a payment whose workflow died is looked at only after its 
 ended too, so an authorization that was not yet secured is voided and the sale lost rather than risked. A workflow
 handed something back runs only on a worker whose queue runs, and a notification wakes only the first workflow of a
 payment: one handed back moves on at its next attempt (`RetryMax` at most). An attempt the provider does not answer
-records nothing, so an outage longer than `Idle` hands every open item back, and one longer than twice that gives
-them all up: a person is told of each once, and the items need nothing of them once the provider answers again. A
-provider that answers and then goes away again for longer than `Idle`, repeatedly, adds a workflow per item each
-time (each lives `Attempts` waits at most). The workflow rows of a retired executor id stay `PENDING`; should the id
+records nothing, so an outage longer than `Idle` hands every open item back, and one longer than three times that
+hands it back again and tells a person, at ever longer intervals; the items need nothing of them once the provider
+answers again. A pass hands back at most `Page` items per marketplace and kind, so after a mass loss of workers a
+large backlog takes many passes. The workflow rows of a retired executor id stay `PENDING`; should the id
 return, they find their payment final and end. Provider settlement against the marketplace's records (money moved
 that no notification and no answer ever told of) is not looked for (stages 5 and 6).
 

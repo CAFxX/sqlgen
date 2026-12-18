@@ -165,13 +165,15 @@ func (c Control) StalledPayouts(idle time.Duration, after *PayoutStall,
 	return c.pl.StalledPayouts(idle.Microseconds(), last, int64(limit))
 }
 
-// HandedBackPayout is a payout Ops.HandBackPayouts handed back, or gave up.
+// HandedBackPayout is a payout Ops.HandBackPayouts handed back.
 type HandedBackPayout = ledgerdb.HandedBackPayout
 
 // HandBackPayouts is payments.Ops.HandBackRefunds of the tenant's payouts still requested
 // (StalledPayouts), which it hands back to a new workflow each that begins as OpenPayouts' do.
-func (o Ops) HandBackPayouts(s PayoutStall, limit int) *sqlgen.SliceFuture[HandedBackPayout] {
+func (o Ops) HandBackPayouts(s PayoutStall, idle time.Duration,
+	limit int) *sqlgen.SliceFuture[HandedBackPayout] {
 	return o.pl.HandBackPayouts(ledgerdb.HandBackPayoutsParams{TenantID: int64(o.tenant),
-		Quiet: s.Quiet, Limit: int64(limit), Workflow: PayoutWorkflowName,
-		Queue: payments.QueueName, Version: payments.WorkflowInputVersion})
+		Quiet: s.Quiet, IdleUs: idle.Microseconds(), Limit: int64(limit),
+		Workflow: PayoutWorkflowName, Queue: payments.QueueName,
+		Version: payments.WorkflowInputVersion})
 }

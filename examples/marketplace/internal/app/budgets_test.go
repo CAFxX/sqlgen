@@ -163,18 +163,21 @@ var budgets = map[string]trips{
 
 	// passes over every marketplace: a page of every list in one round trip of the control plane,
 	// and a pass hands back what of a kind stopped in a marketplace in one of the marketplace's
-	"Reconcile: nothing to do":                {control: 1},
-	"Reconcile: 10 payments attempted lately": {control: 1},
-	"Reconcile: 10 payments stopped again":    {app: 1, control: 1},
-	"Reconcile: 10 payments given up":         {control: 1},
-	"Reconcile: 10 payments never authorized": {app: 1, control: 1},
-	"Reconcile: 10 authorized payments":       {app: 1, control: 1},
-	"Reconcile: 10 refunds":                   {app: 1, control: 1},
-	"Reconcile: 10 payouts":                   {app: 1, control: 1},
-	"Reconcile: 10 declined refunds":          {control: 1},
-	"Sweep: nothing to do":                    {control: 2},
-	"Sweep: 10 shipments and 10 returns":      {app: 20, control: 2},
-	"PayOutAll: 5 marketplaces":               {app: 5, control: 1},
+	"Reconcile: nothing to do":                              {control: 1},
+	"Reconcile: 10 payments attempted lately":               {control: 1},
+	"Reconcile: 10 payments stopped again":                  {app: 1, control: 1},
+	"Reconcile: 10 payments handed back lately":             {control: 1},
+	"Reconcile: 10 payments never authorized":               {app: 1, control: 1},
+	"Reconcile: 10 authorized payments":                     {app: 1, control: 1},
+	"Reconcile: 10 refunds":                                 {app: 1, control: 1},
+	"Reconcile: 10 payouts":                                 {app: 1, control: 1},
+	"Reconcile: 10 authorized payments, handed back lately": {control: 1},
+	"Reconcile: 10 refunds, handed back lately":             {control: 1},
+	"Reconcile: 10 payouts, handed back lately":             {control: 1},
+	"Reconcile: 10 declined refunds":                        {control: 1},
+	"Sweep: nothing to do":                                  {control: 2},
+	"Sweep: 10 shipments and 10 returns":                    {app: 20, control: 2},
+	"PayOutAll: 5 marketplaces":                             {app: 5, control: 1},
 
 	// workflows, from what starts them. Of DBOS's: 5 to dequeue and 1 to load a batch, 8 a step
 	// (of a payment, a run of attempts that ends final or waiting), and 4 to complete. A
@@ -917,11 +920,15 @@ func TestBudgetsOfPasses(t *testing.T) {
 			return err
 		})
 	}
-	// what each row stalls is handed back, and a worker then ends it
+	// what each row stalls is handed back, not again an Idle later, and a worker then ends it
 	reconcile := func(row string, want app.Tally) {
 		t.Helper()
 		m.stall(t)
 		pass(row, want)
+		if want.HandedBack > 0 {
+			m.age(t, time.Hour)
+			pass(row+", handed back lately", app.Tally{})
+		}
 		if n := m.work(t); n != want.HandedBack {
 			t.Errorf("%s: %d workflows ran", row, n)
 		}
@@ -949,11 +956,11 @@ func TestBudgetsOfPasses(t *testing.T) {
 	pass("Reconcile: 10 payments attempted lately", app.Tally{}) // no marketplace to hand back in
 	m.stall(t)
 	pass("Reconcile: 10 payments never authorized", app.Tally{HandedBack: 10})
+	m.age(t, time.Hour) // an Idle: the next hand-back waits two
+	pass("Reconcile: 10 payments handed back lately", app.Tally{})
 	m.stall(t) // their new workflows stopped too
-	pass("Reconcile: 10 payments stopped again", app.Tally{GivenUp: 10})
-	m.stall(t)
-	pass("Reconcile: 10 payments given up", app.Tally{}) // no marketplace to hand back in
-	if n := m.work(t); n != 10 {
+	pass("Reconcile: 10 payments stopped again", app.Tally{HandedBack: 10})
+	if n := m.work(t); n != 20 {
 		t.Errorf("%d workflows ran", n)
 	}
 	ten(func(s sale) {

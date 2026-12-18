@@ -47,10 +47,10 @@ CREATE TABLE payments.intents (
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now(),
     -- when an attempt last recorded an answer about it, or reconciliation last handed it back;
-    -- handbacks is what reconciliation did since that answer: 0 nothing, 1 handed it back, 2 gave
-    -- up handing it back (a person's to look at), which bounds its workflows
+    -- handbacks is how many times reconciliation handed it back since it last moved, which spaces
+    -- out the next hand-back (HandBack)
     attempted_at        timestamptz NOT NULL DEFAULT statement_timestamp(),
-    handbacks           smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 2),
+    handbacks           smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 8),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
     UNIQUE (tenant_id, order_id),
@@ -105,7 +105,7 @@ CREATE TABLE payments.refunds (
     updated_at   timestamptz NOT NULL DEFAULT statement_timestamp(),
     -- as the intent's
     attempted_at timestamptz NOT NULL DEFAULT statement_timestamp(),
-    handbacks    smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 2),
+    handbacks    smallint    NOT NULL DEFAULT 0 CHECK (handbacks BETWEEN 0 AND 8),
     PRIMARY KEY (tenant_id, id),
     UNIQUE (tenant_id, public_id),
     UNIQUE (tenant_id, reference),

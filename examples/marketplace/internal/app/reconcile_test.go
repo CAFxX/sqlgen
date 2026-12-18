@@ -56,7 +56,7 @@ func (a *audited) pass(t testing.TB, grace time.Duration) (app.Tally, []app.Find
 }
 
 // drain makes passes until one hands nothing back, as many as a marketplace with more than a page
-// of a kind needs, and returns what they handed back and gave up, and found.
+// of a kind needs, and returns what they handed back, and found.
 func (a *audited) drain(t testing.TB, grace time.Duration) (app.Tally, []app.Finding) {
 	t.Helper()
 	var (
@@ -66,21 +66,27 @@ func (a *audited) drain(t testing.TB, grace time.Duration) (app.Tally, []app.Fin
 	for range 20 {
 		tally, found := a.pass(t, grace)
 		all = append(all, found...)
-		if tally.HandedBack+tally.GivenUp == 0 {
+		if tally.HandedBack == 0 {
 			total.Disputed, total.Declined = tally.Disputed, tally.Declined
 			return total, all
 		}
 		total.HandedBack += tally.HandedBack
-		total.GivenUp += tally.GivenUp
 	}
 	t.Fatal("20 passes did not hand everything back")
 	return total, all
 }
 
-// stall makes the work on what of the till is not final look stopped a day ago.
+// stall makes the work on what of the till is not final look stopped a day ago: longer than a
+// pass of these tests waits after the fourth hand-back since an item last moved.
 func (w *till) stall(t testing.TB) {
 	t.Helper()
-	testpg.Stall(t, w.super, w.Tenant)
+	w.age(t, 24*time.Hour)
+}
+
+// age makes the work on what of the till is not final look stopped by longer ago.
+func (w *till) age(t testing.TB, by time.Duration) {
+	t.Helper()
+	testpg.Stall(t, w.super, w.Tenant, by)
 }
 
 // met makes every call of a method meet the fault.
@@ -303,8 +309,8 @@ func TestReconciliationHandsBackWhatNothingElseWill(t *testing.T) {
 
 // What a pass hands back it hands back once, however many passes meet it at once and whatever
 // became of the workflow before (none, failed, or left running by an executor that is gone):
-// payments, refunds and payouts alike. One that stops again with no answer since is given up,
-// reported once to a person, and has no third workflow.
+// payments, refunds and payouts alike. One that stops again is handed back again, once, and a
+// person is told.
 func TestAHandBackIsOncePerStop(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
@@ -376,28 +382,28 @@ func TestAHandBackIsOncePerStop(t *testing.T) {
 	}
 	a.stall(t) // the new workflows stopped too
 	tally, found := a.drain(t, 0)
-	if tally != (app.Tally{GivenUp: len(firsts)}) {
+	if tally != (app.Tally{HandedBack: len(firsts)}) {
 		t.Fatalf("after the next stop: %+v", tally)
 	}
 	for _, f := range found {
-		if !errors.Is(f.Err, app.ErrGivenUp) || !f.NeedsPerson() {
+		if !errors.Is(f.Err, app.ErrHandedBack) || f.HandBacks != 2 || !f.NeedsPerson() {
 			t.Errorf("found %+v", f)
 		}
 	}
-	once(1)
-	a.stall(t)
+	once(2)
 	if tally, found := a.pass(t, 0); tally != (app.Tally{}) || len(found) > 0 {
-		t.Fatalf("once given up: %+v %v", tally, found)
+		t.Fatalf("again: %+v %v", tally, found)
 	}
-	if n := a.work(t); n != len(firsts) {
+	if n := a.work(t); n != 2*len(firsts) {
 		t.Fatalf("%d workflows ran", n)
 	}
 }
 
-// However long a provider is away (many passes, each an Idle after the last answer), what its
-// workflows cannot get an answer about is handed back once and then given up: no item has more
-// than two live workflows. An answer once it is back ends each.
-func TestAHandBackIsBoundedThroughAnOutage(t *testing.T) {
+// However long a provider is away (a pass every Idle, each attempt unanswered), each hand-back of
+// what its workflows cannot get an answer about waits twice as long as the one before: an item has
+// a hand-back for each doubling of the outage, and a person is told from the second. An answer once
+// it is back ends each.
+func TestAHandBackWaitsLongerEachTime(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
 	s := a.sell(t, "", map[int]int64{0: 1})
@@ -407,12 +413,30 @@ func TestAHandBackIsBoundedThroughAnOutage(t *testing.T) {
 	a.owes(t, a.seller(t, "away"), 100)
 	a.payOut(t, 100)
 	a.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Unreachable })
-	var tallies []app.Tally
-	for range 6 {
-		a.stall(t)
-		tally, _ := a.pass(t, 0)
-		tallies = append(tallies, tally)
-		for _, h := range a.handedBack(t) { // its workflow tries, and gets no answer
+	const kinds, hours = 3, 32
+	tried := map[string]bool{}
+	var rounds []int // hours at which a pass handed each back
+	for hour := 1; hour <= hours; hour++ {
+		a.age(t, time.Hour) // Idle
+		tally, found := a.pass(t, 0)
+		switch tally {
+		case app.Tally{}:
+			continue
+		case app.Tally{HandedBack: kinds}:
+		default:
+			t.Fatalf("hour %d: %+v", hour, tally)
+		}
+		rounds = append(rounds, hour)
+		for _, f := range found {
+			if f.HandBacks != len(rounds) || f.NeedsPerson() != (len(rounds) > 1) {
+				t.Errorf("hour %d: %+v", hour, f)
+			}
+		}
+		for _, h := range a.handedBack(t) { // its new workflow tries, and gets no answer
+			if tried[h.ID] {
+				continue
+			}
+			tried[h.ID] = true
 			var err error
 			switch h.Name {
 			case payments.WorkflowName:
@@ -427,22 +451,36 @@ func TestAHandBackIsBoundedThroughAnOutage(t *testing.T) {
 			}
 		}
 	}
-	want := []app.Tally{{HandedBack: 3}, {GivenUp: 3}, {}, {}, {}, {}}
-	if !slices.Equal(tallies, want) {
-		t.Fatalf("passes %+v, want %+v", tallies, want)
+	if want := []int{1, 3, 7, 15, 31}; !slices.Equal(rounds, want) {
+		t.Fatalf("handed back at hours %v, want %v", rounds, want)
 	}
-	if got := a.handedBack(t); len(got) != 3 {
-		t.Fatalf("handed back %v", got)
+	// longer still, no hand-back waits more than 2^8 Idle: about a workflow's life
+	for _, want := range []int{6, 7, 8, 8} {
+		a.age(t, 256*time.Hour)
+		rounds = append(rounds, want)
+		if _, found := a.pass(t, 0); len(found) != kinds || found[0].HandBacks != want {
+			t.Fatalf("%d hand-backs in: %+v", want, found)
+		}
 	}
-	// a payment that stops meanwhile in the same marketplace is handed back, the others not
+	// the provider is back: what stops now in the marketplace is handed back, the rest not yet
+	a.fake.Script(nil)
 	late := a.sell(t, "", map[int]int64{0: 1})
 	a.overdue(t, late)
-	a.stall(t)
-	if tally, _ := a.pass(t, 0); tally != (app.Tally{HandedBack: 1}) {
-		t.Fatalf("with a new one: %+v", tally)
+	_, parts = a.both(t)
+	lateRefund := a.canceled(t, parts[0])
+	a.owes(t, a.seller(t, "back"), 100)
+	a.payOut(t, 100)
+	a.age(t, time.Hour)
+	_, found := a.pass(t, 0)
+	if len(found) != kinds || found[0].Payment != late.Payment || found[1].Refund != lateRefund ||
+		found[2].Payout == (platform.PublicID{}) || found[0].HandBacks+found[1].HandBacks+
+		found[2].HandBacks != kinds {
+		t.Fatalf("with new ones: %+v", found)
 	}
-	a.fake.Script(nil)
-	if n := a.work(t); n != 4 {
+	if got := len(a.handedBack(t)); got != kinds*(len(rounds)+1) {
+		t.Fatalf("%d hand-backs", got)
+	}
+	if n := a.work(t); n != kinds*(len(rounds)+1) {
 		t.Fatalf("%d workflows ran", n)
 	}
 	if in, _ := a.intent(t, s.Payment); !in.Status.Final() {
@@ -451,76 +489,58 @@ func TestAHandBackIsBoundedThroughAnOutage(t *testing.T) {
 	if got := a.refund(t, refund); got != payments.RefundDone {
 		t.Errorf("the refund is %s", got)
 	}
-	if got := a.payoutRows(t)[0].status; got != ledger.PayoutPaid {
-		t.Errorf("the payout is %s", got)
+	for _, p := range a.payoutRows(t) {
+		if p.status != ledger.PayoutPaid {
+			t.Errorf("a payout is %s", p.status)
+		}
 	}
 }
 
-// An answer recorded about an item makes it a live workflow's again: it may be handed back once
-// more if that one stops too. So may one a person resets.
-func TestAnAnswerResetsTheHandBacks(t *testing.T) {
+// A payment that moves starts its hand-backs over; an answer that moves nothing only puts the next
+// one off by Idle times the doubling so far.
+func TestAMoveResetsTheHandBacks(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
 	s := a.sell(t, "", map[int]int64{0: 1})
-	_, parts := a.both(t)
-	refund := a.canceled(t, parts[0])
-	a.owes(t, a.seller(t, "answered"), 100)
-	a.payOut(t, 100)
-	payout := a.payoutRows(t)[0].id
+	a.overdue(t, s)
 	a.fake.Script(func(fakepay.Op, platform.PublicID) fakepay.Fault { return fakepay.Pend })
-	window := func(of string) {
-		a.superExec(t, `UPDATE payments.intents SET expires_at = statement_timestamp() `+of+`
-			WHERE tenant_id = $1 AND public_id = $2`, a.Tenant, s.Payment)
-	}
-	// the provider answers about each, none of which it has decided on
-	answer := func() {
+	// the provider answers that it has not decided: the first time the payment moves
+	answer := func(want payments.Status) {
 		t.Helper()
+		window := func(of string) {
+			a.superExec(t, `UPDATE payments.intents SET expires_at = statement_timestamp() `+of+`
+				WHERE tenant_id = $1 AND public_id = $2`, a.Tenant, s.Payment)
+		}
 		window("+ interval '1 hour'") // within its window, so that the payment is asked about
-		get(a.pay.Advance(ctx, a.Tenant, s.Payment))(t)
+		if in := get(a.pay.Advance(ctx, a.Tenant, s.Payment))(t); in.Status != want {
+			t.Fatalf("the payment is %s", in.Status)
+		}
 		window("")
-		a.refund(t, refund)
-		get(a.pay.AdvancePayout(ctx, a.Tenant, payout))(t)
 	}
-	answer()
-	const kinds = 3
-	handedBack := func(want app.Tally) []string {
+	// after aging by an hour (Idle) at a time, the hand-backs of each pass that made one
+	after := func(hours int) []int {
 		t.Helper()
-		a.stall(t)
-		if tally, _ := a.pass(t, 0); tally != want {
-			t.Fatalf("%+v, want %+v", tally, want)
+		var got []int
+		for range hours {
+			a.age(t, time.Hour)
+			_, found := a.pass(t, 0)
+			for _, f := range found {
+				got = append(got, f.HandBacks)
+			}
 		}
-		var ids []string
-		for _, h := range a.handedBack(t) {
-			ids = append(ids, h.ID)
-		}
-		return ids
+		return got
 	}
-	first := handedBack(app.Tally{HandedBack: kinds})
-	handedBack(app.Tally{GivenUp: kinds})
-	answer()
-	if tally, _ := a.pass(t, 0); tally != (app.Tally{}) {
-		t.Fatalf("answered lately: %+v", tally)
+	if got := after(3); !slices.Equal(got, []int{1, 2}) {
+		t.Fatalf("before an answer: %v", got)
 	}
-	second := handedBack(app.Tally{HandedBack: kinds})
-	handedBack(app.Tally{GivenUp: kinds})
-	for _, table := range []string{"payments.intents", "payments.refunds", "ledger.payouts"} {
-		a.superExec(t, `UPDATE `+table+` SET handbacks = 0 WHERE tenant_id = $1`, a.Tenant)
+	answer(payments.AuthorizationPending) // it moved
+	if got := after(1); !slices.Equal(got, []int{1}) {
+		t.Fatalf("once it moved: %v", got)
 	}
-	third := handedBack(app.Tally{HandedBack: kinds})
-	if len(first) != kinds || len(second) != 2*kinds || len(third) != 3*kinds ||
-		!subset(first, second) || !subset(second, third) {
-		t.Fatalf("handed back %v, then %v, then %v", first, second, third)
+	answer(payments.AuthorizationPending) // it did not move
+	if got := after(2); !slices.Equal(got, []int{2}) {
+		t.Fatalf("once answered: %v", got)
 	}
-}
-
-// subset reports that every one of some is in all.
-func subset(some, all []string) bool {
-	for _, s := range some {
-		if !slices.Contains(all, s) {
-			return false
-		}
-	}
-	return true
 }
 
 // A workflow that keeps recording the provider's answers (a payment, a refund and a payout the
@@ -620,7 +640,7 @@ func TestAHandBackTouchesOnlyItsMarketplace(t *testing.T) {
 	super := platform.New(a.d.OpenSuperuser(t))
 	pay := app.NewPayments(super, a.fake, func(platform.TenantID) []byte { return []byte(secret) },
 		items)
-	for _, want := range []app.Tally{{HandedBack: 6}, {GivenUp: 6}} {
+	for _, want := range []app.Tally{{HandedBack: 6}, {HandedBack: 6}} {
 		var found []app.Finding
 		tally, err := pay.Reconcile(ctx, a.control, app.Reconciliation{Idle: time.Hour, Page: 10},
 			func(f app.Finding) { found = append(found, f) })

@@ -173,7 +173,8 @@ type PayoutRow struct {
 
 type HandedBackPayout struct {
 	PublicID   platform.PublicID
-	WorkflowID *string
+	WorkflowID string
+	Handbacks  int32
 }
 
 type PayoutStall struct {
@@ -1478,8 +1479,8 @@ var descPayoutAttempted = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	Name:      "PayoutAttempted",
 	Package:   "ledgerdb",
 	StmtVerb:  genrt.VerbUpdate,
-	StaticSQL: "UPDATE ledger.payouts SET attempted_at = statement_timestamp(), handbacks = 0\nWHERE tenant_id = $1 AND public_id = $2",
-	Segments:  []string{"UPDATE ledger.payouts SET attempted_at = statement_timestamp(), handbacks = 0\nWHERE ", "tenant_id = ", " AND public_id = ", "", ""},
+	StaticSQL: "UPDATE ledger.payouts SET attempted_at = statement_timestamp()\nWHERE tenant_id = $1 AND public_id = $2",
+	Segments:  []string{"UPDATE ledger.payouts SET attempted_at = statement_timestamp()\nWHERE ", "tenant_id = ", " AND public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
 		{Kind: genrt.SlotScalar},
@@ -1547,6 +1548,7 @@ func (pl *Pipeline) PayoutAttempted(tenantID int64, payout platform.PublicID) *s
 type HandBackPayoutsParams struct {
 	TenantID int64
 	Quiet    time.Time
+	IdleUs   int64
 	Limit    int64
 	Workflow string
 	Queue    string
@@ -1561,10 +1563,11 @@ var descHandBackPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	SortKeys:    []string{"h.id"},
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
-	HoistWith:   true, WithSeg: 4, WithEnd: 171, WithMain: 172,
+	HoistWith:   true, WithSeg: 5, WithEnd: 161, WithMain: 162,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH due AS (\n  SELECT p.id, p.attempted_at, p.handbacks FROM ledger.payouts p\n  WHERE p.tenant_id = ", " AND p.status = 'requested'\n    AND p.attempted_at <= ", "\n    AND p.handbacks < 2\n  ORDER BY p.attempted_at, p.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF p SKIP LOCKED\n), handed AS (\n  UPDATE ledger.payouts p\n  SET attempted_at = statement_timestamp(), handbacks = d.handbacks + 1\n  FROM due d\n  WHERE p.tenant_id = ", " AND p.id = d.id\n  RETURNING p.tenant_id, p.id, p.public_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,\n            d.handbacks AS before\n)\nSELECT h.public_id,\n       CASE WHEN h.before = 0 THEN dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payout', h.public_id)],\n         workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since) END\n         AS workflow_id\n", "FROM handed h\n", "ORDER BY h.id"},
+	Segments:  []string{"WITH due AS (\n  SELECT p.id, p.attempted_at, p.handbacks FROM ledger.payouts p\n  WHERE p.tenant_id = ", " AND p.status = 'requested'\n    AND p.attempted_at <= CAST(", " AS timestamptz)\n          - (power(2, p.handbacks)::bigint - 1)\n            * CAST(", " AS bigint) * interval '1 microsecond'\n  ORDER BY p.attempted_at, p.id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF p SKIP LOCKED\n), handed AS (\n  UPDATE ledger.payouts p\n  SET attempted_at = statement_timestamp(), handbacks = least(d.handbacks + 1, 8)\n  FROM due d\n  WHERE p.tenant_id = ", " AND p.id = d.id\n  RETURNING p.tenant_id, p.id, p.public_id,\n            (extract(epoch FROM d.attempted_at) * 1000000)::int8 AS since,\n            p.handbacks\n)\nSELECT h.public_id,\n       dbos.enqueue_workflow(\n         workflow_name => ", ",\n         queue_name => ", ",\n         positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n           'tenant', h.tenant_id, 'payout', h.public_id)],\n         workflow_id => 'payout:' || h.tenant_id || ':' || h.public_id || ':r' || h.since)\n         AS workflow_id,\n       CAST(h.handbacks AS int) AS handbacks\n", "FROM handed h\n", "ORDER BY h.id"},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1582,6 +1585,7 @@ func expandHandBackPayoutsParams(dst *[]any, dialect genrt.Dialect, p HandBackPa
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Quiet)
+	*dst = append(*dst, p.IdleUs)
 	*dst = append(*dst, p.Limit)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Workflow)
@@ -1601,7 +1605,7 @@ func computeHandBackPayoutsKey(p HandBackPayoutsParams) (genrt.VariantKey, uint6
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 10
+	approxArgs := 11
 	vk := genrt.MakeVariantKey(descHandBackPayouts.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -1619,10 +1623,11 @@ func HandBackPayoutsQuery(p HandBackPayoutsParams) sqlgen.Query {
 func scanHandBackPayoutsRow(scanner interface{ Scan(...any) error }, dst *HandedBackPayout, colMask uint64) error {
 	_ = colMask
 	var item HandedBackPayout
-	var scanBuf [2]any
+	var scanBuf [3]any
 	scanBuf[0] = &item.PublicID
 	scanBuf[1] = &item.WorkflowID
-	scanSlice := scanBuf[:2]
+	scanBuf[2] = &item.Handbacks
+	scanSlice := scanBuf[:3]
 	if err := scanner.Scan(scanSlice...); err != nil {
 		return err
 	}
@@ -1700,9 +1705,10 @@ var descStalledPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	Package:    "ledgerdb",
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
-	StaticSQL:  "SELECT DISTINCT p.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST($1 AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN ledger.payouts p ON p.attempted_at <= w.quiet\nWHERE p.status = 'requested' AND p.handbacks < 2 AND p.tenant_id > $2\nORDER BY p.tenant_id\nLIMIT $3",
-	Segments:   []string{"SELECT DISTINCT p.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN ledger.payouts p ON p.attempted_at <= w.quiet\nWHERE p.status = 'requested' AND p.handbacks < 2 AND p.tenant_id > ", "\n", "ORDER BY p.tenant_id\nLIMIT ", ""},
+	StaticSQL:  "SELECT DISTINCT p.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST($1 AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN ledger.payouts p ON p.attempted_at\n    <= w.quiet - (power(2, p.handbacks)::bigint - 1)\n       * CAST($2 AS bigint) * interval '1 microsecond'\nWHERE p.status = 'requested' AND p.tenant_id > $3\nORDER BY p.tenant_id\nLIMIT $4",
+	Segments:   []string{"SELECT DISTINCT p.tenant_id, w.quiet\nFROM (SELECT statement_timestamp()\n               - CAST(", " AS bigint) * interval '1 microsecond' AS quiet) AS w\nJOIN ledger.payouts p ON p.attempted_at\n    <= w.quiet - (power(2, p.handbacks)::bigint - 1)\n       * CAST(", " AS bigint) * interval '1 microsecond'\nWHERE p.status = 'requested' AND p.tenant_id > ", "\n", "ORDER BY p.tenant_id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
@@ -1713,6 +1719,7 @@ var descStalledPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 func expandStalledPayoutsParams(dst *[]any, dialect genrt.Dialect, p paramsStalledPayouts) error {
 	_ = dialect
 	_ = p
+	*dst = append(*dst, p.IdleUs)
 	*dst = append(*dst, p.IdleUs)
 	*dst = append(*dst, p.AfterTenant)
 	*dst = append(*dst, p.Limit)
