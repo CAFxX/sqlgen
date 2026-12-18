@@ -198,8 +198,21 @@ func TestSeekPlacement(t *testing.T) {
 		{"in the ON of an outer join",
 			"SELECT t.id:int64, t.n:int64 FROM t LEFT JOIN u ON u.t_id = t.id AND :after:sqlgen.Seek" + order,
 			"not of its ON clause"},
-		{"in a JOIN ... USING", "SELECT id:int64, n:int64 FROM t JOIN u USING (id, :after:sqlgen.Seek)" + order,
-			"not of its USING clause"},
+		{"in QUALIFY", "SELECT id:int64, n:int64 FROM t WHERE n > 0 QUALIFY :after:sqlgen.Seek" + order,
+			"not of its QUALIFY clause"},
+		{"after a subquery with its own clauses",
+			"SELECT id:int64, n:int64 FROM t WHERE n IN (SELECT n FROM u ORDER BY n LIMIT 1) AND :after:sqlgen.Seek" +
+				order, ""},
+		{"in an ON after a subquery with its own WHERE",
+			"SELECT t.id:int64, t.n:int64 FROM t LEFT JOIN u ON u.t_id = t.id" +
+				" AND EXISTS (SELECT 1 FROM v WHERE v.k = u.k) AND :after:sqlgen.Seek" + order, "not of its ON clause"},
+		{"in an INSERT ... SELECT",
+			"INSERT INTO z (id, n) SELECT id, n * 2 FROM t WHERE :after:sqlgen.Seek" + order +
+				" RETURNING id:int64, n:int64",
+			"sqlgen.Seek pages a SELECT statement only"},
+		{"in an UPDATE",
+			"UPDATE t SET n = n + 1 WHERE :after:sqlgen.Seek RETURNING id:int64, n:int64" + order,
+			"sqlgen.Seek pages a SELECT statement only"},
 	}
 	for _, c := range cases {
 		for _, family := range []string{"postgres", "mysql", "sqlite"} {

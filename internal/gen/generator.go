@@ -1286,7 +1286,7 @@ var insertRowSourceWords = map[string]bool{
 // of its own besides ON / USING.
 var seekClauseWords = map[string]bool{
 	"select": true, "on": true, "using": true, "where": true, "group": true, "having": true, "window": true,
-	"order": true, "limit": true, "set": true, "returning": true, "values": true,
+	"qualify": true, "order": true, "limit": true, "set": true, "returning": true, "values": true,
 	"union": true, "intersect": true, "except": true,
 }
 
@@ -2339,6 +2339,11 @@ func (p *stmtParser) scanSpan(span string, blk *parsedBlock, isTopLevel bool) er
 					// inside a derived table, a CTE or a subquery it compares that level's columns, not the rows
 					// the statement's ORDER BY sorts (an outer alias may be an inner table column: bug H17)
 					return fmt.Errorf("statement %s: sqlgen.Seek must be a condition of the outermost SELECT (its WHERE or HAVING), not of a derived table, CTE or subquery: put it outside that query's parentheses", p.spec.Name)
+				}
+				if p.cs.StmtVerb != genrt.VerbSelect {
+					// INSERT ... SELECT, UPDATE / DELETE ... RETURNING: the cursor reads the written row, which
+					// the predicate does not compare, and RETURNING has no order
+					return fmt.Errorf("statement %s: sqlgen.Seek pages a SELECT statement only", p.spec.Name)
 				}
 				if p.topClause != "where" && p.topClause != "having" {
 					// in the ON of an outer join it would keep every row of the preserved side on every page
