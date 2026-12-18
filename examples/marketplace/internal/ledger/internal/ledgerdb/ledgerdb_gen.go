@@ -177,6 +177,13 @@ type HandedBackPayout struct {
 	Handbacks  int32
 }
 
+// Payable is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type Payable struct {
+	TenantID int64
+	Before   time.Time
+}
+
 type PayoutStall struct {
 	TenantID int64
 	Quiet    time.Time
@@ -688,13 +695,160 @@ func (pl *Pipeline) PostReleases(released sqlgen.Arg[string], suborders sqlgen.Q
 	return (*sqlgen.RowFuture[int64])(fut)
 }
 
+type PayeesParams struct {
+	TenantID      int64
+	AfterSeller   int64
+	Limit         int64
+	Released      string
+	OnlySellers   *string
+	ExceptSellers string
+}
+
+var descPayees = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "Payees",
+	Package:  "ledgerdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"WITH RECURSIVE a AS MATERIALIZED (\n  SELECT CAST(", " AS bigint) AS tenant_id,\n         CAST(", " AS bigint) AS after_seller,\n         CAST(", " AS bigint) AS page,\n         cardinality(CAST(", " AS bigint[])) AS released,\n         CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), seller (id, n) AS (\n  SELECT after_seller, CAST(0 AS bigint) FROM a WHERE released < page\n  UNION ALL\n  SELECT next.seller_id, s.n + 1\n  FROM a CROSS JOIN seller s CROSS JOIN LATERAL (\n    SELECT p.seller_id FROM ledger.postings p\n    WHERE p.tenant_id = a.tenant_id AND p.credit = 'seller_available'\n      AND p.seller_id > s.id\n      AND (a.only IS NULL OR p.seller_id = ANY (a.only))\n      AND p.seller_id <> ALL (a.except)\n    ORDER BY p.seller_id\n    LIMIT 1) AS next\n  WHERE s.n < a.page\n)\nSELECT CAST(ARRAY(SELECT id FROM seller WHERE n > 0 ORDER BY id) AS text) AS sellers", "", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"sellers"},
+	ResultExpr: "CAST(ARRAY(SELECT id FROM seller WHERE n > 0 ORDER BY id) AS text)",
+})
+
+func expandPayeesParams(dst *[]any, dialect genrt.Dialect, p PayeesParams) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.AfterSeller)
+	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, p.Released)
+	*dst = append(*dst, p.OnlySellers)
+	*dst = append(*dst, p.ExceptSellers)
+	return nil
+}
+
+// PayeesPipelineParams is PayeesParams for the Pipeline method: an Arg[T] parameter takes a value (sqlgen.Val, or
+// sqlgen.Null for SQL NULL) or one forwarded from an earlier operation of the pipeline (a RowFuture's Arg, an
+// ExecFuture's LastInsertIDArg). An Arg field left unset fails the pipeline (sqlgen.ErrInvalidArgument).
+type PayeesPipelineParams struct {
+	TenantID      int64
+	AfterSeller   int64
+	Limit         int64
+	Released      sqlgen.Arg[string]
+	OnlySellers   *string
+	ExceptSellers string
+}
+
+func expandPayeesPipelineParams(dst *[]any, dialect genrt.Dialect, p PayeesParams, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.AfterSeller)
+	*dst = append(*dst, p.Limit)
+	*dst = append(*dst, genrt.BindArg(h, "ledgerdb.Payees", "Released", fwd0))
+	*dst = append(*dst, p.OnlySellers)
+	*dst = append(*dst, p.ExceptSellers)
+	return nil
+}
+
+func expandPayeesArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandPayeesParams(dst, dialect, params.(PayeesParams))
+}
+
+func computePayeesKey(p PayeesParams) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 10
+	vk := genrt.MakeVariantKey(descPayees.StmtID, colMask, flagMask, orderKey)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PayeesQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PayeesQuery(p PayeesParams) sqlgen.Query {
+	_, colMask, flagMask, _ := computePayeesKey(p)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	return genrt.NewQuery(descPayees, in, p, expandPayeesArgs)
+}
+
+func scanPayeesRow(scanner interface{ Scan(...any) error }, dst *string, colMask uint64) error {
+	_ = colMask
+	var item string
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Payees(ctx context.Context, p PayeesParams) (string, error) {
+	var zero string
+	vk, colMask, flagMask, approxArgs := computePayeesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	_ = expandPayeesParams(argBuf, sqlDialect, p)
+	_ = colMask
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descPayees.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPayees, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item string
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanPayeesRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) Payees(pa PayeesPipelineParams) *sqlgen.RowFuture[string] {
+	p := PayeesParams{
+		TenantID:      pa.TenantID,
+		AfterSeller:   pa.AfterSeller,
+		Limit:         pa.Limit,
+		OnlySellers:   pa.OnlySellers,
+		ExceptSellers: pa.ExceptSellers,
+	}
+	vk, colMask, flagMask, approxArgs := computePayeesKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandPayeesPipelineParams(argBuf, sqlDialect, p, pl.p, pa.Released)
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+	}
+	fut := genrt.QueueRow(pl.p, descPayees.StmtID, descPayees, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *string) error { return scanPayeesRow(rs, dst, colMask) },
+	)
+	pl.p.BindForwarded()
+	return (*sqlgen.RowFuture[string])(fut)
+}
+
 type OpenPayoutsParams struct {
 	TenantID    int64
 	Before      *time.Time
-	AfterSeller int64
-	Limit       int64
-	Released    string
+	Payees      string
 	MaxMinor    int64
+	AfterSeller int64
 	Workflow    string
 	Queue       string
 	Version     int32
@@ -705,11 +859,10 @@ var descOpenPayouts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Package:    "ledgerdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 6, WithEnd: 277, WithMain: 278,
+	HoistWith:  true, WithSeg: 4, WithEnd: 277, WithMain: 278,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH RECURSIVE a AS MATERIALIZED (\n  SELECT CAST(", " AS bigint) AS tenant_id,\n         COALESCE(CAST(", " AS timestamptz), now()) AS before,\n         CAST(", " AS bigint) AS after_seller,\n         CAST(", " AS bigint) AS page,\n         cardinality(CAST(", " AS bigint[])) AS released\n), seller (id, n) AS (\n  SELECT after_seller, CAST(0 AS bigint) FROM a WHERE released < page\n  UNION ALL\n  SELECT next.seller_id, s.n + 1\n  FROM a CROSS JOIN seller s CROSS JOIN LATERAL (\n    SELECT p.seller_id FROM ledger.postings p\n    WHERE p.tenant_id = a.tenant_id AND p.credit = 'seller_available'\n      AND p.seller_id > s.id\n    ORDER BY p.seller_id\n    LIMIT 1) AS next\n  WHERE s.n < a.page\n), owed AS MATERIALIZED (\n  SELECT a.tenant_id, s.id AS seller_id, (\n      COALESCE((SELECT sum(c.amount_minor) FROM ledger.postings c\n        WHERE c.tenant_id = a.tenant_id AND c.credit = 'seller_available'\n          AND c.seller_id = s.id), 0)\n    - COALESCE((SELECT sum(d.amount_minor) FROM ledger.postings d\n        WHERE d.tenant_id = a.tenant_id AND d.debit = 'seller_available'\n          AND d.seller_id = s.id), 0))::int8 AS amount_minor\n  FROM a CROSS JOIN seller s\n  WHERE s.n > 0\n), opened AS (\n  INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor)\n  SELECT o.tenant_id, o.seller_id,\n         1 + COALESCE((SELECT max(x.number) FROM ledger.payouts x\n           WHERE x.tenant_id = o.tenant_id AND x.seller_id = o.seller_id), 0),\n         LEAST(o.amount_minor, ", ")\n  FROM owed o\n  WHERE o.amount_minor > 0 AND NOT EXISTS (\n    SELECT 1 FROM ledger.payouts x\n    WHERE x.tenant_id = o.tenant_id AND x.seller_id = o.seller_id\n      AND x.status = 'requested')\n  ORDER BY o.seller_id\n  ON CONFLICT DO NOTHING\n  RETURNING tenant_id, public_id\n)\nSELECT a.before, (SELECT count(*) FROM owed) AS sellers,\n       COALESCE((SELECT max(id) FROM seller), a.after_seller) AS last_seller,\n       (SELECT count(dbos.enqueue_workflow(\n          workflow_name => ", ",\n          queue_name => ", ",\n          positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n            'tenant', o.tenant_id, 'payout', o.public_id)],\n          workflow_id => 'payout:' || o.tenant_id || ':' || o.public_id))\n        FROM opened o) AS opened\n", "FROM a", ""},
+	Segments:  []string{"WITH a AS MATERIALIZED (\n  SELECT CAST(", " AS bigint) AS tenant_id,\n         COALESCE(CAST(", " AS timestamptz), now()) AS before,\n         CAST(", " AS bigint[]) AS payees\n), owed AS MATERIALIZED (\n  SELECT a.tenant_id, s.id AS seller_id, (\n      COALESCE((SELECT sum(c.amount_minor) FROM ledger.postings c\n        WHERE c.tenant_id = a.tenant_id AND c.credit = 'seller_available'\n          AND c.seller_id = s.id), 0)\n    - COALESCE((SELECT sum(d.amount_minor) FROM ledger.postings d\n        WHERE d.tenant_id = a.tenant_id AND d.debit = 'seller_available'\n          AND d.seller_id = s.id), 0))::int8 AS amount_minor\n  FROM a CROSS JOIN unnest(a.payees) AS s(id)\n), opened AS (\n  INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor)\n  SELECT o.tenant_id, o.seller_id,\n         1 + COALESCE((SELECT max(x.number) FROM ledger.payouts x\n           WHERE x.tenant_id = o.tenant_id AND x.seller_id = o.seller_id), 0),\n         LEAST(o.amount_minor, ", ")\n  FROM owed o\n  WHERE o.amount_minor > 0 AND NOT EXISTS (\n    SELECT 1 FROM ledger.payouts x\n    WHERE x.tenant_id = o.tenant_id AND x.seller_id = o.seller_id\n      AND x.status = 'requested')\n  ORDER BY o.seller_id\n  ON CONFLICT DO NOTHING\n  RETURNING tenant_id, public_id\n)\nSELECT a.before, cardinality(a.payees)::int8 AS sellers,\n       COALESCE(a.payees[cardinality(a.payees)], CAST(", " AS bigint))\n         AS last_seller,\n       (SELECT count(dbos.enqueue_workflow(\n          workflow_name => ", ",\n          queue_name => ", ",\n          positional_args => ARRAY[json_build_object('v', CAST(", " AS int),\n            'tenant', o.tenant_id, 'payout', o.public_id)],\n          workflow_id => 'payout:' || o.tenant_id || ':' || o.public_id))\n        FROM opened o) AS opened\n", "FROM a", ""},
 	Slots: []genrt.Slot{
-		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -729,10 +882,9 @@ func expandOpenPayoutsParams(dst *[]any, dialect genrt.Dialect, p OpenPayoutsPar
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Before)
-	*dst = append(*dst, p.AfterSeller)
-	*dst = append(*dst, p.Limit)
-	*dst = append(*dst, p.Released)
+	*dst = append(*dst, p.Payees)
 	*dst = append(*dst, p.MaxMinor)
+	*dst = append(*dst, p.AfterSeller)
 	*dst = append(*dst, p.Workflow)
 	*dst = append(*dst, p.Queue)
 	*dst = append(*dst, p.Version)
@@ -745,10 +897,9 @@ func expandOpenPayoutsParams(dst *[]any, dialect genrt.Dialect, p OpenPayoutsPar
 type OpenPayoutsPipelineParams struct {
 	TenantID    int64
 	Before      *time.Time
-	AfterSeller int64
-	Limit       int64
-	Released    sqlgen.Arg[string]
+	Payees      sqlgen.Arg[string]
 	MaxMinor    int64
+	AfterSeller int64
 	Workflow    string
 	Queue       string
 	Version     int32
@@ -759,10 +910,9 @@ func expandOpenPayoutsPipelineParams(dst *[]any, dialect genrt.Dialect, p OpenPa
 	_ = p
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Before)
-	*dst = append(*dst, p.AfterSeller)
-	*dst = append(*dst, p.Limit)
-	*dst = append(*dst, genrt.BindArg(h, "ledgerdb.OpenPayouts", "Released", fwd0))
+	*dst = append(*dst, genrt.BindArg(h, "ledgerdb.OpenPayouts", "Payees", fwd0))
 	*dst = append(*dst, p.MaxMinor)
+	*dst = append(*dst, p.AfterSeller)
 	*dst = append(*dst, p.Workflow)
 	*dst = append(*dst, p.Queue)
 	*dst = append(*dst, p.Version)
@@ -780,7 +930,7 @@ func computeOpenPayoutsKey(p OpenPayoutsParams) (genrt.VariantKey, uint64, uint6
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 13
+	approxArgs := 12
 	vk := genrt.MakeVariantKey(descOpenPayouts.StmtID, colMask, flagMask, orderKey)
 	return vk, colMask, flagMask, approxArgs
 }
@@ -839,16 +989,15 @@ func (pl *Pipeline) OpenPayouts(pa OpenPayoutsPipelineParams) *sqlgen.RowFuture[
 	p := OpenPayoutsParams{
 		TenantID:    pa.TenantID,
 		Before:      pa.Before,
-		AfterSeller: pa.AfterSeller,
-		Limit:       pa.Limit,
 		MaxMinor:    pa.MaxMinor,
+		AfterSeller: pa.AfterSeller,
 		Workflow:    pa.Workflow,
 		Queue:       pa.Queue,
 		Version:     pa.Version,
 	}
 	vk, colMask, flagMask, approxArgs := computeOpenPayoutsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
-	expandErr := expandOpenPayoutsPipelineParams(argBuf, sqlDialect, p, pl.p, pa.Released)
+	expandErr := expandOpenPayoutsPipelineParams(argBuf, sqlDialect, p, pl.p, pa.Payees)
 	in := genrt.RenderInput{
 		ColMask:  colMask,
 		FlagMask: flagMask,
@@ -1692,6 +1841,211 @@ func (pl *Pipeline) HandBackPayouts(p HandBackPayoutsParams) *sqlgen.SliceFuture
 		},
 	)
 	return (*sqlgen.SliceFuture[HandedBackPayout])(fut)
+}
+
+// PayableCols selects output columns of Payable: OR the PayableCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type PayableCols uint64
+
+const (
+	PayableColTenantID PayableCols = 1 << 0
+	PayableColBefore   PayableCols = 1 << 1
+	PayableColsAll     PayableCols = (1 << 2) - 1
+)
+
+type paramsPayable struct {
+	Before      *time.Time
+	AfterTenant int64
+	Releasable  sqlgen.Query
+	Limit       int64
+	SelectCols  PayableCols
+}
+
+var descPayable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "Payable",
+	Package:     "ledgerdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"t.tenant_id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM (SELECT COALESCE(CAST(", " AS timestamptz),\n        statement_timestamp()) AS before) AS w\nCROSS JOIN ledger.terms t\nWHERE t.tenant_id > ", "\n  AND (EXISTS (\n        SELECT 1 FROM (", ") AS r\n        WHERE r.tenant_id = t.tenant_id AND r.return_by <= w.before)\n    OR EXISTS (\n        SELECT 1 FROM ledger.postings b\n        WHERE b.tenant_id = t.tenant_id AND 'seller_available' IN (b.debit, b.credit)\n        GROUP BY b.seller_id\n        HAVING sum(CASE b.credit WHEN 'seller_available' THEN b.amount_minor\n                     ELSE -b.amount_minor END) > 0\n           AND NOT EXISTS (\n             SELECT 1 FROM ledger.payouts x\n             WHERE x.tenant_id = t.tenant_id AND x.seller_id = b.seller_id\n               AND x.status = 'requested')))\n", "ORDER BY t.tenant_id\nLIMIT ", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectGuardHaving},
+		{Kind: genrt.SlotScalar},
+	},
+	SelectColExprs: []string{"t.tenant_id", "w.before"},
+	NumSubs:        1,
+})
+
+func expandPayableParams(dst *[]any, dialect genrt.Dialect, p paramsPayable) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("ledgerdb.Payable", uint64(p.SelectCols), uint64(PayableColsAll)); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Before)
+	*dst = append(*dst, p.AfterTenant)
+	if err := genrt.AppendQueryArgs(&p.Releasable, dst, sqlEngine, "ledgerdb.Payable", "Releasable"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.Limit)
+	return nil
+}
+
+func expandPayableArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandPayableParams(dst, dialect, params.(paramsPayable))
+}
+
+func computePayableKey(p paramsPayable) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & PayableColsAll)
+	if colMask != 0 {
+		colMask |= 0x2
+	}
+	if colMask == uint64(PayableColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 8
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Releasable)
+	vk := genrt.MakeVariantKey(descPayable.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// PayableQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func PayableQuery(before *time.Time, afterTenant int64, releasable sqlgen.Query, limit int64, selectCols ...PayableCols) sqlgen.Query {
+	p := paramsPayable{
+		Before:      before,
+		AfterTenant: afterTenant,
+		Releasable:  releasable,
+		Limit:       limit,
+		SelectCols:  genrt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computePayableKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Releasable
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descPayable, in, p, expandPayableArgs)
+}
+
+func scanPayableRow(scanner interface{ Scan(...any) error }, dst *Payable, colMask uint64) error {
+	_ = colMask
+	var item Payable
+	var scanBuf [2]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(PayableColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.TenantID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.Before
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Payable(ctx context.Context, before *time.Time, afterTenant int64, releasable sqlgen.Query, limit int64, selectCols ...PayableCols) ([]Payable, error) {
+	return sqlgen.AppendTo(nil, q.PayableSeq(ctx, before, afterTenant, releasable, limit, selectCols...))
+}
+
+func (q *Queries) PayableSeq(ctx context.Context, before *time.Time, afterTenant int64, releasable sqlgen.Query, limit int64, selectCols ...PayableCols) iter.Seq2[Payable, error] {
+	return func(yield func(Payable, error) bool) {
+		var zero Payable
+		p := paramsPayable{
+			Before:      before,
+			AfterTenant: afterTenant,
+			Releasable:  releasable,
+			Limit:       limit,
+			SelectCols:  genrt.OrCols(selectCols),
+		}
+		vk, colMask, flagMask, approxArgs := computePayableKey(p)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandPayableParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		_ = colMask
+		var subsBuf [1]sqlgen.Query
+		subsBuf[0] = p.Releasable
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+			Subs:     subsBuf[:],
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descPayable.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descPayable, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
+		var item Payable
+		for sqlRows.Next() {
+			call.Row()
+			if err := scanPayableRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) Payable(before *time.Time, afterTenant int64, releasable sqlgen.Query, limit int64, selectCols ...PayableCols) *sqlgen.SliceFuture[Payable] {
+	p := paramsPayable{
+		Before:      before,
+		AfterTenant: afterTenant,
+		Releasable:  releasable,
+		Limit:       limit,
+		SelectCols:  genrt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computePayableKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandPayableParams(argBuf, sqlDialect, p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Releasable
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueSlice(pl.p, descPayable.StmtID, descPayable, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Payable) error { return scanPayableRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.SliceFuture[Payable])(fut)
 }
 
 type paramsStalledPayouts struct {

@@ -257,7 +257,8 @@ func TestAPayoutRefusedBeforeItsWorkflowIsLogged(t *testing.T) {
 	t.Parallel()
 	m := newMarket(t)
 	seller := m.owed(t, 1, 700)[0]
-	get(m.pay.PayOut(ctx, m.Tenant, 10, time.Minute))(t) // its workflow waits for a worker
+	// its workflow waits for a worker
+	get(m.pay.PayOut(ctx, m.Tenant, 10, time.Minute, unexpected(t)))(t)
 	id := m.payoutOf(t, seller)
 	m.calls(fakepay.Payout, fakepay.Decline)
 	item, _, err := m.pay.BeginPayout(ctx, m.Tenant, id)

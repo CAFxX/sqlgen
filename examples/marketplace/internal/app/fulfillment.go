@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/CAFxX/sqlgen"
@@ -29,12 +28,12 @@ import (
 type Fulfillment struct {
 	db         *platform.DB
 	sweepPages int           // MaxRunPages, which a test lowers
-	lockWait   time.Duration // SweepLockWait, which a test changes
+	lockWait   time.Duration // RunLockWait, which a test changes
 }
 
 // NewFulfillment returns the fulfillment of the marketplaces on db.
 func NewFulfillment(db *platform.DB) *Fulfillment {
-	return &Fulfillment{db, MaxRunPages, SweepLockWait}
+	return &Fulfillment{db, MaxRunPages, RunLockWait}
 }
 
 // Ship records that the seller sent its part of the order: the units, until now promised to it,
@@ -191,10 +190,10 @@ func (f *Fulfillment) ReceiveReturn(ctx context.Context, tenant platform.TenantI
 const (
 	// MaxSweepPage bounds the page of Sweep.
 	MaxSweepPage = 1000
-	// SweepLockWait bounds a sweep's wait for a lock on a payment, stock or order that what it
-	// takes touches, at each of Write's attempts: past it, the shipment or return waits for the
-	// next sweep (ErrHeld).
-	SweepLockWait = 200 * time.Millisecond
+	// RunLockWait bounds the wait of a sweep, or of a payout run, for a lock on a payment, stock,
+	// order, payout or seller that what it takes touches, at each of Write's attempts: past it,
+	// the row waits for the next (ErrHeld).
+	RunLockWait = 200 * time.Millisecond
 )
 
 // Swept counts what a sweep did.
@@ -215,7 +214,7 @@ var ErrNotSwept = errors.New("app: the sweep of a marketplace failed")
 // next sweep, and what was shipped, received or canceled meanwhile as it is.
 //
 // A page the database refuses (a row that breaks an invariant: a bug, or a hand edit), or that
-// meets another transaction (at each attempt it waits longer than SweepLockWait for a lock on what
+// meets another transaction (at each attempt it waits longer than RunLockWait for a lock on what
 // a row touches, or deadlocks), is read and run in halves, and halves of the halves that
 // fail, a round trip each, until each is done or is one row, which is left out of the rest of the
 // sweep and told to found: with the database's error, at every sweep until a person mends it, or
@@ -291,8 +290,12 @@ func (f *Fulfillment) sweepPage(ctx context.Context, tenant platform.TenantID,
 		return Swept{}, err
 	}
 	var err error
-	suborders, n := platform.Get(&err, canceled), platform.Get(&err, expired)
-	return Swept{Canceled: cardinality(suborders), Expired: int(n)}, err
+	text, n := platform.Get(&err, canceled), platform.Get(&err, expired)
+	if err != nil {
+		return Swept{}, err
+	}
+	suborders, err := platform.ParseIDArray(text)
+	return Swept{Canceled: len(suborders), Expired: int(n)}, err
 }
 
 // isolate is the error path of a page that failed for a row (isolable): it reads what the page
@@ -334,12 +337,4 @@ func (f *Fulfillment) isolate(ctx context.Context, tenant platform.TenantID,
 		},
 		found: found,
 	}.isolate(late, failed)
-}
-
-// cardinality is the number of elements of the text of a one-dimensional array.
-func cardinality(array string) int {
-	if array == "{}" {
-		return 0
-	}
-	return strings.Count(array, ",") + 1
 }

@@ -71,6 +71,8 @@ var composed = map[string]map[string]string{
 		"ReturnUnder":    "composes orders.SuborderNamed and OfBuyer (app tests)",
 		"LockReleasable": "composes payments.HeldSuborders (app tests)",
 		"Release":        "composes payments.HeldSuborders (app tests)",
+		"Releasing":      "composes orders.Suborders (app tests)",
+		"Releasable":     "composes payments.HeldSuborders (app tests)",
 		"ReturnedValue":  "composes orders.Suborders and Lines (app tests)",
 		"Restocked":      "composes orders.Suborders and Lines (app tests)",
 	},
@@ -83,6 +85,7 @@ var composed = map[string]map[string]string{
 		"PostReleases":  "composes orders.Suborders (app tests)",
 		"ReadPayout":    "composes tenants.Currency (app tests)",
 		"ObservePayout": "composes tenants.Currency (app tests)",
+		"Payable":       "composes fulfillment.Releasable (app tests)",
 	},
 	"orders": {
 		"CartOffers": "composes pricing.PricedOffers and catalog.SellableVariants (app tests)",

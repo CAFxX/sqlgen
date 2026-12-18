@@ -928,7 +928,7 @@ func TestReconciliationReadsOnlyWhatIsLeftOver(t *testing.T) {
 	}
 	pay := app.NewPayments(db, a.fake, func(platform.TenantID) []byte { return []byte(secret) },
 		items)
-	get(pay.PayOut(ctx, a.Tenant, 2, time.Minute))(t)
+	get(pay.PayOut(ctx, a.Tenant, 2, time.Minute, unexpected(t)))(t)
 	tx := get(a.super.Begin())(t)
 	defer tx.Rollback()
 	get(tx.Exec(`SET LOCAL enable_seqscan = off`))(t)

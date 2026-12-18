@@ -286,7 +286,7 @@ func TestARefundOrPayoutWorkflowWithAForgedItemAsksNothing(t *testing.T) {
 	})
 	refunds := m.canceled(t, 3)
 	sellers := m.owed(t, 2, 700)
-	get(m.pay.PayOut(ctx, m.Tenant, 10, time.Minute))(t)
+	get(m.pay.PayOut(ctx, m.Tenant, 10, time.Minute, unexpected(t)))(t)
 	refund := payments.RefundWorkflowID(m.Tenant, refunds[0].refund)
 	swapped := payments.RefundWorkflowID(m.Tenant, refunds[1].refund)
 	otherRefund := payments.RefundWorkflowID(m.Tenant, refunds[2].refund)

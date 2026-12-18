@@ -650,10 +650,9 @@ statements:
   - name: HeldSuborders
     kind: subquery
     sql: |
-      SELECT r.suborder_id
+      SELECT r.tenant_id, r.suborder_id
       FROM payments.refunds r
-      WHERE r.tenant_id = :tenant_id:int64
-        AND r.status IN ('requested', 'declined')
+      WHERE r.status IN ('requested', 'declined')
 
   - name: RefundedOf
     kind: subquery

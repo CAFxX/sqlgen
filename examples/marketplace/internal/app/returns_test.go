@@ -118,9 +118,17 @@ func (w *till) released(t testing.TB, p part) (yes bool) {
 	return yes
 }
 
+// unexpected fails the test at any finding.
+func unexpected(t testing.TB) func(app.Finding) {
+	return func(f app.Finding) {
+		t.Helper()
+		t.Errorf("found %+v", f)
+	}
+}
+
 func (w *till) payOut(t testing.TB, page int) app.Run {
 	t.Helper()
-	return get(w.pay.PayOut(ctx, w.Tenant, page, time.Minute))(t)
+	return get(w.pay.PayOut(ctx, w.Tenant, page, time.Minute, unexpected(t)))(t)
 }
 
 // payoutRow is a payout as the database has it.
@@ -351,7 +359,7 @@ func TestASellerIsPaidOnlyWhatCanNoLongerBeRefunded(t *testing.T) {
 		)
 		for range 6 {
 			all.Go(func() {
-				run, err := w.pay.PayOut(ctx, w.Tenant, 1, time.Minute)
+				run, err := w.pay.PayOut(ctx, w.Tenant, 1, time.Minute, unexpected(t))
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil {
@@ -445,7 +453,7 @@ func TestARunThatDidNotSeeAPayoutOpensNone(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		var err error
-		run, err = w.pay.PayOut(ctx, w.Tenant, 10, time.Minute)
+		run, err = w.pay.PayOut(ctx, w.Tenant, 10, time.Minute, unexpected(t))
 		done <- err
 	}()
 	testpg.WaitBlockedBy(t, w.DB(), pid, 1, done)
@@ -813,7 +821,7 @@ func TestTheReleaseMarksOnlyWhatStillHoldsNothing(t *testing.T) {
 	w := newTill(t)
 	db, sent := w.d.PlatformRecording(t, platform.RoleApp)
 	payOut := app.NewPayments(db, w.fake, nil, items)
-	get(payOut.PayOut(ctx, w.Tenant, 10, time.Minute))(t)
+	get(payOut.PayOut(ctx, w.Tenant, 10, time.Minute, unexpected(t)))(t)
 	var lock, mark testpg.Statement
 	for _, s := range sent.Take() {
 		switch {
@@ -1259,28 +1267,56 @@ func TestRunsAndSweepsDoMoreThanAPage(t *testing.T) {
 
 	// more sellers owed than a page, in two marketplaces
 	other := tillIn(t, shopIn(t, a.d, nil))
+	var poisoned []int64
 	for _, w := range []*till{a.till, other} {
 		for i := range 3 {
-			w.owes(t, w.seller(t, fmt.Sprint("owed-", i)), 100)
+			seller := w.seller(t, fmt.Sprint("owed-", i))
+			w.owes(t, seller, 100)
+			if w == other {
+				poisoned = append(poisoned, seller)
+			}
 		}
 	}
-	run, err := a.pay.PayOutAll(ctx, a.control, 1, time.Minute, func(f app.Finding) {
-		t.Errorf("found %+v", f)
-	})
+	run, err := a.pay.PayOutAll(ctx, a.control, 1, time.Minute, unexpected(t))
 	if err != nil || run != (app.Run{Opened: 6}) {
 		t.Fatalf("every run: %+v, %v", run, err)
 	}
-	// a run that fails is told, and does not stop the others
-	other.superExec(t, `UPDATE ledger.payouts SET status = 'failed', number = $2
-		WHERE tenant_id = $1`, other.Tenant, int64(1<<63-1))
-	a.superExec(t, `UPDATE ledger.payouts SET status = 'failed' WHERE tenant_id = $1
-		AND status = 'requested'`, a.Tenant)
+	// a seller whose payout the database refuses (a hand edit: its next would be numbered past
+	// the largest number) is told, as something for a person, and stops neither the sellers
+	// before and after it in its marketplace nor the other marketplaces; nor does it at the next
+	// run
+	failAll := func(w *till) {
+		t.Helper()
+		w.superExec(t, `UPDATE ledger.payouts SET status = 'failed' WHERE tenant_id = $1
+			AND status = 'requested'`, w.Tenant)
+	}
+	failAll(other)
+	other.superExec(t, `UPDATE ledger.payouts SET number = $2 WHERE tenant_id = $1
+		AND seller_id = $3`, other.Tenant, int64(1<<63-1), poisoned[1])
+	other.owes(t, other.seller(t, "clean"), 100)
+	failAll(a.till)
+	for _, want := range []app.Run{{Opened: 6}, {}} {
+		var found []app.Finding
+		run, err = a.pay.PayOutAll(ctx, a.control, 100, time.Minute,
+			func(f app.Finding) { found = append(found, f) })
+		if err != nil || run != want || len(found) != 1 || found[0].Tenant != other.Tenant ||
+			found[0].Seller != poisoned[1] || found[0].Suborder != (platform.PublicID{}) ||
+			platform.SQLState(found[0].Err) != "22003" || !found[0].NeedsPerson() {
+			t.Fatalf("with a seller refused: %+v, %v, %+v", run, err, found)
+		}
+	}
+	// a run of a marketplace that fails is told, and does not stop the others
+	failAll(a.till)
+	gone := a.d.Platform(t, platform.RoleApp)
+	if err := gone.SQL().Close(); err != nil {
+		t.Fatal(err)
+	}
 	var found []app.Finding
-	run, err = a.pay.PayOutAll(ctx, a.control, 100, time.Minute,
-		func(f app.Finding) { found = append(found, f) })
-	if err != nil || run != (app.Run{Opened: 3}) || len(found) != 1 ||
-		found[0].Tenant != other.Tenant || found[0].Err == nil {
-		t.Fatalf("with one failing: %+v, %v, %+v", run, err, found)
+	run, err = app.NewPayments(gone, a.fake, nil, items).PayOutAll(ctx, a.control, 100,
+		time.Minute, func(f app.Finding) { found = append(found, f) })
+	if err != nil || run != (app.Run{}) || len(found) != 2 || found[0].Tenant != a.Tenant ||
+		found[1].Tenant != other.Tenant || found[0].Err == nil || found[0].NeedsPerson() {
+		t.Fatalf("with every run failing: %+v, %v, %+v", run, err, found)
 	}
 	cut, cancel := context.WithCancel(ctx)
 	cancel()
@@ -1292,7 +1328,7 @@ func TestRunsAndSweepsDoMoreThanAPage(t *testing.T) {
 		page    int
 		attempt time.Duration
 	}{{0, time.Minute}, {app.MaxPayoutPage + 1, time.Minute}, {1, 0}} {
-		if _, err := a.pay.PayOut(ctx, a.Tenant, bad.page, bad.attempt); err == nil {
+		if _, err := a.pay.PayOut(ctx, a.Tenant, bad.page, bad.attempt, ignore); err == nil {
 			t.Errorf("a run with %+v", bad)
 		}
 		if _, err := a.pay.PayOutAll(ctx, a.control, bad.page, bad.attempt, ignore); err == nil {
@@ -1327,7 +1363,7 @@ func TestAPageOfAPayoutRunReadsItsSellersOnly(t *testing.T) {
 	a.d.Freeze(t)
 	db, sent := a.d.PlatformRecording(t, platform.RoleApp)
 	payOut := app.NewPayments(db, a.fake, nil, items)
-	get(payOut.PayOut(ctx, a.Tenant, 2, time.Minute))(t)
+	get(payOut.PayOut(ctx, a.Tenant, 2, time.Minute, unexpected(t)))(t)
 	const sellers = 2000
 	a.superExec(t, `WITH p AS (
 			INSERT INTO tenants.parties (tenant_id, kind, display_name)
@@ -1346,18 +1382,20 @@ func TestAPageOfAPayoutRunReadsItsSellersOnly(t *testing.T) {
 		FROM s JOIN j ON j.reference = 'release:bulk-' || s.id`, a.Tenant, sellers)
 	a.d.Analyze(t)
 	explain := a.d.Explainer(t, a.Tenant, testpg.PlanLimit)
-	pages := 0
+	explained := 0
 	for _, s := range sent.Take() {
-		if !strings.Contains(s.SQL, "INSERT INTO ledger.payouts") {
+		// the page's sellers (Payees) and their payouts (OpenPayouts)
+		if !strings.Contains(s.SQL, "WITH RECURSIVE") &&
+			!strings.Contains(s.SQL, "INSERT INTO ledger.payouts") {
 			continue
 		}
-		pages++
+		explained++
 		if work := explain(s).Work; work > sellers/10 {
-			t.Errorf("%.0f units of work for a page of 2 of %d sellers", work, sellers)
+			t.Errorf("%.0f units of work for a page of 2 of %d sellers: %s", work, sellers, s.SQL)
 		}
 	}
-	if pages != 1 {
-		t.Fatalf("explained %d pages", pages)
+	if explained != 2 {
+		t.Fatalf("explained %d statements of one page", explained)
 	}
 }
 
@@ -1378,7 +1416,7 @@ func TestAPayoutRunStopsAtItsLimit(t *testing.T) {
 	run := func(pages, page int, want app.Run, capped bool) {
 		t.Helper()
 		app.CapRuns(pay, pages)
-		got, err := pay.PayOut(ctx, a.Tenant, page, time.Minute)
+		got, err := pay.PayOut(ctx, a.Tenant, page, time.Minute, unexpected(t))
 		if got != want || errors.Is(err, app.ErrRunCapped) != capped || (err != nil) != capped {
 			t.Fatalf("a run of %d pages of %d: %+v, %v; want %+v, capped %v", pages, page, got,
 				err, want, capped)
@@ -1394,8 +1432,14 @@ func TestAPayoutRunStopsAtItsLimit(t *testing.T) {
 	run(2, 1, app.Run{}, true) // the last two are not reached again
 	run(2, 3, app.Run{Opened: 2}, false)
 
+	// a marketplace with no more work is not listed; one with work, whose run stops, is told of
 	var found []app.Finding
 	app.CapRuns(pay, 1)
+	if run, err := pay.PayOutAll(ctx, a.control, 1, time.Minute,
+		unexpected(t)); err != nil || run != (app.Run{}) {
+		t.Fatalf("nothing to do: %+v, %v", run, err)
+	}
+	a.owes(t, a.seller(t, "capped-more"), 100)
 	if _, err := pay.PayOutAll(ctx, a.control, 1, time.Minute,
 		func(f app.Finding) { found = append(found, f) }); err != nil {
 		t.Fatal(err)

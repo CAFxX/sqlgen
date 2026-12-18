@@ -13,7 +13,7 @@ import (
 const maxLeftOut = 64
 
 // ErrHeld is the error of a finding of a row a run left to the next for another transaction (a
-// lock held past SweepLockWait, or a deadlock its retries met again).
+// lock held past RunLockWait, or a deadlock its retries met again).
 var ErrHeld = errors.New("app: held by another transaction")
 
 // errGone is the error of an isolation when nothing of what failed is left: a run beside this one

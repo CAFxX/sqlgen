@@ -202,6 +202,14 @@ type ReturnRow struct {
 	ReceiveBy time.Time
 }
 
+// Releasing is a row of the statements that return it. A field the call did not fill holds its zero value:
+// a column left out of the call's SelectCols mask.
+type Releasing struct {
+	SuborderID int64
+	PublicID   platform.PublicID
+	SellerID   int64
+}
+
 type paramsOpen struct {
 	WithinSeconds int64
 	Captured      sqlgen.Query
@@ -2453,19 +2461,23 @@ func (pl *Pipeline) ReturnOf(tenantID int64, returnParam platform.PublicID, sell
 	return (*sqlgen.RowFuture[ReturnRow])(fut)
 }
 
-type paramsLockReleasable struct {
-	TenantID int64
-	Before   *time.Time
-	Held     sqlgen.Query
-	Limit    int64
+type LockReleasableParams struct {
+	OnlySuborders   *string
+	ExceptSuborders string
+	TenantID        int64
+	Before          *time.Time
+	Held            sqlgen.Query
+	Limit           int64
 }
 
 var descLockReleasable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:     "LockReleasable",
 	Package:  "fulfillmentdb",
 	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH due AS (\n  SELECT h.suborder_id FROM fulfillment.shipments h\n  WHERE h.tenant_id = ", " AND h.released_at IS NULL\n    AND h.return_by <= COALESCE(CAST(", " AS timestamptz), now())\n    AND NOT EXISTS (\n      SELECT 1 FROM fulfillment.returns r\n      WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n        AND r.status = 'requested')\n    AND NOT EXISTS (\n      SELECT 1 FROM (", ") AS x WHERE x.suborder_id = h.suborder_id)\n  ORDER BY h.return_by, h.suborder_id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF h SKIP LOCKED\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM due ORDER BY suborder_id) AS text) AS ids", "", ""},
+	Segments: []string{"WITH a AS (\n  SELECT CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT h.suborder_id FROM a, fulfillment.shipments h\n  WHERE h.tenant_id = ", " AND h.released_at IS NULL\n    AND h.return_by <= COALESCE(CAST(", " AS timestamptz), now())\n    AND (a.only IS NULL OR h.suborder_id = ANY (a.only))\n    AND h.suborder_id <> ALL (a.except)\n    AND NOT EXISTS (\n      SELECT 1 FROM fulfillment.returns r\n      WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n        AND r.status = 'requested')\n    AND NOT EXISTS (\n      SELECT 1 FROM (", ") AS x\n      WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)\n  ORDER BY h.return_by, h.suborder_id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF h SKIP LOCKED\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM due ORDER BY suborder_id) AS text) AS ids", "", ""},
 	Slots: []genrt.Slot{
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
@@ -2478,9 +2490,11 @@ var descLockReleasable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	NumSubs:    1,
 })
 
-func expandLockReleasableParams(dst *[]any, dialect genrt.Dialect, p paramsLockReleasable) error {
+func expandLockReleasableParams(dst *[]any, dialect genrt.Dialect, p LockReleasableParams) error {
 	_ = dialect
 	_ = p
+	*dst = append(*dst, p.OnlySuborders)
+	*dst = append(*dst, p.ExceptSuborders)
 	*dst = append(*dst, p.TenantID)
 	*dst = append(*dst, p.Before)
 	if err := genrt.AppendQueryArgs(&p.Held, dst, sqlEngine, "fulfillmentdb.LockReleasable", "Held"); err != nil {
@@ -2491,17 +2505,17 @@ func expandLockReleasableParams(dst *[]any, dialect genrt.Dialect, p paramsLockR
 }
 
 func expandLockReleasableArgs(dst *[]any, dialect genrt.Dialect, params any) error {
-	return expandLockReleasableParams(dst, dialect, params.(paramsLockReleasable))
+	return expandLockReleasableParams(dst, dialect, params.(LockReleasableParams))
 }
 
-func computeLockReleasableKey(p paramsLockReleasable) (genrt.VariantKey, uint64, uint64, int) {
+func computeLockReleasableKey(p LockReleasableParams) (genrt.VariantKey, uint64, uint64, int) {
 	_ = p
 	var colMask uint64
 	var flagMask uint64
 	var orderSpec genrt.Order
 	var hasSeek bool
 	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
-	approxArgs := 8
+	approxArgs := 10
 	var d0 uint64
 	d0 = genrt.QueryShapeTag(p.Held)
 	vk := genrt.MakeVariantKey(descLockReleasable.StmtID, colMask, flagMask, orderKey, d0)
@@ -2509,13 +2523,7 @@ func computeLockReleasableKey(p paramsLockReleasable) (genrt.VariantKey, uint64,
 }
 
 // LockReleasableQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
-func LockReleasableQuery(tenantID int64, before *time.Time, held sqlgen.Query, limit int64) sqlgen.Query {
-	p := paramsLockReleasable{
-		TenantID: tenantID,
-		Before:   before,
-		Held:     held,
-		Limit:    limit,
-	}
+func LockReleasableQuery(p LockReleasableParams) sqlgen.Query {
 	_, colMask, flagMask, _ := computeLockReleasableKey(p)
 	var subsBuf [1]sqlgen.Query
 	subsBuf[0] = p.Held
@@ -2539,14 +2547,8 @@ func scanLockReleasableRow(scanner interface{ Scan(...any) error }, dst *string,
 	return nil
 }
 
-func (q *Queries) LockReleasable(ctx context.Context, tenantID int64, before *time.Time, held sqlgen.Query, limit int64) (string, error) {
+func (q *Queries) LockReleasable(ctx context.Context, p LockReleasableParams) (string, error) {
 	var zero string
-	p := paramsLockReleasable{
-		TenantID: tenantID,
-		Before:   before,
-		Held:     held,
-		Limit:    limit,
-	}
 	vk, colMask, flagMask, approxArgs := computeLockReleasableKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	defer genrt.ReleaseArgs(argBuf)
@@ -2574,13 +2576,7 @@ func (q *Queries) LockReleasable(ctx context.Context, tenantID int64, before *ti
 	return item, nil
 }
 
-func (pl *Pipeline) LockReleasable(tenantID int64, before *time.Time, held sqlgen.Query, limit int64) *sqlgen.RowFuture[string] {
-	p := paramsLockReleasable{
-		TenantID: tenantID,
-		Before:   before,
-		Held:     held,
-		Limit:    limit,
-	}
+func (pl *Pipeline) LockReleasable(p LockReleasableParams) *sqlgen.RowFuture[string] {
 	vk, colMask, flagMask, approxArgs := computeLockReleasableKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandLockReleasableParams(argBuf, sqlDialect, p)
@@ -2608,9 +2604,9 @@ var descRelease = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:    "fulfillmentdb",
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
-	HoistWith:  true, WithSeg: 3, WithEnd: 71, WithMain: 72,
+	HoistWith:  true, WithSeg: 3, WithEnd: 107, WithMain: 108,
 	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH released AS (\n  UPDATE fulfillment.shipments h SET released_at = statement_timestamp()\n  WHERE h.tenant_id = ", "\n    AND h.suborder_id = ANY (CAST(", " AS bigint[]))\n    AND NOT EXISTS (\n      SELECT 1 FROM fulfillment.returns r\n      WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n        AND r.status = 'requested')\n    AND NOT EXISTS (\n      SELECT 1 FROM (", ") AS x WHERE x.suborder_id = h.suborder_id)\n  RETURNING h.suborder_id\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM released ORDER BY suborder_id) AS text)\n  AS ids", "", ""},
+	Segments:  []string{"WITH released AS (\n  UPDATE fulfillment.shipments h SET released_at = statement_timestamp()\n  WHERE h.tenant_id = ", "\n    AND h.suborder_id = ANY (CAST(", " AS bigint[]))\n    AND NOT EXISTS (\n      SELECT 1 FROM fulfillment.returns r\n      WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n        AND r.status = 'requested')\n    AND NOT EXISTS (\n      SELECT 1 FROM (", ") AS x\n      WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)\n  RETURNING h.suborder_id\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM released ORDER BY suborder_id) AS text)\n  AS ids", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -2747,6 +2743,221 @@ func (pl *Pipeline) Release(tenantID int64, locked sqlgen.Arg[string], held sqlg
 	)
 	pl.p.BindForwarded()
 	return (*sqlgen.RowFuture[string])(fut)
+}
+
+// ReleasingCols selects output columns of Releasing: OR the ReleasingCol<X> constants together. The zero value
+// selects every column; a bit that is not one of the constants makes the call fail with
+// sqlgen.ErrInvalidArgument.
+type ReleasingCols uint64
+
+const (
+	ReleasingColSuborderID ReleasingCols = 1 << 0
+	ReleasingColPublicID   ReleasingCols = 1 << 1
+	ReleasingColSellerID   ReleasingCols = 1 << 2
+	ReleasingColsAll       ReleasingCols = (1 << 3) - 1
+)
+
+type paramsReleasing struct {
+	Suborders  sqlgen.Query
+	TenantID   int64
+	Locked     string
+	SelectCols ReleasingCols
+}
+
+var descReleasing = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:        "Releasing",
+	Package:     "fulfillmentdb",
+	StmtVerb:    genrt.VerbSelect,
+	TopOrderBy:  true,
+	SortKeys:    []string{"h.suborder_id"},
+	SortKeyMods: []string{""},
+	Segments:    []string{"SELECT ", "\n", "FROM fulfillment.shipments h\nJOIN (", ") AS s\n  ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id\nWHERE h.tenant_id = ", "\n  AND h.suborder_id = ANY (CAST(", " AS bigint[]))\n", "ORDER BY h.suborder_id"},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotSelectCols},
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotScalar},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	SelectColExprs: []string{"h.suborder_id", "s.public_id", "h.seller_id"},
+	NumSubs:        1,
+})
+
+func expandReleasingParams(dst *[]any, dialect genrt.Dialect, p paramsReleasing) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("fulfillmentdb.Releasing", uint64(p.SelectCols), uint64(ReleasingColsAll)); err != nil {
+		return err
+	}
+	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "fulfillmentdb.Releasing", "Suborders"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, p.Locked)
+	return nil
+}
+
+func expandReleasingPipelineParams(dst *[]any, dialect genrt.Dialect, p paramsReleasing, h *genrt.Pipeline, fwd0 sqlgen.Arg[string]) error {
+	_ = dialect
+	_ = p
+	if err := genrt.CheckCols("fulfillmentdb.Releasing", uint64(p.SelectCols), uint64(ReleasingColsAll)); err != nil {
+		return err
+	}
+	if err := genrt.AppendQueryArgs(&p.Suborders, dst, sqlEngine, "fulfillmentdb.Releasing", "Suborders"); err != nil {
+		return err
+	}
+	*dst = append(*dst, p.TenantID)
+	*dst = append(*dst, genrt.BindArg(h, "fulfillmentdb.Releasing", "Locked", fwd0))
+	return nil
+}
+
+func expandReleasingArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandReleasingParams(dst, dialect, params.(paramsReleasing))
+}
+
+func computeReleasingKey(p paramsReleasing) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	colMask = uint64(p.SelectCols & ReleasingColsAll)
+	if colMask == uint64(ReleasingColsAll) {
+		colMask = 0
+	}
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 7
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Suborders)
+	vk := genrt.MakeVariantKey(descReleasing.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ReleasingQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ReleasingQuery(suborders sqlgen.Query, tenantID int64, locked string, selectCols ...ReleasingCols) sqlgen.Query {
+	p := paramsReleasing{
+		Suborders:  suborders,
+		TenantID:   tenantID,
+		Locked:     locked,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	_, colMask, flagMask, _ := computeReleasingKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descReleasing, in, p, expandReleasingArgs)
+}
+
+func scanReleasingRow(scanner interface{ Scan(...any) error }, dst *Releasing, colMask uint64) error {
+	_ = colMask
+	var item Releasing
+	var scanBuf [3]any
+	scanCount := 0
+	effMask := colMask
+	if effMask == 0 {
+		effMask = uint64(ReleasingColsAll)
+	}
+	if (effMask & (1 << 0)) != 0 {
+		scanBuf[scanCount] = &item.SuborderID
+		scanCount++
+	}
+	if (effMask & (1 << 1)) != 0 {
+		scanBuf[scanCount] = &item.PublicID
+		scanCount++
+	}
+	if (effMask & (1 << 2)) != 0 {
+		scanBuf[scanCount] = &item.SellerID
+		scanCount++
+	}
+	scanSlice := scanBuf[:scanCount]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) Releasing(ctx context.Context, suborders sqlgen.Query, tenantID int64, locked string, selectCols ...ReleasingCols) ([]Releasing, error) {
+	return sqlgen.AppendTo(nil, q.ReleasingSeq(ctx, suborders, tenantID, locked, selectCols...))
+}
+
+func (q *Queries) ReleasingSeq(ctx context.Context, suborders sqlgen.Query, tenantID int64, locked string, selectCols ...ReleasingCols) iter.Seq2[Releasing, error] {
+	return func(yield func(Releasing, error) bool) {
+		var zero Releasing
+		p := paramsReleasing{
+			Suborders:  suborders,
+			TenantID:   tenantID,
+			Locked:     locked,
+			SelectCols: genrt.OrCols(selectCols),
+		}
+		vk, colMask, flagMask, approxArgs := computeReleasingKey(p)
+		argBuf := genrt.AcquireArgsCap(approxArgs)
+		defer genrt.ReleaseArgs(argBuf)
+		if err := expandReleasingParams(argBuf, sqlDialect, p); err != nil {
+			yield(zero, err)
+			return
+		}
+		_ = colMask
+		var subsBuf [1]sqlgen.Query
+		subsBuf[0] = p.Suborders
+		in := genrt.RenderInput{
+			ColMask:  colMask,
+			FlagMask: flagMask,
+			Subs:     subsBuf[:],
+		}
+		defer genrt.BeginParts(q.txCache, true).End()
+		sqlRows, call, err := q.cache.Query(ctx, q.db, q.txCache, q.usePrepared, vk, descReleasing.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descReleasing, &in, (*argBuf)...)
+		if err != nil {
+			yield(zero, err)
+			return
+		}
+		defer genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, nil)
+		var item Releasing
+		for sqlRows.Next() {
+			call.Row()
+			if err := scanReleasingRow(sqlRows, &item, colMask); err != nil {
+				genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+				yield(zero, err)
+				return
+			}
+			if !yield(item, nil) {
+				return
+			}
+		}
+		err = sqlRows.Err()
+		genrt.ReleaseRows(q.txCache, sqlEngine, &sqlRows, &call, err)
+		if err != nil {
+			yield(zero, err)
+		}
+	}
+}
+
+func (pl *Pipeline) Releasing(suborders sqlgen.Query, tenantID int64, locked sqlgen.Arg[string], selectCols ...ReleasingCols) *sqlgen.SliceFuture[Releasing] {
+	p := paramsReleasing{
+		Suborders:  suborders,
+		TenantID:   tenantID,
+		SelectCols: genrt.OrCols(selectCols),
+	}
+	vk, colMask, flagMask, approxArgs := computeReleasingKey(p)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandReleasingPipelineParams(argBuf, sqlDialect, p, pl.p, locked)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Suborders
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	fut := genrt.QueueSlice(pl.p, descReleasing.StmtID, descReleasing, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *Releasing) error { return scanReleasingRow(rs, dst, colMask) },
+	)
+	pl.p.BindForwarded()
+	return (*sqlgen.SliceFuture[Releasing])(fut)
 }
 
 type paramsReturnedValue struct {
@@ -2901,4 +3112,64 @@ func RestockedQuery(suborders sqlgen.Query, orderLines sqlgen.Query, tenantID in
 		Subs:     subsBuf[:],
 	}
 	return genrt.NewQuery(descRestocked, in, p, expandRestockedArgs)
+}
+
+type paramsReleasable struct {
+	Held sqlgen.Query
+}
+
+var descReleasable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:     "Releasable",
+	Package:  "fulfillmentdb",
+	StmtVerb: genrt.VerbSelect,
+	Segments: []string{"SELECT h.tenant_id, h.return_by\n", "FROM fulfillment.shipments h\nWHERE h.released_at IS NULL AND h.return_by IS NOT NULL\n  AND NOT EXISTS (\n    SELECT 1 FROM fulfillment.returns r\n    WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n      AND r.status = 'requested')\n  AND NOT EXISTS (\n    SELECT 1 FROM (", ") AS x\n    WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotQuery},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	NumSubs: 1,
+})
+
+func expandReleasableParams(dst *[]any, dialect genrt.Dialect, p paramsReleasable) error {
+	_ = dialect
+	_ = p
+	if err := genrt.AppendQueryArgs(&p.Held, dst, sqlEngine, "fulfillmentdb.Releasable", "Held"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func expandReleasableArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandReleasableParams(dst, dialect, params.(paramsReleasable))
+}
+
+func computeReleasableKey(p paramsReleasable) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = genrt.QueryShapeTag(p.Held)
+	vk := genrt.MakeVariantKey(descReleasable.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// ReleasableQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func ReleasableQuery(held sqlgen.Query) sqlgen.Query {
+	p := paramsReleasable{
+		Held: held,
+	}
+	_, colMask, flagMask, _ := computeReleasableKey(p)
+	var subsBuf [1]sqlgen.Query
+	subsBuf[0] = p.Held
+	in := genrt.RenderInput{
+		ColMask:  colMask,
+		FlagMask: flagMask,
+		Subs:     subsBuf[:],
+	}
+	return genrt.NewQuery(descReleasable, in, p, expandReleasableArgs)
 }

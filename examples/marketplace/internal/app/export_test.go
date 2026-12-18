@@ -25,11 +25,24 @@ func CapRuns(s *Payments, pages int) { s.runPages = pages }
 // CapSweeps lowers the pages of f's sweep of a marketplace (MaxRunPages).
 func CapSweeps(f *Fulfillment, pages int) { f.sweepPages = pages }
 
+// PayableMarketplaces lists the marketplaces where a payout run has work, as PayOutAll does.
+func PayableMarketplaces(ctx context.Context, control *platform.DB) (all []platform.TenantID,
+	err error) {
+	listed := pages(payable(MaxPayoutPage), func(m ledger.Payable) error {
+		all = append(all, platform.TenantID(m.TenantID))
+		return nil
+	})
+	return all, walk(ctx, control, MaxPayoutPage, listed)
+}
+
 // Isolable and Held are what a sweep takes apart, and what of it it leaves to the next.
 var Isolable, Held = isolable, held
 
-// SetSweepLockWait sets how long f's sweep waits for a lock (SweepLockWait).
+// SetSweepLockWait sets how long f's sweep waits for a lock (RunLockWait).
 func SetSweepLockWait(f *Fulfillment, wait time.Duration) { f.lockWait = wait }
+
+// SetPayoutLockWait sets how long s's payout runs wait for a lock (RunLockWait).
+func SetPayoutLockWait(s *Payments, wait time.Duration) { s.lockWait = wait }
 
 // QueueCheckout queues the script of Checkout on p, for a test that measures its statements, and
 // returns the read of the order placed under the request's key.
