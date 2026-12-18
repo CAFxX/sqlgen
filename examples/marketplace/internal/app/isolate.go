@@ -40,7 +40,8 @@ type isolation[R any, D tally[D]] struct {
 // isolate is the error path of a page that failed (failed): rows is what it would take, as it
 // stands, read since, which it runs in halves (split). Each row that fails alone is left out of
 // the pick and told to found. A page with no row left is errGone; one in which no row is done or
-// fails alone did not fail for a row: its error.
+// fails alone did not fail for a row: its error, but when it met another transaction, which has
+// let go since.
 func (iso isolation[R, D]) isolate(rows []R, failed error) (D, error) {
 	var none D
 	if len(rows) == 0 {
@@ -48,7 +49,7 @@ func (iso isolation[R, D]) isolate(rows []R, failed error) (D, error) {
 	}
 	left := iso.leftOut()
 	done, err := iso.split(rows)
-	if err == nil && done == none && iso.leftOut() == left {
+	if err == nil && done == none && iso.leftOut() == left && !held(failed) {
 		err = fmt.Errorf("app: a page failed, and none of its %d rows alone: %w", len(rows),
 			failed)
 	}

@@ -31,8 +31,8 @@ type Reconciliation struct {
 const MaxReconciliationPage = 1000
 
 // Finding is something a pass of Payments.Reconcile, of Fulfillment.Sweep or of the payout runs
-// could not settle. A finding of a tenant alone is of its payout run, or of its sweep
-// (ErrNotSwept).
+// could not settle. A finding of a tenant alone is of its payout run (ErrNotPaidOut), or of its
+// sweep (ErrNotSwept).
 type Finding struct {
 	Tenant  platform.TenantID
 	Payment platform.PublicID // zero when it is about no payment
@@ -65,19 +65,20 @@ type Finding struct {
 // failed, so that the seller has not had theirs; a refund or payout was sent and not recorded
 // (ErrUnrecorded); the database refused to cancel an overdue shipment or expire an overdue return,
 // to release a seller's money or pay a seller (not another transaction: ErrHeld), or a
-// marketplace's sweep failed (ErrNotSwept), so that a buyer may have neither the goods nor the
-// money, a return stays open or a seller goes unpaid; or a payout run or a sweep stopped at its
-// limit (ErrRunCapped), so that sellers may go unpaid or buyers wait; or reconciliation handed it
-// back again (HandBacks of 2 or more), so that its workflows stopped twice since it last moved, or
-// gave it up (ErrGivenUp). What is unfinished is tried again, by its workflow or the next pass,
-// unless it was given up.
+// marketplace's sweep or payout run failed (ErrNotSwept, ErrNotPaidOut), so that a buyer may have
+// neither the goods nor the money, a return stays open or a seller goes unpaid; or a payout run or
+// a sweep stopped at its limit (ErrRunCapped), so that sellers may go unpaid or buyers wait; or
+// reconciliation handed it back again (HandBacks of 2 or more), so that its workflows stopped
+// twice since it last moved, or gave it up (ErrGivenUp). What is unfinished is tried again, by its
+// workflow or the next pass, unless it was given up.
 func (f Finding) NeedsPerson() bool {
 	return f.Event != "" || f.Status == payments.Capturing ||
 		f.RefundStatus == payments.RefundDeclined || f.PayoutStatus == ledger.PayoutFailed ||
 		(f.Suborder != platform.PublicID{} || f.Return != platform.PublicID{} || f.Seller != 0) &&
 			!errors.Is(f.Err, ErrHeld) ||
 		errors.Is(f.Err, ErrUnconfirmed) || errors.Is(f.Err, ErrUnrecorded) ||
-		errors.Is(f.Err, ErrRunCapped) || errors.Is(f.Err, ErrNotSwept) || f.HandBacks > 1
+		errors.Is(f.Err, ErrRunCapped) || errors.Is(f.Err, ErrNotSwept) ||
+		errors.Is(f.Err, ErrNotPaidOut) || f.HandBacks > 1
 }
 
 // ErrGivenUp is the error of a finding of a payment, refund or payout that stopped after its eighth

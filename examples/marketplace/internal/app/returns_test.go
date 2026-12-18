@@ -1283,8 +1283,8 @@ func TestRunsAndSweepsDoMoreThanAPage(t *testing.T) {
 	}
 	// a seller whose payout the database refuses (a hand edit: its next would be numbered past
 	// the largest number) is told, as something for a person, and stops neither the sellers
-	// before and after it in its marketplace nor the other marketplaces; nor does it at the next
-	// run
+	// before and after it in its marketplace, on its page or the next, nor the other
+	// marketplaces; nor does it at the next run, which has nothing else to do
 	failAll := func(w *till) {
 		t.Helper()
 		w.superExec(t, `UPDATE ledger.payouts SET status = 'failed' WHERE tenant_id = $1
@@ -1294,12 +1294,18 @@ func TestRunsAndSweepsDoMoreThanAPage(t *testing.T) {
 	other.superExec(t, `UPDATE ledger.payouts SET number = $2 WHERE tenant_id = $1
 		AND seller_id = $3`, other.Tenant, int64(1<<63-1), poisoned[1])
 	other.owes(t, other.seller(t, "clean"), 100)
-	failAll(a.till)
-	for _, want := range []app.Run{{Opened: 6}, {}} {
+	for _, c := range []struct {
+		page int
+		want app.Run
+	}{{100, app.Run{Opened: 6}}, {1, app.Run{Opened: 6}}, {10, app.Run{}}} {
+		if c.want != (app.Run{}) {
+			failAll(a.till)
+			failAll(other)
+		}
 		var found []app.Finding
-		run, err = a.pay.PayOutAll(ctx, a.control, 100, time.Minute,
+		run, err = a.pay.PayOutAll(ctx, a.control, c.page, time.Minute,
 			func(f app.Finding) { found = append(found, f) })
-		if err != nil || run != want || len(found) != 1 || found[0].Tenant != other.Tenant ||
+		if err != nil || run != c.want || len(found) != 1 || found[0].Tenant != other.Tenant ||
 			found[0].Seller != poisoned[1] || found[0].Suborder != (platform.PublicID{}) ||
 			platform.SQLState(found[0].Err) != "22003" || !found[0].NeedsPerson() {
 			t.Fatalf("with a seller refused: %+v, %v, %+v", run, err, found)
@@ -1315,8 +1321,13 @@ func TestRunsAndSweepsDoMoreThanAPage(t *testing.T) {
 	run, err = app.NewPayments(gone, a.fake, nil, items).PayOutAll(ctx, a.control, 100,
 		time.Minute, func(f app.Finding) { found = append(found, f) })
 	if err != nil || run != (app.Run{}) || len(found) != 2 || found[0].Tenant != a.Tenant ||
-		found[1].Tenant != other.Tenant || found[0].Err == nil || found[0].NeedsPerson() {
+		found[1].Tenant != other.Tenant {
 		t.Fatalf("with every run failing: %+v, %v, %+v", run, err, found)
+	}
+	for _, f := range found {
+		if !errors.Is(f.Err, app.ErrNotPaidOut) || !f.NeedsPerson() {
+			t.Fatalf("with every run failing: found %+v", f)
+		}
 	}
 	cut, cancel := context.WithCancel(ctx)
 	cancel()
@@ -1445,7 +1456,8 @@ func TestAPayoutRunStopsAtItsLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(found) != 1 || found[0].Tenant != a.Tenant ||
-		!errors.Is(found[0].Err, app.ErrRunCapped) || !found[0].NeedsPerson() {
+		!errors.Is(found[0].Err, app.ErrRunCapped) || !errors.Is(found[0].Err, app.ErrNotPaidOut) ||
+		!found[0].NeedsPerson() {
 		t.Errorf("found %+v", found)
 	}
 }

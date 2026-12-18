@@ -321,8 +321,8 @@ func (w *Worker) report(ctx context.Context) func(app.Finding) {
 			what = "a payout"
 		case errors.Is(f.Err, app.ErrNotSwept):
 			what = "a marketplace's sweep"
-		case f.Payment == platform.PublicID{} && f.Status == "" && f.Event == "":
-			what = "a payout run"
+		case errors.Is(f.Err, app.ErrNotPaidOut):
+			what = "a marketplace's payout run"
 		}
 		level, says := slog.LevelWarn, " is not ended"
 		if f.NeedsPerson() {

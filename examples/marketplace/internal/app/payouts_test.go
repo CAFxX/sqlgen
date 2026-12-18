@@ -29,7 +29,7 @@ func TestThePayoutRunsVisitOnlyTheMarketplacesWithWork(t *testing.T) {
 	listed := func() bool {
 		t.Helper()
 		all := get(app.PayableMarketplaces(ctx, a.control))(t)
-		if slices.Contains(all, idle.Tenant) || len(all) > 1 {
+		if len(all) > 0 && !slices.Equal(all, []platform.TenantID{a.Tenant}) {
 			t.Fatalf("listed %v", all)
 		}
 		return len(all) == 1
@@ -198,7 +198,7 @@ func TestAPayoutRunKeepsToItsMarketplace(t *testing.T) {
 }
 
 // A pass of the payout runs is of what was due when it began: what comes due as it goes, in a
-// marketplace it listed, waits for the next.
+// marketplace it lists on a later page, waits for the next.
 func TestAPayoutPassIsOfWhatWasDueWhenItBegan(t *testing.T) {
 	t.Parallel()
 	a := newAudited(t)
@@ -216,7 +216,7 @@ func TestAPayoutPassIsOfWhatWasDueWhenItBegan(t *testing.T) {
 		t.Fatal(err)
 	}
 	var found []app.Finding
-	run, err := a.pay.PayOutAll(ctx, a.control, 10, time.Minute, func(f app.Finding) {
+	run, err := a.pay.PayOutAll(ctx, a.control, 1, time.Minute, func(f app.Finding) {
 		if found = append(found, f); len(found) == 1 {
 			other.closes(t, parts[0])
 		}
@@ -224,9 +224,34 @@ func TestAPayoutPassIsOfWhatWasDueWhenItBegan(t *testing.T) {
 	if err != nil || run != (app.Run{Opened: 1}) || len(found) != 1 || found[0].Seller != refused {
 		t.Fatalf("a pass did %+v (%v), found %+v", run, err, found)
 	}
-	run, err = a.pay.PayOutAll(ctx, a.control, 10, time.Minute, func(app.Finding) {})
+	run, err = a.pay.PayOutAll(ctx, a.control, 1, time.Minute, func(app.Finding) {})
 	if err != nil || run != (app.Run{Released: 1, Opened: 1}) { // its seller's
 		t.Fatalf("the next pass did %+v (%v)", run, err)
+	}
+}
+
+// A run pays a seller once at most, also when a page of it is taken apart for a row: a payout it
+// opened that ends (here, refused) as the rest of the page is taken apart is not opened again.
+func TestARunTakenApartPaysASellerOnce(t *testing.T) {
+	t.Parallel()
+	a := newAudited(t)
+	paid := a.seller(t, "paid") // before the refused one, by id
+	a.owes(t, paid, 100)
+	refused := a.seller(t, "refused")
+	a.superExec(t, `INSERT INTO ledger.payouts (tenant_id, seller_id, number, amount_minor, status)
+		VALUES ($1, $2, $3, 1, 'failed')`, a.Tenant, refused, int64(1<<63-1))
+	a.owes(t, refused, 100)
+	a.refusing(fakepay.Payout)
+	var found []app.Finding
+	run, err := a.pay.PayOut(ctx, a.Tenant, 10, time.Minute, func(f app.Finding) {
+		found = append(found, f)
+		a.send(t) // the payout of the first half is refused, and the seller owed again
+	})
+	if err != nil || run != (app.Run{Opened: 1}) || len(found) != 1 || found[0].Seller != refused {
+		t.Fatalf("a run did %+v (%v), found %+v", run, err, found)
+	}
+	if rows := a.payoutRows(t); len(rows) != 2 { // the refused seller's, and one of the other
+		t.Fatalf("payouts %+v", rows)
 	}
 }
 

@@ -1209,7 +1209,10 @@ requested -> received          (the seller says the units arrived: restock, refu
   per page. A page that fails for a row (a suborder whose release, or a seller whose payout, the database refuses, or
   one that meets another transaction past `RunLockWait`) is read and run in halves as a sweep's is (7.12), down to that
   row, which is left out of the run and reported (`app.Finding.Seller`, and `Suborder` for a release): at Error, and
-  by every run until a person mends it, or at Warn (`ErrHeld`), and the next run takes it.
+  by every run until a person mends it, or at Warn (`ErrHeld`), and the next run takes it. A page of sellers taken
+  apart is done, and the run goes on after them, so that it opens a seller one payout at most; a page with releases is
+  taken apart for those alone, and the next page pays their sellers. A marketplace whose run fails otherwise (more
+  than 64 such rows, or rows refused together and not alone) is reported at Error (`app.ErrNotPaidOut`).
 - A run makes at most `app.MaxRunPages` (10 000) pages of a marketplace, then fails with `app.ErrRunCapped`, which is
   logged at Error. What it released and opened is done and the next run goes on with the releases, but takes the
   sellers from the first again: those past its last page are never reached until the page is larger (the worker's is

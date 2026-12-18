@@ -28,6 +28,10 @@ const MaxRunPages = 10_000
 // with a larger page. The next sweep goes on with what is overdue.
 var ErrRunCapped = errors.New("app: the run stopped at its limit of pages")
 
+// ErrNotPaidOut is the error of a finding of a marketplace whose payout run failed: its sellers
+// wait for the next pass.
+var ErrNotPaidOut = errors.New("app: the payout run of a marketplace failed")
+
 // Run counts what a payout run did: suborders whose money was released and payouts opened.
 type Run struct{ Released, Opened int }
 
@@ -47,19 +51,22 @@ func (r Run) plus(s Run) Run { return Run{r.Released + s.Released, r.Opened + s.
 // or a hand edit), or that meets another transaction (at each attempt it waits longer than
 // RunLockWait for a lock, or deadlocks), is read and run in halves, as a sweep's is (Fulfillment.
 // Sweep), down to the one row that fails, which is left out of the rest of the run and told to
-// found (with ErrHeld when another transaction held it), at every run until a person mends it.
+// found (with ErrHeld when another transaction held it), at every run until a person mends it; the
+// run goes on after the sellers of that page. The instant of a run whose first page fails is that
+// of the first page that does not: what comes due meanwhile is paid out too.
 func (s *Payments) PayOut(ctx context.Context, tenant platform.TenantID, page int,
 	attempt time.Duration, found func(Finding)) (Run, error) {
-	if err := payoutBounds(page, attempt); err != nil {
+	if err := payoutBounds(page, attempt, found); err != nil {
 		return Run{}, err
 	}
 	return s.payOutIn(ctx, tenant, nil, page, attempt, found)
 }
 
-func payoutBounds(page int, attempt time.Duration) error {
-	if page < 1 || page > MaxPayoutPage || attempt <= 0 {
-		return fmt.Errorf("app: payout run: a page of %d and an attempt of %v: want 1 to %d and "+
-			"a positive duration", page, attempt, MaxPayoutPage)
+func payoutBounds(page int, attempt time.Duration, found func(Finding)) error {
+	if page < 1 || page > MaxPayoutPage || attempt <= 0 || found == nil {
+		return fmt.Errorf("app: payout run: a page of %d, an attempt of %v and found %v: want 1 "+
+			"to %d, a positive duration and a function", page, attempt, found != nil,
+			MaxPayoutPage)
 	}
 	return nil
 }
@@ -70,10 +77,9 @@ func (s *Payments) payOutIn(ctx context.Context, tenant platform.TenantID, befor
 	page int, attempt time.Duration, found func(Finding)) (run Run, err error) {
 	pick := payoutPick{before: before, limit: page}
 	for range s.runPages {
-		done, at, err := s.payOutPage(ctx, tenant, pick, attempt)
-		refused := isolable(err)
-		if refused {
-			done, err = s.isolate(ctx, tenant, &pick, attempt, found, err)
+		done, took, err := s.payOutPage(ctx, tenant, pick, attempt)
+		if isolable(err) {
+			done, took, err = s.isolate(ctx, tenant, &pick, attempt, found, err)
 		}
 		run = run.plus(done)
 		switch {
@@ -81,16 +87,26 @@ func (s *Payments) payOutIn(ctx context.Context, tenant platform.TenantID, befor
 			return run, nil
 		case err != nil:
 			return run, fmt.Errorf("app: payout run of tenant %d: %w", tenant, err)
-		case refused:
-			continue
 		}
-		pick.before, pick.after = &at.Before, at.LastSeller
-		if done.Released < page && at.Sellers < int64(page) {
+		if took.before != nil {
+			pick.before = took.before
+		}
+		pick.after = took.last
+		if !took.more {
 			return run, nil
 		}
 	}
 	return run, fmt.Errorf("%w: %d of %d for tenant %d, as far as seller %d", ErrRunCapped,
 		s.runPages, page, tenant, pick.after)
+}
+
+// payoutTaken is how far a page of a payout run went: whether there may be more (it took a full
+// page of suborders or of sellers), the last seller it took, and the instant of the run (nil: not
+// said, by a page taken apart).
+type payoutTaken struct {
+	more   bool
+	last   int64
+	before *time.Time
 }
 
 // payoutPick is what a page of a payout run takes: the suborders it releases (fulfillment.
@@ -141,7 +157,7 @@ func (p payoutPick) payees() ledger.Payees {
 
 // payOutPage is one pipeline of the pick, within attempt.
 func (s *Payments) payOutPage(ctx context.Context, tenant platform.TenantID, pick payoutPick,
-	attempt time.Duration) (Run, ledger.Opened, error) {
+	attempt time.Duration) (Run, payoutTaken, error) {
 	ctx, cancel := context.WithTimeout(ctx, attempt)
 	defer cancel()
 	var (
@@ -157,17 +173,22 @@ func (s *Payments) payOutPage(ctx context.Context, tenant platform.TenantID, pic
 		opened = books.OpenPayouts(payees.Arg(), pick.before, pick.after)
 		return nil
 	}); err != nil {
-		return Run{}, ledger.Opened{}, err
+		return Run{}, payoutTaken{}, err
 	}
 	var err error
 	n, at := platform.Get(&err, released), platform.Get(&err, opened)
-	return Run{Released: int(n), Opened: int(at.Opened)}, at, err
+	more := n == int64(pick.limit) || at.Sellers == int64(pick.limit)
+	return Run{Released: int(n), Opened: int(at.Opened)},
+		payoutTaken{more, at.LastSeller, &at.Before}, err
 }
 
 // isolate is the error path of a page that failed for a row (isolable): it reads what the page
-// would take, the suborders first, and takes it apart (isolation).
+// would take and takes it apart (isolation). A page's sellers are read before its releases, which
+// may owe them more: a page with suborders to release is taken apart for those alone, and the page
+// that follows reads and pays the sellers. One of sellers alone is done once taken apart: the run
+// goes on after them, so that a payout opened meanwhile, and already ended, is not opened again.
 func (s *Payments) isolate(ctx context.Context, tenant platform.TenantID, pick *payoutPick,
-	attempt time.Duration, found func(Finding), failed error) (Run, error) {
+	attempt time.Duration, found func(Finding), failed error) (Run, payoutTaken, error) {
 	read, cancel := context.WithTimeout(ctx, attempt)
 	defer cancel()
 	var (
@@ -181,26 +202,32 @@ func (s *Payments) isolate(ctx context.Context, tenant platform.TenantID, pick *
 		payees = ledger.In(p, tenant).Payees(locked, pick.payees())
 		return nil
 	}); err != nil {
-		return Run{}, err
+		return Run{}, payoutTaken{}, err
 	}
 	var err error
 	suborders, text := platform.Get(&err, releasing), platform.Get(&err, payees)
 	if err != nil {
-		return Run{}, err
+		return Run{}, payoutTaken{}, err
 	}
-	sellers, err := platform.ParseIDArray(text)
-	if err != nil {
-		return Run{}, err
-	}
-	rows := make([]payoutRow, 0, len(suborders)+len(sellers))
+	took := payoutTaken{more: len(suborders) > 0, last: pick.after}
+	rows := make([]payoutRow, 0, len(suborders))
 	for _, r := range suborders {
 		rows = append(rows, payoutRow{suborder: r.SuborderID, public: r.PublicID,
 			seller: r.SellerID})
 	}
-	for _, id := range sellers {
-		rows = append(rows, payoutRow{seller: id})
+	if len(rows) == 0 {
+		sellers, err := platform.ParseIDArray(text)
+		if err != nil {
+			return Run{}, payoutTaken{}, err
+		}
+		for _, id := range sellers {
+			rows = append(rows, payoutRow{seller: id})
+		}
+		if len(sellers) > 0 {
+			took = payoutTaken{more: len(sellers) == pick.limit, last: sellers[len(sellers)-1]}
+		}
 	}
-	return isolation[payoutRow, Run]{
+	done, err := isolation[payoutRow, Run]{
 		page: func(only []payoutRow) (Run, error) {
 			narrow := *pick
 			narrow.only = &payoutRows{}
@@ -219,17 +246,19 @@ func (s *Payments) isolate(ctx context.Context, tenant platform.TenantID, pick *
 		},
 		found: found,
 	}.isolate(rows, failed)
+	return done, took, err
 }
 
 // PayOutAll is the payout run (PayOut) of every marketplace where one has work. control is the
 // control plane's database (platform.RoleOperator), which is only read: a round trip lists page
 // marketplaces with money to release or a seller to pay at a time (ledger.Control.Payable), and
 // each of them is paid out in its own scope, as the application, of what was due when the pass
-// began. A marketplace whose run fails is told to found, and the next pass tries it again; the pass
-// ends early with ctx or when control fails.
+// began. A marketplace whose run fails (or leaves out more than 64 rows, or makes MaxRunPages
+// pages) is told to found (ErrNotPaidOut), and the next pass tries it again; the pass ends early
+// with ctx or when control fails.
 func (s *Payments) PayOutAll(ctx context.Context, control *platform.DB, page int,
 	attempt time.Duration, found func(Finding)) (total Run, err error) {
-	if err := payoutBounds(page, attempt); err != nil {
+	if err := payoutBounds(page, attempt, found); err != nil {
 		return total, err
 	}
 	payable := pages(payable(page), func(m ledger.Payable) error {
@@ -240,7 +269,8 @@ func (s *Payments) PayOutAll(ctx context.Context, control *platform.DB, page int
 			return ctx.Err()
 		}
 		if err != nil {
-			found(Finding{Tenant: tenant, Err: err})
+			found(Finding{Tenant: tenant, Err: fmt.Errorf("%w (tenant %d): %w", ErrNotPaidOut,
+				tenant, err)})
 		}
 		return nil
 	})
