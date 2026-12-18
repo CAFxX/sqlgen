@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -47,6 +48,54 @@ func TestRacingCheckoutsSettleByTheRules(t *testing.T) {
 			}
 			if f := s.footprint(t, buyer, "twin"); first != 1 || f != (footprint{1, 1, 1, 0, 1}) {
 				t.Fatalf("%d twins placed the order, which left %+v", first, f)
+			}
+		})
+		// Requests that differ under one key (a coupon added in another tab, sent twice each): one
+		// order, of the request that came first, which each of its twins answers; each rival is
+		// refused KeyReused.
+		t.Run("rivals under one key", func(t *testing.T) {
+			t.Parallel()
+			mug := s.items(t, "Rival mug", 5, 1000)[0]
+			s.promotion(t, get(pricing.Percent(1000))(t), nil, "RIVAL", nil, 1)
+			buyer := s.Party(t, "rival")
+			rev := s.put(t, buyer, mug, 2)
+			rivals := []orders.Request{request(t, "rival", rev, "", eur(t, 2000)),
+				request(t, "rival", rev, "RIVAL", eur(t, 1800))}
+			placed := make([]app.Placed, racers)
+			errs := testpg.Together(racers, func(i int) (err error) {
+				placed[i], err = s.a.Checkout(ctx, s.Tenant, buyer, rivals[i%2])
+				return err
+			})
+			first := -1
+			for i, err := range errs {
+				if err == nil && !placed[i].Replayed {
+					if first >= 0 {
+						t.Fatalf("checkouts %d and %d both placed an order", first, i)
+					}
+					first = i
+				}
+			}
+			if first < 0 {
+				t.Fatalf("no checkout placed the order: %v", errs)
+			}
+			for i, err := range errs {
+				twin := i%2 == first%2
+				if twin && (err != nil || placed[i].Order.ID != placed[first].Order.ID) ||
+					!twin && !errors.Is(err, orders.ErrKeyReused) {
+					t.Fatalf("checkout %d (a twin of the first: %v): %v, %+v", i, twin, err,
+						placed[i].Order)
+				}
+			}
+			won := rivals[first%2]
+			if total := placed[first].Order.TotalMinor; total != won.Due().Minor() {
+				t.Fatalf("the order costs %d, its request agreed to %v", total, won.Due())
+			}
+			want := footprint{1, 1, 1, 0, 1}
+			if won.Coupon() != nil {
+				want.redemptions = 1
+			}
+			if f := s.footprint(t, buyer, "rival"); f != want {
+				t.Fatalf("the rivals left %+v, want %+v", f, want)
 			}
 		})
 		// Buyers of the last unit: one gets it.

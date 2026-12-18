@@ -188,7 +188,6 @@ type CartTotal struct {
 type Order struct {
 	ID                int64
 	PublicID          platform.PublicID
-	Fingerprint       []byte
 	CouponPromotionID *int64
 	LineCount         int32
 	SubtotalMinor     int64
@@ -1953,15 +1952,14 @@ type PlacedUnderCols uint64
 const (
 	PlacedUnderColID                PlacedUnderCols = 1 << 0
 	PlacedUnderColPublicID          PlacedUnderCols = 1 << 1
-	PlacedUnderColFingerprint       PlacedUnderCols = 1 << 2
-	PlacedUnderColCouponPromotionID PlacedUnderCols = 1 << 3
-	PlacedUnderColLineCount         PlacedUnderCols = 1 << 4
-	PlacedUnderColSubtotalMinor     PlacedUnderCols = 1 << 5
-	PlacedUnderColDiscountMinor     PlacedUnderCols = 1 << 6
-	PlacedUnderColTotalMinor        PlacedUnderCols = 1 << 7
-	PlacedUnderColStatus            PlacedUnderCols = 1 << 8
-	PlacedUnderColPlacedAt          PlacedUnderCols = 1 << 9
-	PlacedUnderColsAll              PlacedUnderCols = (1 << 10) - 1
+	PlacedUnderColCouponPromotionID PlacedUnderCols = 1 << 2
+	PlacedUnderColLineCount         PlacedUnderCols = 1 << 3
+	PlacedUnderColSubtotalMinor     PlacedUnderCols = 1 << 4
+	PlacedUnderColDiscountMinor     PlacedUnderCols = 1 << 5
+	PlacedUnderColTotalMinor        PlacedUnderCols = 1 << 6
+	PlacedUnderColStatus            PlacedUnderCols = 1 << 7
+	PlacedUnderColPlacedAt          PlacedUnderCols = 1 << 8
+	PlacedUnderColsAll              PlacedUnderCols = (1 << 9) - 1
 )
 
 type paramsPlacedUnder struct {
@@ -1975,7 +1973,7 @@ var descPlacedUnder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	Name:      "PlacedUnder",
 	Package:   "ordersdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT o.id, o.public_id, o.fingerprint, o.coupon_promotion_id, o.line_count, o.subtotal_minor, o.discount_minor, o.total_minor, o.status, o.placed_at\nFROM orders.orders o\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2\n  AND o.idempotency_key = $3",
+	StaticSQL: "SELECT o.id, o.public_id, o.coupon_promotion_id, o.line_count, o.subtotal_minor, o.discount_minor, o.total_minor, o.status, o.placed_at\nFROM orders.orders o\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2\n  AND o.idempotency_key = $3",
 	Segments:  []string{"SELECT ", "\n", "FROM orders.orders o\nWHERE o.tenant_id = ", " AND o.buyer_party_id = ", "\n  AND o.idempotency_key = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -1985,8 +1983,8 @@ var descPlacedUnder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"o.id", "o.public_id", "o.fingerprint", "o.coupon_promotion_id", "o.line_count", "o.subtotal_minor", "o.discount_minor", "o.total_minor", "o.status", "o.placed_at"},
-	ResultCols:     []string{"id", "public_id", "fingerprint", "coupon_promotion_id", "line_count", "subtotal_minor", "discount_minor", "total_minor", "status", "placed_at"},
+	SelectColExprs: []string{"o.id", "o.public_id", "o.coupon_promotion_id", "o.line_count", "o.subtotal_minor", "o.discount_minor", "o.total_minor", "o.status", "o.placed_at"},
+	ResultCols:     []string{"id", "public_id", "coupon_promotion_id", "line_count", "subtotal_minor", "discount_minor", "total_minor", "status", "placed_at"},
 })
 
 func expandPlacedUnderParams(dst *[]any, dialect genrt.Dialect, p paramsPlacedUnder) error {
@@ -2040,7 +2038,7 @@ func PlacedUnderQuery(tenantID int64, buyer int64, key string, selectCols ...Pla
 func scanPlacedUnderRow(scanner interface{ Scan(...any) error }, dst *Order, colMask uint64) error {
 	_ = colMask
 	var item Order
-	var scanBuf [10]any
+	var scanBuf [9]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -2055,34 +2053,30 @@ func scanPlacedUnderRow(scanner interface{ Scan(...any) error }, dst *Order, col
 		scanCount++
 	}
 	if (effMask & (1 << 2)) != 0 {
-		scanBuf[scanCount] = &item.Fingerprint
-		scanCount++
-	}
-	if (effMask & (1 << 3)) != 0 {
 		scanBuf[scanCount] = &item.CouponPromotionID
 		scanCount++
 	}
-	if (effMask & (1 << 4)) != 0 {
+	if (effMask & (1 << 3)) != 0 {
 		scanBuf[scanCount] = &item.LineCount
 		scanCount++
 	}
-	if (effMask & (1 << 5)) != 0 {
+	if (effMask & (1 << 4)) != 0 {
 		scanBuf[scanCount] = &item.SubtotalMinor
 		scanCount++
 	}
-	if (effMask & (1 << 6)) != 0 {
+	if (effMask & (1 << 5)) != 0 {
 		scanBuf[scanCount] = &item.DiscountMinor
 		scanCount++
 	}
-	if (effMask & (1 << 7)) != 0 {
+	if (effMask & (1 << 6)) != 0 {
 		scanBuf[scanCount] = &item.TotalMinor
 		scanCount++
 	}
-	if (effMask & (1 << 8)) != 0 {
+	if (effMask & (1 << 7)) != 0 {
 		scanBuf[scanCount] = &item.Status
 		scanCount++
 	}
-	if (effMask & (1 << 9)) != 0 {
+	if (effMask & (1 << 8)) != 0 {
 		scanBuf[scanCount] = &item.PlacedAt
 		scanCount++
 	}
@@ -2150,6 +2144,29 @@ func (pl *Pipeline) PlacedUnder(tenantID int64, buyer int64, key string, selectC
 	return (*sqlgen.RowFuture[Order])(fut)
 }
 
+// PlacedUnderConds are the conditions that sqlgen.yaml declares on PlacedUnder (the conds: key of the statement), as
+// methods of the pipeline conditions they return. Each is decided by the server, on the row the operation returned,
+// in the same round trip as the statement; NULL counts as false.
+type PlacedUnderConds struct{ f *genrt.RowFuture[Order] }
+
+// PlacedUnderWhere returns the conditions of PlacedUnder for f, the future of a PlacedUnder operation. A condition applied to
+// the future of another statement fails the pipeline with sqlgen.ErrInvalidArgument before anything is sent.
+func PlacedUnderWhere(f *sqlgen.RowFuture[Order]) PlacedUnderConds {
+	return PlacedUnderConds{(*genrt.RowFuture[Order])(f)}
+}
+
+// OtherRequest is true when the operation returned its row and the SQL below holds for it
+// (NULL counts as false); the server decides it, in the same round trip as the statement.
+//
+// The order was placed for the request of another fingerprint.
+//
+// SQL (each ? is bound to the arguments, in order):
+//
+//	o.fingerprint <> ?
+func (fut PlacedUnderConds) OtherRequest(fingerprint []byte) sqlgen.PipelineCond {
+	return sqlgen.PipelineCond(fut.f.CondOf(descPlacedUnder, "o.fingerprint <> \x00", fingerprint))
+}
+
 // OrderOfCols selects output columns of OrderOf: OR the OrderOfCol<X> constants together. The zero value
 // selects every column; a bit that is not one of the constants makes the call fail with
 // sqlgen.ErrInvalidArgument.
@@ -2158,15 +2175,14 @@ type OrderOfCols uint64
 const (
 	OrderOfColID                OrderOfCols = 1 << 0
 	OrderOfColPublicID          OrderOfCols = 1 << 1
-	OrderOfColFingerprint       OrderOfCols = 1 << 2
-	OrderOfColCouponPromotionID OrderOfCols = 1 << 3
-	OrderOfColLineCount         OrderOfCols = 1 << 4
-	OrderOfColSubtotalMinor     OrderOfCols = 1 << 5
-	OrderOfColDiscountMinor     OrderOfCols = 1 << 6
-	OrderOfColTotalMinor        OrderOfCols = 1 << 7
-	OrderOfColStatus            OrderOfCols = 1 << 8
-	OrderOfColPlacedAt          OrderOfCols = 1 << 9
-	OrderOfColsAll              OrderOfCols = (1 << 10) - 1
+	OrderOfColCouponPromotionID OrderOfCols = 1 << 2
+	OrderOfColLineCount         OrderOfCols = 1 << 3
+	OrderOfColSubtotalMinor     OrderOfCols = 1 << 4
+	OrderOfColDiscountMinor     OrderOfCols = 1 << 5
+	OrderOfColTotalMinor        OrderOfCols = 1 << 6
+	OrderOfColStatus            OrderOfCols = 1 << 7
+	OrderOfColPlacedAt          OrderOfCols = 1 << 8
+	OrderOfColsAll              OrderOfCols = (1 << 9) - 1
 )
 
 type paramsOrderOf struct {
@@ -2180,7 +2196,7 @@ var descOrderOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Name:      "OrderOf",
 	Package:   "ordersdb",
 	StmtVerb:  genrt.VerbSelect,
-	StaticSQL: "SELECT o.id, o.public_id, o.fingerprint, o.coupon_promotion_id, o.line_count, o.subtotal_minor, o.discount_minor, o.total_minor, o.status, o.placed_at\nFROM orders.orders o\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2\n  AND o.public_id = $3",
+	StaticSQL: "SELECT o.id, o.public_id, o.coupon_promotion_id, o.line_count, o.subtotal_minor, o.discount_minor, o.total_minor, o.status, o.placed_at\nFROM orders.orders o\nWHERE o.tenant_id = $1 AND o.buyer_party_id = $2\n  AND o.public_id = $3",
 	Segments:  []string{"SELECT ", "\n", "FROM orders.orders o\nWHERE o.tenant_id = ", " AND o.buyer_party_id = ", "\n  AND o.public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -2190,8 +2206,8 @@ var descOrderOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSelectGuardHaving},
 	},
-	SelectColExprs: []string{"o.id", "o.public_id", "o.fingerprint", "o.coupon_promotion_id", "o.line_count", "o.subtotal_minor", "o.discount_minor", "o.total_minor", "o.status", "o.placed_at"},
-	ResultCols:     []string{"id", "public_id", "fingerprint", "coupon_promotion_id", "line_count", "subtotal_minor", "discount_minor", "total_minor", "status", "placed_at"},
+	SelectColExprs: []string{"o.id", "o.public_id", "o.coupon_promotion_id", "o.line_count", "o.subtotal_minor", "o.discount_minor", "o.total_minor", "o.status", "o.placed_at"},
+	ResultCols:     []string{"id", "public_id", "coupon_promotion_id", "line_count", "subtotal_minor", "discount_minor", "total_minor", "status", "placed_at"},
 })
 
 func expandOrderOfParams(dst *[]any, dialect genrt.Dialect, p paramsOrderOf) error {
@@ -2245,7 +2261,7 @@ func OrderOfQuery(tenantID int64, buyer int64, order platform.PublicID, selectCo
 func scanOrderOfRow(scanner interface{ Scan(...any) error }, dst *Order, colMask uint64) error {
 	_ = colMask
 	var item Order
-	var scanBuf [10]any
+	var scanBuf [9]any
 	scanCount := 0
 	effMask := colMask
 	if effMask == 0 {
@@ -2260,34 +2276,30 @@ func scanOrderOfRow(scanner interface{ Scan(...any) error }, dst *Order, colMask
 		scanCount++
 	}
 	if (effMask & (1 << 2)) != 0 {
-		scanBuf[scanCount] = &item.Fingerprint
-		scanCount++
-	}
-	if (effMask & (1 << 3)) != 0 {
 		scanBuf[scanCount] = &item.CouponPromotionID
 		scanCount++
 	}
-	if (effMask & (1 << 4)) != 0 {
+	if (effMask & (1 << 3)) != 0 {
 		scanBuf[scanCount] = &item.LineCount
 		scanCount++
 	}
-	if (effMask & (1 << 5)) != 0 {
+	if (effMask & (1 << 4)) != 0 {
 		scanBuf[scanCount] = &item.SubtotalMinor
 		scanCount++
 	}
-	if (effMask & (1 << 6)) != 0 {
+	if (effMask & (1 << 5)) != 0 {
 		scanBuf[scanCount] = &item.DiscountMinor
 		scanCount++
 	}
-	if (effMask & (1 << 7)) != 0 {
+	if (effMask & (1 << 6)) != 0 {
 		scanBuf[scanCount] = &item.TotalMinor
 		scanCount++
 	}
-	if (effMask & (1 << 8)) != 0 {
+	if (effMask & (1 << 7)) != 0 {
 		scanBuf[scanCount] = &item.Status
 		scanCount++
 	}
-	if (effMask & (1 << 9)) != 0 {
+	if (effMask & (1 << 8)) != 0 {
 		scanBuf[scanCount] = &item.PlacedAt
 		scanCount++
 	}

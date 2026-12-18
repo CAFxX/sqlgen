@@ -17,6 +17,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Module is one module's migrations: the *.sql files directly inside Dir of FS.
@@ -39,36 +41,49 @@ CREATE TABLE IF NOT EXISTS platform.schema_migrations (
     PRIMARY KEY (module, version)
 )`
 
-// Apply runs every pending migration of mods. db must connect as the role that owns the schema
-// objects.
+// Apply runs every pending migration of mods, in order, once the database has said that no
+// migration it applied was edited since. db must connect as the role that owns the schema objects,
+// through pgx's database/sql driver (the queries name pgx's QueryExecMode).
+// With nothing pending it costs three round trips on a new connection, however many files there
+// are: the lock with the ledger's DDL, the query that compares the files with the ledger, and the
+// unlock. None of them is prepared first: a deploy is a process of its own, which would prepare
+// each once.
 func Apply(ctx context.Context, db *sql.DB, mods ...Module) error {
+	var files []file
+	for _, m := range mods {
+		listed, err := list(m)
+		if err != nil {
+			return err
+		}
+		files = append(files, listed...)
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "SELECT pg_advisory_lock($1)", lockKey); err != nil {
-		return err
-	}
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", lockKey)
-	if _, err := conn.ExecContext(ctx, bootstrap); err != nil {
+	// Statements without arguments go as simple queries (one round trip, nothing prepared), which
+	// may hold several. Unlocking a lock not taken only warns: the unlock is due whether the lock
+	// or the DDL failed.
+	defer conn.ExecContext(context.WithoutCancel(ctx),
+		fmt.Sprintf("SELECT pg_advisory_unlock(%d)", lockKey))
+	if _, err := conn.ExecContext(ctx, fmt.Sprintf("SELECT pg_advisory_lock(%d);%s", lockKey,
+		bootstrap)); err != nil {
 		return fmt.Errorf("migrate: bootstrap: %w", err)
 	}
-	for _, m := range mods {
-		files, err := list(m)
-		if err != nil {
+	pending, err := unapplied(ctx, conn, files)
+	if err != nil {
+		return err
+	}
+	for _, f := range pending {
+		if err := applyFile(ctx, conn, f); err != nil {
 			return err
-		}
-		for _, f := range files {
-			if err := applyFile(ctx, conn, m, f); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
 }
 
-type file struct{ version, body, checksum string }
+type file struct{ module, version, body, checksum string }
 
 func list(m Module) ([]file, error) {
 	entries, err := fs.ReadDir(m.FS, m.Dir)
@@ -85,36 +100,69 @@ func list(m Module) ([]file, error) {
 			return nil, err
 		}
 		sum := sha256.Sum256(body)
-		out = append(out, file{strings.TrimSuffix(e.Name(), ".sql"), string(body),
+		out = append(out, file{m.Name, strings.TrimSuffix(e.Name(), ".sql"), string(body),
 			hex.EncodeToString(sum[:])})
 	}
 	slices.SortFunc(out, func(a, b file) int { return strings.Compare(a.version, b.version) })
 	return out, nil
 }
 
-func applyFile(ctx context.Context, conn *sql.Conn, m Module, f file) error {
-	var applied string
-	err := conn.QueryRowContext(ctx, "SELECT checksum FROM platform.schema_migrations WHERE "+
-		"module = $1 AND version = $2", m.Name, f.version).Scan(&applied)
-	switch {
-	case err == nil:
-		if applied != f.checksum {
-			return fmt.Errorf("migrate: %s/%s was edited after it was applied", m.Name, f.version)
-		}
-		return nil
-	case err != sql.ErrNoRows:
-		return err
+// compare is what the ledger says of each file that is not applied as it is: its position among
+// the files (from 1), and whether it was applied with another checksum (edited) or not at all.
+const compare = `
+SELECT f.n, a.checksum IS NOT NULL
+FROM unnest($1::text[], $2::text[], $3::text[]) WITH ORDINALITY AS f(module, version, checksum, n)
+LEFT JOIN platform.schema_migrations a ON a.module = f.module AND a.version = f.version
+WHERE a.checksum IS DISTINCT FROM f.checksum
+ORDER BY f.n`
+
+// unapplied returns the files the ledger has not recorded, in order, or an error naming the first
+// file it recorded with another checksum: an edited migration is an error, not a silent drift.
+func unapplied(ctx context.Context, conn *sql.Conn, files []file) ([]file, error) {
+	modules, versions, sums := make([]string, len(files)), make([]string, len(files)),
+		make([]string, len(files))
+	for i, f := range files {
+		modules[i], versions[i], sums[i] = f.module, f.version, f.checksum
 	}
+	rows, err := conn.QueryContext(ctx, compare, pgx.QueryExecModeExec, modules, versions, sums)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pending []file
+	for rows.Next() {
+		var (
+			n      int
+			edited bool
+		)
+		if err := rows.Scan(&n, &edited); err != nil {
+			return nil, err
+		}
+		if n < 1 || n > len(files) {
+			return nil, fmt.Errorf("migrate: the ledger named file %d of %d", n, len(files))
+		}
+		f := files[n-1]
+		if edited {
+			return nil, fmt.Errorf("migrate: %s/%s was edited after it was applied", f.module,
+				f.version)
+		}
+		pending = append(pending, f)
+	}
+	return pending, rows.Err()
+}
+
+func applyFile(ctx context.Context, conn *sql.Conn, f file) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, f.body); err != nil {
-		return fmt.Errorf("migrate: %s/%s: %w", m.Name, f.version, err)
+		return fmt.Errorf("migrate: %s/%s: %w", f.module, f.version, err)
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO platform.schema_migrations (module, version, "+
-		"checksum) VALUES ($1, $2, $3)", m.Name, f.version, f.checksum); err != nil {
+		"checksum) VALUES ($1, $2, $3)", pgx.QueryExecModeExec, f.module, f.version,
+		f.checksum); err != nil {
 		return err
 	}
 	return tx.Commit()

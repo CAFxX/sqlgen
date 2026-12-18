@@ -144,10 +144,15 @@ it (an order line cannot point at a listing of another marketplace).
   `marketplace_app` is what the application connects as: it owns nothing, has DML only (no TRUNCATE, no REFERENCES,
   no DDL), and no BYPASSRLS; `marketplace_operator` is the control plane (tenant provisioning, seeding,
   reconciliation's listing of what is left over, later cross-tenant reporting), non-owner, `BYPASSRLS`. Roles are
-  cluster-wide, so `bootstrap.ProvisionRoles` is provisioning, not a migration. The `tenants.tenants` table has a read
-  policy for the own row and no INSERT policy: only the control plane creates a marketplace, and only through
-  `app.ProvisionMarketplace`, which writes the tenant and its ledger's terms in one transaction (the tenants module
-  does not write the ledger; `TestOnlyTheApplicationProvisionsMarketplaces`).
+  cluster-wide, so `bootstrap.ProvisionRoles` is provisioning, not a migration: one query asks the database which
+  roles are missing and has it write their `CREATE ROLE` (it quotes the names and the passwords), so provisioning
+  that finds them all costs one round trip; a missing one is asked again under an advisory lock (the database's:
+  concurrent provisioners connect to one database) and created in a second query. That second query exists because
+  `CREATE ROLE` has no `IF NOT EXISTS`, and making it conditional in the database would take a `DO` block, code this
+  example does not run. The `tenants.tenants` table has a read policy for the own row and no INSERT policy: only the
+  control plane creates a marketplace, and only through `app.ProvisionMarketplace`, which writes the tenant and its
+  ledger's terms in one transaction (the tenants module does not write the ledger;
+  `TestOnlyTheApplicationProvisionsMarketplaces`).
 - Tests: `TestRowLevelSecurity` (no context sees nothing; a tenant sees only its rows; cannot insert, update or delete
   another's; the table owner is bound by FORCE; a tenant cannot provision tenants),
   `TestTenantContextDoesNotLeakAcrossPooledConnections` (one physical connection, scoped transaction, then raw read),
@@ -460,12 +465,15 @@ rule is enforced by one of three things, and it is said which:
 
 Plain ordered SQL files per module, embedded in the module (`//go:embed migrations/*.sql`), applied by
 `internal/migrate` in the dependency order of `internal/bootstrap`: one transaction per file, a checksum recorded in
-`platform.schema_migrations (module, version)`, an advisory lock so concurrent deployers serialise, and an error
-when an applied file was edited. No new dependency. Files are forward-only; a module that needs to change a table
-adds `002_...sql`. The migration role is `marketplace_owner`; `GRANT`s to the other roles are
-`ALTER DEFAULT PRIVILEGES` in the module's first file, so later tables inherit them. The
-example is unreleased: files may still change, and a database made by an earlier version of it is recreated, not
-upgraded.
+`platform.schema_migrations (module, version)`, an advisory lock so concurrent deployers serialise, and an error when
+an applied file was edited. One query compares every file with the ledger and returns the pending and the edited
+ones, before anything runs: an edited file fails the deploy with nothing applied, and applying the migrations when
+none is pending costs three round trips on a new connection however many files there are (the lock with the ledger's
+DDL, the comparison, the unlock, none prepared first; `TestDeployingAgainCostsAFewRoundTrips`). A pending file is DDL
+of its own and runs in its own transaction. No new dependency. Files are forward-only; a module that needs to change
+a table adds `002_...sql`. The migration role is `marketplace_owner`; `GRANT`s to the other roles are `ALTER DEFAULT
+PRIVILEGES` in the module's first file, so later tables inherit them. The example is unreleased: files may still
+change, and a database made by an earlier version of it is recreated, not upgraded.
 
 **DBOS** (`github.com/dbos-inc/dbos-transact-golang` v1.10.0, MIT, no paid feature) keeps the state of its workflows in
 schema `dbos` of the same database, which is what lets a checkout enqueue one in its own transaction.
@@ -806,7 +814,7 @@ c.placing = p.Try(func(p *sqlgen.Pipeline) {
     pay.Open(placed, r.Due().Currency(), string(placing.Holder()), orders.PaymentWindow)
     pay.HandOver(placed) // dbos.enqueue_workflow: the order's workflow, in this transaction
 })
-c.order = orders.In(p, tenant).PlacedUnder(buyer, r.Key())
+c.order = orders.In(p, tenant).PlacedFor(buyer, r) // aborts KeyReused if another request's
 p.If(c.order.NotFound(), func(p *sqlgen.Pipeline) { // refused: what the cart costs now
     c.total = orders.In(p, tenant).CartTotal(buyer, r.Coupon())
 })
@@ -833,7 +841,8 @@ change of the cart, which has no block (a listing not on sale). `PriceChanged` c
 costs now runs in the same pipeline, only when no order was found. The checkout's statements: orders' four guards (the
 READ COMMITTED check, the key unused, the cart at its revision and locked, not empty), pricing's four (with a coupon),
 inventory's seven (its check, the holder's lock, the items' lock, the lazy expiry's lock and settlement, the holder's
-room, the reservation), the placement and its three conditional aborts, the payment's intent, the read of the order and,
+room, the reservation), the placement and its three conditional aborts, the payment's intent, the read of the order
+with its conditional abort (`KeyReused`) and of its payment and,
 on a refusal, of the cart's total, and the block's savepoint. Three READ COMMITTED checks run where one would do,
 because each module guards its own steps (DOGFOOD R5). The sequential path runs the same steps a statement at a time and
 answers the same (`TestTheSequentialPathChecksOutAsTheWirePathDoes`).
@@ -851,8 +860,12 @@ an assertion): they fail the whole pipeline, which is rolled back the same way, 
 **Idempotency.** A request is the key (1 to 64 letters, digits and `._:-`), the revision of the cart the buyer saw,
 the coupon and the amount the cart page showed (`orders.Money`: minor units and the currency's code); the order
 records the key and a fingerprint of the rest. A retry of the same request answers the same order (`Replayed`);
-another request under the key (another amount included) is `KeyReused`. Of any number of twins exactly one places
-the order and every one answers it (`TestRacingCheckoutsSettleByTheRules`, which also races the last unit, a coupon's
+another request under the key (another amount included) is `KeyReused`: the read of the order compares the
+fingerprints (a `conds` of `PlacedUnder`) and an `If` on it aborts the transaction, in the same round trip, so no Go
+reads the stored fingerprint. A key is the buyer's in one marketplace: from another the order is not found
+(`TestAKeyIsNotFoundFromAnotherMarketplace`). Of any number of twins exactly one places the order and every one
+answers it; of rivals under one key (requests that differ) the first places and each other is `KeyReused`
+(`TestRacingCheckoutsSettleByTheRules`, which also races the last unit, a coupon's
 last redemption, a change of the cart against its checkout and a seller pausing a line under it, and counts the
 server's deadlocks: none). The key's guard runs before the cart's: without it, a request under a used key for the
 cart the buyer opened next would reach the order's unique key, an error, not an answer. The checkout's name in other

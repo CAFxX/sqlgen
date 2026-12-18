@@ -34,7 +34,9 @@ import (
 // (testpg.PlatformCounting and testpg.PoolCounting). A count above its row is a regression; a
 // count below it fails too, and the change that saves a round trip lowers the row.
 //
-// Deploying (bootstrap, migrate, seed) has no row. No row holds what no operation determines:
+// Deploying (bootstrap, migrate, seed) has no row: a test of bootstrap counts a deploy over a
+// deployed database (TestDeployingAgainCostsAFewRoundTrips). No row holds what no operation
+// determines:
 //   - connecting, which depends on how many callers run at once;
 //   - the first use of a statement (a describe or a prepare), once per process or per connection.
 //     It never recurs, though: testpg fails a pool that sets a statement up again on a connection
@@ -84,20 +86,20 @@ var budgets = map[string]trips{
 	"http: refused before the database": {},
 
 	// cart, checkout and the buyer's pages
-	"PutInCart":                         {app: 1},
-	"PutInCart: refused":                {app: 1},
-	"RemoveFromCart":                    {app: 1},
-	"Cart":                              {app: 1},
-	"Cart: none":                        {app: 1},
-	"Checkout":                          {app: 1},
-	"Checkout: with a coupon":           {app: 1},
-	"Checkout: repeated":                {app: 1},
-	"Checkout: refused":                 {app: 1}, // inside its block, which is rolled back
-	"Checkout: refused by a constraint": {app: 1}, // the failed transaction ends at its COMMIT
-	"Order":                             {app: 1},
-	"Order: unknown":                    {app: 1},
-	"Payment":                           {app: 1},
-	"Payment: unknown":                  {app: 1},
+	"PutInCart":                        {app: 1},
+	"PutInCart: refused":               {app: 1},
+	"RemoveFromCart":                   {app: 1},
+	"Cart":                             {app: 1},
+	"Cart: none":                       {app: 1},
+	"Checkout":                         {app: 1},
+	"Checkout: with a coupon":          {app: 1},
+	"Checkout: repeated":               {app: 1},
+	"Checkout: refused":                {app: 1}, // inside its block, which is rolled back
+	"Checkout: refused, the tx failed": {app: 1}, // the failed transaction ends at its COMMIT
+	"Order":                            {app: 1},
+	"Order: unknown":                   {app: 1},
+	"Payment":                          {app: 1},
+	"Payment: unknown":                 {app: 1},
 
 	// fulfillment and returns
 	"Ship":                     {app: 1},

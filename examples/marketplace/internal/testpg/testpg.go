@@ -38,7 +38,8 @@ const EnvDSN = "SQLGEN_POSTGRES18_DSN"
 
 const dropTimeout = time.Minute
 
-var passwords = bootstrap.Passwords{Owner: "owner-pw", App: "app-pw", Operator: "operator-pw"}
+// Passwords are the platform roles' passwords on the test server.
+var Passwords = bootstrap.Passwords{Owner: "owner-pw", App: "app-pw", Operator: "operator-pw"}
 
 // DB is one throwaway database.
 type DB struct {
@@ -117,7 +118,7 @@ func create(ctx context.Context, adminDSN string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := bootstrap.ProvisionRoles(ctx, admin, passwords); err != nil {
+	if err := bootstrap.ProvisionRoles(ctx, admin, Passwords); err != nil {
 		return nil, err
 	}
 	if source, err = acquireTemplate(ctx, admin, base); err != nil {
@@ -156,8 +157,8 @@ func (d *DB) drop() error {
 // DSN connects to the database as one of the platform roles.
 func (d *DB) DSN(role string) string {
 	u := *d.base
-	pw := map[string]string{platform.RoleOwner: passwords.Owner, platform.RoleApp: passwords.App,
-		platform.RoleOperator: passwords.Operator}[role]
+	pw := map[string]string{platform.RoleOwner: Passwords.Owner, platform.RoleApp: Passwords.App,
+		platform.RoleOperator: Passwords.Operator}[role]
 	u.User = url.UserPassword(role, pw)
 	u.Path = "/" + d.Name
 	return u.String()
@@ -168,14 +169,19 @@ func (d *DB) DSN(role string) string {
 // extension to show that a check finds it. The caller rolls back what it creates.
 func (d *DB) OpenSuperuser(tb testing.TB) *sql.DB {
 	tb.Helper()
-	u := *d.base
-	u.Path = "/" + d.Name
-	db, err := sql.Open("pgx", u.String())
+	db, err := sql.Open("pgx", d.SuperuserDSN())
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { db.Close() })
 	return db
+}
+
+// SuperuserDSN connects to the database as the server's superuser (the user of EnvDSN).
+func (d *DB) SuperuserDSN() string {
+	u := *d.base
+	u.Path = "/" + d.Name
+	return u.String()
 }
 
 // Open returns a pool for role through plain pgx (the sequential baseline), or through pgxwire when

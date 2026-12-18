@@ -1,6 +1,7 @@
 package orders_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -88,10 +89,10 @@ func TestARequestIsWhatCanBeStored(t *testing.T) {
 	}
 	last := len(requests) - 1
 	for i, a := range requests {
-		order := orders.Order{Fingerprint: orders.FingerprintOf(a)}
 		for j, b := range requests {
-			if same := i == j || i+j == last && (i == 0 || j == 0); b.PlacedBy(order) != same {
-				t.Errorf("request %d placed by the order of %d: %v", j, i, !same)
+			same := i == j || i+j == last && (i == 0 || j == 0)
+			if bytes.Equal(orders.FingerprintOf(a), orders.FingerprintOf(b)) != same {
+				t.Errorf("requests %d and %d told apart: %v", i, j, !same)
 			}
 		}
 	}

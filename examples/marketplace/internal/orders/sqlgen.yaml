@@ -311,25 +311,30 @@ statements:
 
   # ---- Orders ----
 
-  # The order the buyer placed under the key, with the fingerprint of the request that placed it.
+  # The order the buyer placed under the key; its cond says whether it was placed for another
+  # request than the one of the fingerprint.
   - name: PlacedUnder
     kind: one
     result_type: Order
     sql: |
-      SELECT o.id:int64, o.public_id:platform.PublicID, o.fingerprint:[]byte,
+      SELECT o.id:int64, o.public_id:platform.PublicID,
              o.coupon_promotion_id:*int64, o.line_count:int32, o.subtotal_minor:int64,
              o.discount_minor:int64, o.total_minor:int64, o.status:string,
              o.placed_at:time.Time
       FROM orders.orders o
       WHERE o.tenant_id = :tenant_id:int64 AND o.buyer_party_id = :buyer:int64
         AND o.idempotency_key = :key:string
+    conds:
+      - name: OtherRequest
+        doc: The order was placed for the request of another fingerprint.
+        sql: o.fingerprint <> :fingerprint:[]byte
 
   # The buyer's order by its public id.
   - name: OrderOf
     kind: one
     result_type: Order
     sql: |
-      SELECT o.id:int64, o.public_id:platform.PublicID, o.fingerprint:[]byte,
+      SELECT o.id:int64, o.public_id:platform.PublicID,
              o.coupon_promotion_id:*int64, o.line_count:int32, o.subtotal_minor:int64,
              o.discount_minor:int64, o.total_minor:int64, o.status:string,
              o.placed_at:time.Time
