@@ -63,7 +63,7 @@
 32 internal/gen/arg_states_test.go
 14 internal/gen/args_style_test.go
 3 internal/gen/batch_robustness_test.go
-11 internal/gen/batch_single_statement_test.go
+10 internal/gen/batch_single_statement_test.go
 45 internal/gen/calls_internal_test.go
 4 internal/gen/chunking_edges_internal_test.go
 12 internal/gen/colpred_slot_internal_test.go

@@ -219,13 +219,45 @@ func TestWithRawArgHint(t *testing.T) {
 	if !errors.As(got, &back) || back != pgErr {
 		t.Fatalf("hint does not unwrap to the server error: %v", got)
 	}
-	for _, want := range []string{"$2, $5 are a []byte", "$2::text::jsonb", "unsupported jsonb version number 123"} {
+	// The server's code does not say which parameter failed (another one may have: invalid JSON in a string,
+	// a NUL in text), so the hint names every raw argument as a possible cause, never as the cause.
+	for _, want := range []string{
+		"may come from $2 or $5, []byte values sent as raw binary", "$2::text::jsonb",
+		"unsupported jsonb version number 123",
+	} {
 		if !strings.Contains(got.Error(), want) {
 			t.Errorf("hint %q lacks %q", got, want)
 		}
 	}
-	if !strings.Contains(withRawArgHint(pgErr, []int{3}).Error(), "$3 is a []byte") {
-		t.Errorf("singular form: %v", withRawArgHint(pgErr, []int{3}))
+	three := withRawArgHint(pgErr, []int{3, 4, 6}).Error()
+	if !strings.Contains(three, "from $3, $4 or $6, []byte values") {
+		t.Errorf("three arguments: %v", three)
+	}
+	single := withRawArgHint(pgErr, []int{3}).Error()
+	if !strings.Contains(single, "from $3, a []byte sent as raw binary") || strings.Contains(single, " is a []byte") {
+		t.Errorf("singular form: %v", single)
+	}
+	// PostgreSQL names the parameter it could not read: the hint only when it is a raw one, naming it alone.
+	other := &pgconn.PgError{Code: "22P02", Where: "unnamed portal parameter $3 = '...'"}
+	if withRawArgHint(other, []int{2, 5}) != error(other) {
+		t.Error("hint on an error the context puts on another parameter")
+	}
+	raw := &pgconn.PgError{Code: "XX000", Where: `portal "p" parameter $5`}
+	if got := withRawArgHint(raw, []int{2, 5}).Error(); !strings.Contains(got, "may come from $5, a []byte") {
+		t.Errorf("named raw parameter: %v", got)
+	}
+	for where, want := range map[string]int{
+		"unnamed portal parameter $12 = 'x'": 12, `portal "p" parameter $7`: 7,
+		"JSON data, line 1: x\nunnamed portal parameter $3": 3,
+		// an inner context quoting the value names nothing
+		"JSON data, line 1: \"parameter $2\" x\nunnamed portal parameter $1 = '...'": 1,
+		"JSON data, line 1: unnamed portal parameter $2":                             0,
+		"parameter $7": 0, "unnamed portal parameter $": 0, "unnamed portal parameter $0": 0, `portal "p"`: 0,
+		"SQL function \"f\"": 0, "": 0,
+	} {
+		if n, ok := failedParam(where); n != want || ok != (want > 0) {
+			t.Errorf("failedParam(%q) = %d, %v; want %d", where, n, ok, want)
+		}
 	}
 	// no hint without raw arguments, for unrelated server errors, or for non-server errors
 	if withRawArgHint(pgErr, nil) != error(pgErr) {

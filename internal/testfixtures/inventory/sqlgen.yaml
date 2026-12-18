@@ -16,6 +16,17 @@ statements:
       WHERE (warehouse_id, sku) IN (:keys:[]SKUKey(WarehouseID:int64 ASC, SKU:string ASC))
       ORDER BY warehouse_id ASC, sku ASC
 
+  # No method chunks these: past the wire's parameter limit they fail before anything is sent.
+  - name: CountByTwoLists
+    kind: one
+    sql: |
+      SELECT count(*) AS n:int64 FROM inventory
+      WHERE warehouse_id IN (:warehouses:[]int64) OR sku IN (:skus:[]string)
+
+  - name: CountByWarehouses
+    kind: one
+    sql: SELECT count(*) AS n:int64 FROM inventory WHERE warehouse_id IN (:warehouses:[]int64)
+
   - name: InsertOrderItems
     kind: exec
     sql: |

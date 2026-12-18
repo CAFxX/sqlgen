@@ -441,11 +441,12 @@ type paramsUpsertBrands struct {
 }
 
 var descUpsertBrands = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "UpsertBrands",
-	Package:   "catalogdb",
-	StmtVerb:  genrt.VerbInsert,
-	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO catalog.brands (tenant_id, slug, name)\nSELECT ", ", b.slug, b.name\nFROM (VALUES ", ") AS b(slug, name)\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name"},
+	Name:       "UpsertBrands",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbInsert,
+	Ungatable:  genrt.UngatableInsertRows,
+	NotChunked: "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+	Segments:   []string{"INSERT INTO catalog.brands (tenant_id, slug, name)\nSELECT ", ", b.slug, b.name\nFROM (VALUES ", ") AS b(slug, name)\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
@@ -544,15 +545,6 @@ func (pl *Pipeline) UpsertBrands(tenantID int64, brands []BrandInput) *sqlgen.Ex
 	vk, colMask, flagMask, approxArgs := computeUpsertBrandsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertBrandsParams(argBuf, sqlDialect, p)
-	if len(p.Brands) > genrt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UpsertBrands",
-			Package:   "catalogdb",
-			Items:     len(p.Brands),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Brands)
 	in := genrt.RenderInput{
@@ -750,11 +742,12 @@ type paramsUpsertCategories struct {
 }
 
 var descUpsertCategories = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "UpsertCategories",
-	Package:   "catalogdb",
-	StmtVerb:  genrt.VerbInsert,
-	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)\nSELECT ", ", parent.id, c.slug, c.name, c.position\nFROM (VALUES ", ")\n  AS c(slug, name, parent_slug, position)\nLEFT JOIN catalog.categories parent ON parent.tenant_id = ", "\n  AND parent.slug = c.parent_slug\nWHERE c.parent_slug IS NULL OR parent.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position"},
+	Name:       "UpsertCategories",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbInsert,
+	Ungatable:  genrt.UngatableInsertRows,
+	NotChunked: "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+	Segments:   []string{"INSERT INTO catalog.categories (tenant_id, parent_id, slug, name, position)\nSELECT ", ", parent.id, c.slug, c.name, c.position\nFROM (VALUES ", ")\n  AS c(slug, name, parent_slug, position)\nLEFT JOIN catalog.categories parent ON parent.tenant_id = ", "\n  AND parent.slug = c.parent_slug\nWHERE c.parent_slug IS NULL OR parent.id IS NOT NULL\nON CONFLICT (tenant_id, slug) DO UPDATE SET name = EXCLUDED.name, position = EXCLUDED.position"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", "::text,\n  ", "::integer"}, NumFields: 4}},
@@ -857,15 +850,6 @@ func (pl *Pipeline) UpsertCategories(tenantID int64, categories []CategoryInput)
 	vk, colMask, flagMask, approxArgs := computeUpsertCategoriesKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertCategoriesParams(argBuf, sqlDialect, p)
-	if len(p.Categories) > genrt.MaxRowsPerStatement(sqlDialect, 2, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UpsertCategories",
-			Package:   "catalogdb",
-			Items:     len(p.Categories),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 4),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Categories)
 	in := genrt.RenderInput{
@@ -1341,10 +1325,11 @@ type paramsMoveMakesCycle struct {
 }
 
 var descMoveMakesCycle = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "MoveMakesCycle",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT 1 AS cycle\n", "WHERE ", " IN (", ")", ""},
+	Name:       "MoveMakesCycle",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"SELECT 1 AS cycle\n", "WHERE ", " IN (", ")", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},
@@ -1633,10 +1618,11 @@ type paramsStrandedValues struct {
 }
 
 var descStrandedValues = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "StrandedValues",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\nCROSS JOIN LATERAL (\n  SELECT x.category_id FROM catalog.products x\n  WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n  OFFSET 0) AS p\nCROSS JOIN LATERAL (\n  SELECT y.attribute_id FROM catalog.product_attribute_values y\n  WHERE y.tenant_id = ", " AND y.product_id = scoped.product_id\n  OFFSET 0) AS v\nWHERE NOT EXISTS (\n  SELECT 1 FROM catalog.attribute_definitions d\n  WHERE d.tenant_id = ", " AND d.id = v.attribute_id\n    AND d.category_id IN (\n      WITH RECURSIVE up AS (\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        WHERE c.tenant_id = ", " AND c.id = p.category_id\n        UNION\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        JOIN up ON c.tenant_id = ", " AND c.id = up.parent_id)\n      SELECT id FROM up))\n", "LIMIT 1"},
+	Name:       "StrandedValues",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"SELECT ", "\n", "FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\nCROSS JOIN LATERAL (\n  SELECT x.category_id FROM catalog.products x\n  WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n  OFFSET 0) AS p\nCROSS JOIN LATERAL (\n  SELECT y.attribute_id FROM catalog.product_attribute_values y\n  WHERE y.tenant_id = ", " AND y.product_id = scoped.product_id\n  OFFSET 0) AS v\nWHERE NOT EXISTS (\n  SELECT 1 FROM catalog.attribute_definitions d\n  WHERE d.tenant_id = ", " AND d.id = v.attribute_id\n    AND d.category_id IN (\n      WITH RECURSIVE up AS (\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        WHERE c.tenant_id = ", " AND c.id = p.category_id\n        UNION\n        SELECT c.id, c.parent_id FROM catalog.categories c\n        JOIN up ON c.tenant_id = ", " AND c.id = up.parent_id)\n      SELECT id FROM up))\n", "LIMIT 1"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -2547,11 +2533,12 @@ type paramsUpsertAttributeDefinitions struct {
 }
 
 var descUpsertAttributeDefinitions = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "UpsertAttributeDefinitions",
-	Package:   "catalogdb",
-	StmtVerb:  genrt.VerbInsert,
-	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type,\n  unit, is_required, is_filterable, position)\nSELECT ", ", c.id, d.key, d.label, d.value_type, d.unit, d.is_required,\n       d.is_filterable, d.position\nFROM (VALUES ", ")\n  AS d(category_slug, key, label, value_type, unit, is_required, is_filterable, position)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = d.category_slug\nON CONFLICT (tenant_id, key) DO UPDATE SET\n  label = EXCLUDED.label, unit = EXCLUDED.unit, is_required = EXCLUDED.is_required,\n  is_filterable = EXCLUDED.is_filterable, position = EXCLUDED.position"},
+	Name:       "UpsertAttributeDefinitions",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbInsert,
+	Ungatable:  genrt.UngatableInsertRows,
+	NotChunked: "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+	Segments:   []string{"INSERT INTO catalog.attribute_definitions (tenant_id, category_id, key, label, value_type,\n  unit, is_required, is_filterable, position)\nSELECT ", ", c.id, d.key, d.label, d.value_type, d.unit, d.is_required,\n       d.is_filterable, d.position\nFROM (VALUES ", ")\n  AS d(category_slug, key, label, value_type, unit, is_required, is_filterable, position)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = d.category_slug\nON CONFLICT (tenant_id, key) DO UPDATE SET\n  label = EXCLUDED.label, unit = EXCLUDED.unit, is_required = EXCLUDED.is_required,\n  is_filterable = EXCLUDED.is_filterable, position = EXCLUDED.position"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"\n    ", ", ", ", ", ", ", ", ", "::text,\n    ", "::boolean, ", "::boolean, ", "::integer"}, NumFields: 8}},
@@ -2658,15 +2645,6 @@ func (pl *Pipeline) UpsertAttributeDefinitions(tenantID int64, definitions []Att
 	vk, colMask, flagMask, approxArgs := computeUpsertAttributeDefinitionsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertAttributeDefinitionsParams(argBuf, sqlDialect, p)
-	if len(p.Definitions) > genrt.MaxRowsPerStatement(sqlDialect, 2, 8) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UpsertAttributeDefinitions",
-			Package:   "catalogdb",
-			Items:     len(p.Definitions),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 8),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Definitions)
 	in := genrt.RenderInput{
@@ -2684,11 +2662,12 @@ type paramsUpsertAttributeOptions struct {
 }
 
 var descUpsertAttributeOptions = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "UpsertAttributeOptions",
-	Package:   "catalogdb",
-	StmtVerb:  genrt.VerbInsert,
-	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)\nSELECT ", ", d.id, o.value, o.label, o.position\nFROM (VALUES ", ")\n  AS o(attribute_key, value, label, position)\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = o.attribute_key\nON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label,\n  position = EXCLUDED.position"},
+	Name:       "UpsertAttributeOptions",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbInsert,
+	Ungatable:  genrt.UngatableInsertRows,
+	NotChunked: "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+	Segments:   []string{"INSERT INTO catalog.attribute_options (tenant_id, attribute_id, value, label, position)\nSELECT ", ", d.id, o.value, o.label, o.position\nFROM (VALUES ", ")\n  AS o(attribute_key, value, label, position)\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = o.attribute_key\nON CONFLICT (tenant_id, attribute_id, value) DO UPDATE SET label = EXCLUDED.label,\n  position = EXCLUDED.position"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n  ", "::integer"}, NumFields: 4}},
@@ -2791,15 +2770,6 @@ func (pl *Pipeline) UpsertAttributeOptions(tenantID int64, options []AttributeOp
 	vk, colMask, flagMask, approxArgs := computeUpsertAttributeOptionsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertAttributeOptionsParams(argBuf, sqlDialect, p)
-	if len(p.Options) > genrt.MaxRowsPerStatement(sqlDialect, 2, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UpsertAttributeOptions",
-			Package:   "catalogdb",
-			Items:     len(p.Options),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 4),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Options)
 	in := genrt.RenderInput{
@@ -2840,6 +2810,7 @@ var descApplicableAttributes = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryD
 	TopOrderBy:  true,
 	SortKeys:    []string{"d.position", "d.key"},
 	SortKeyMods: []string{"", ""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", "\n", "FROM catalog.attribute_definitions d\nWHERE d.tenant_id = ", "\n  AND d.category_id IN (", ")\n", "ORDER BY d.position, d.key"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -3039,8 +3010,9 @@ var descSetProductAttributes = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryD
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 255, WithMain: 256,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH incoming AS (\n  SELECT p.id AS product_id, d.id AS attribute_id, d.value_type, v.text_value, v.int_value,\n         v.dec_value, v.bool_value, o.id AS option_id\n  FROM (VALUES ", ")\n    AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  JOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\n  LEFT JOIN catalog.attribute_options o ON o.tenant_id = ", "\n    AND o.attribute_id = d.id AND o.value = v.option_value\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id,\n    value_type, text_value, int_value, dec_value, bool_value, option_id)\n  SELECT ", ", i.product_id, i.attribute_id, i.value_type, i.text_value, i.int_value,\n         i.dec_value, i.bool_value, i.option_id\n  FROM incoming i\n  ON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n    value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,\n    int_value = EXCLUDED.int_value,\n    dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,\n    option_id = EXCLUDED.option_id\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, attribute_values)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET attribute_values = catalog.product_sizes.attribute_values + EXCLUDED.attribute_values\n)\nSELECT w.product_id ", "FROM written w", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the VALUES list feeds a CTE, sub-query or derived table",
+	Segments:   []string{"WITH incoming AS (\n  SELECT p.id AS product_id, d.id AS attribute_id, d.value_type, v.text_value, v.int_value,\n         v.dec_value, v.bool_value, o.id AS option_id\n  FROM (VALUES ", ")\n    AS v(product_slug, key, text_value, int_value, dec_value, bool_value, option_value)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  JOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.key = v.key\n  LEFT JOIN catalog.attribute_options o ON o.tenant_id = ", "\n    AND o.attribute_id = d.id AND o.value = v.option_value\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.product_attribute_values (tenant_id, product_id, attribute_id,\n    value_type, text_value, int_value, dec_value, bool_value, option_id)\n  SELECT ", ", i.product_id, i.attribute_id, i.value_type, i.text_value, i.int_value,\n         i.dec_value, i.bool_value, i.option_id\n  FROM incoming i\n  ON CONFLICT (tenant_id, product_id, attribute_id) DO UPDATE SET\n    value_type = EXCLUDED.value_type, text_value = EXCLUDED.text_value,\n    int_value = EXCLUDED.int_value,\n    dec_value = EXCLUDED.dec_value, bool_value = EXCLUDED.bool_value,\n    option_id = EXCLUDED.option_id\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, attribute_values)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET attribute_values = catalog.product_sizes.attribute_values + EXCLUDED.attribute_values\n)\nSELECT w.product_id ", "FROM written w", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"\n      ", ", ", ", ", "::text, ", "::bigint,\n      ", "::numeric,\n      ", "::boolean, ", "::text"}, NumFields: 7}},
 		{Kind: genrt.SlotScalar},
@@ -3253,15 +3225,6 @@ func (pl *Pipeline) SetProductAttributes(values []AttributeValueInput, tenantID 
 	vk, colMask, flagMask, approxArgs := computeSetProductAttributesKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandSetProductAttributesParams(argBuf, sqlDialect, p)
-	if len(p.Values) > genrt.MaxRowsPerStatement(sqlDialect, 5, 7) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "SetProductAttributes",
-			Package:   "catalogdb",
-			Items:     len(p.Values),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 5, 7),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Values)
 	in := genrt.RenderInput{
@@ -3765,10 +3728,11 @@ type paramsLockProducts struct {
 }
 
 var descLockProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "LockProducts",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT CAST(ARRAY(\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  ORDER BY p.id\n  FOR NO KEY UPDATE) AS text) AS held", "", ""},
+	Name:       "LockProducts",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT CAST(ARRAY(\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  ORDER BY p.id\n  FOR NO KEY UPDATE) AS text) AS held", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSlice},
@@ -3933,6 +3897,7 @@ var descImportProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	Ungatable:    genrt.UngatableInsertRows,
+	NotChunked:   "the collection is not an IN list of a SELECT, UPDATE or DELETE",
 	Segments:     []string{"INSERT INTO catalog.products (tenant_id, slug, title, description, brand_id, category_id)\nSELECT ", ", p.slug, p.title, p.description, b.id, c.id\nFROM (VALUES ", ")\n  AS p(slug, title, description, brand_slug, category_slug)\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.slug = p.category_slug\nLEFT JOIN catalog.brands b ON b.tenant_id = ", " AND b.slug = p.brand_slug\nWHERE p.brand_slug IS NULL OR b.id IS NOT NULL\nORDER BY p.slug\nON CONFLICT (tenant_id, slug) DO UPDATE SET\n  title = EXCLUDED.title, description = EXCLUDED.description, brand_id = EXCLUDED.brand_id,\n  category_id = EXCLUDED.category_id, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -4154,15 +4119,6 @@ func (pl *Pipeline) ImportProducts(tenantID int64, products []ProductInput, sele
 	vk, colMask, flagMask, approxArgs := computeImportProductsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportProductsParams(argBuf, sqlDialect, p)
-	if len(p.Products) > genrt.MaxRowsPerStatement(sqlDialect, 3, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ImportProducts",
-			Package:   "catalogdb",
-			Items:     len(p.Products),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 5),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Products)
 	in := genrt.RenderInput{
@@ -4471,6 +4427,7 @@ var descActivateProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescr
 	Package:      "catalogdb",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
+	NotChunked:   "it uses ORDER BY",
 	Segments:     []string{"WITH held AS (\n  SELECT d.id FROM catalog.products d\n  WHERE d.tenant_id = ", " AND d.id IN (", ")\n    AND d.status = 'draft'\n  ORDER BY d.id\n  FOR NO KEY UPDATE\n)\nUPDATE catalog.products p SET status = 'active', activated_at = now(), updated_at = now()\nFROM held h\nWHERE ", "p.tenant_id = ", " AND p.id = h.id AND p.status = 'draft'\n  AND EXISTS (SELECT 1 FROM catalog.variants v WHERE v.tenant_id = p.tenant_id\n    AND v.product_id = p.id)\n  AND NOT EXISTS (\n    SELECT 1 FROM catalog.attribute_definitions d\n    WHERE d.tenant_id = p.tenant_id AND d.is_required\n      AND d.category_id IN (\n        WITH RECURSIVE up AS (\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          WHERE c.tenant_id = p.tenant_id AND c.id = p.category_id\n          UNION\n          SELECT c.id, c.parent_id FROM catalog.categories c\n          JOIN up ON c.tenant_id = p.tenant_id AND c.id = up.parent_id)\n        SELECT id FROM up)\n      AND NOT EXISTS (\n        SELECT 1 FROM catalog.product_attribute_values v\n        WHERE v.tenant_id = p.tenant_id AND v.product_id = p.id AND v.attribute_id = d.id))", "\nRETURNING p.id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -4663,15 +4620,6 @@ func (pl *Pipeline) ActivateProducts(tenantID int64, ids []int64) *sqlgen.SliceF
 		vk, _, _, _ = computeActivateProductsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandActivateProductsParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ActivateProducts",
-			Package:   "catalogdb",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
@@ -4916,8 +4864,9 @@ var descImportVariants = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 231, WithMain: 232,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH incoming AS (\n  SELECT p.id AS product_id, v.sku, v.color, v.size, v.gtin, v.weight_g\n  FROM (VALUES ", ")\n    AS v(product_slug, sku, color, size, gtin, weight_g)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)\n  SELECT ", ", i.product_id, i.sku, i.color, i.size, i.gtin, i.weight_g\n  FROM incoming i\n  ON CONFLICT (tenant_id, sku) DO UPDATE SET\n    color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,\n    weight_g = EXCLUDED.weight_g\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, variants)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET variants = catalog.product_sizes.variants + EXCLUDED.variants\n)\nSELECT w.product_id ", "FROM written w", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the VALUES list feeds a CTE, sub-query or derived table",
+	Segments:   []string{"WITH incoming AS (\n  SELECT p.id AS product_id, v.sku, v.color, v.size, v.gtin, v.weight_g\n  FROM (VALUES ", ")\n    AS v(product_slug, sku, color, size, gtin, weight_g)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = v.product_slug\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.variants (tenant_id, product_id, sku, color, size, gtin, weight_g)\n  SELECT ", ", i.product_id, i.sku, i.color, i.size, i.gtin, i.weight_g\n  FROM incoming i\n  ON CONFLICT (tenant_id, sku) DO UPDATE SET\n    color = EXCLUDED.color, size = EXCLUDED.size, gtin = EXCLUDED.gtin,\n    weight_g = EXCLUDED.weight_g\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, variants)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET variants = catalog.product_sizes.variants + EXCLUDED.variants\n)\nSELECT w.product_id ", "FROM written w", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"\n      ", ", ", ", ", "::text, ", "::text,\n      ", "::text, ", "::integer"}, NumFields: 6}},
 		{Kind: genrt.SlotScalar},
@@ -5125,15 +5074,6 @@ func (pl *Pipeline) ImportVariants(variants []VariantInput, tenantID int64) *sql
 	vk, colMask, flagMask, approxArgs := computeImportVariantsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportVariantsParams(argBuf, sqlDialect, p)
-	if len(p.Variants) > genrt.MaxRowsPerStatement(sqlDialect, 3, 6) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ImportVariants",
-			Package:   "catalogdb",
-			Items:     len(p.Variants),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 6),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Variants)
 	in := genrt.RenderInput{
@@ -5375,8 +5315,9 @@ var descImportImages = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 225, WithMain: 226,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH incoming AS (\n  SELECT p.id AS product_id, i.url, i.alt, i.position, i.is_primary\n  FROM (VALUES ", ")\n    AS i(product_slug, url, alt, position, is_primary)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = i.product_slug\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)\n  SELECT ", ", i.product_id, i.url, i.alt, i.position, i.is_primary FROM incoming i\n  ON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,\n    alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, images)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET images = catalog.product_sizes.images + EXCLUDED.images\n)\nSELECT w.product_id ", "FROM written w", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the VALUES list feeds a CTE, sub-query or derived table",
+	Segments:   []string{"WITH incoming AS (\n  SELECT p.id AS product_id, i.url, i.alt, i.position, i.is_primary\n  FROM (VALUES ", ")\n    AS i(product_slug, url, alt, position, is_primary)\n  JOIN catalog.products p ON p.tenant_id = ", " AND p.slug = i.product_slug\n  ORDER BY p.id\n  FOR NO KEY UPDATE OF p\n), written AS (\n  INSERT INTO catalog.product_images (tenant_id, product_id, url, alt, position, is_primary)\n  SELECT ", ", i.product_id, i.url, i.alt, i.position, i.is_primary FROM incoming i\n  ON CONFLICT (tenant_id, product_id, position) DO UPDATE SET url = EXCLUDED.url,\n    alt = EXCLUDED.alt, is_primary = EXCLUDED.is_primary\n  RETURNING product_id, xmax = 0 AS inserted\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, images)\n  SELECT ", ", w.product_id, count(*) FILTER (WHERE w.inserted) FROM written w\n  GROUP BY w.product_id ORDER BY w.product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET images = catalog.product_sizes.images + EXCLUDED.images\n)\nSELECT w.product_id ", "FROM written w", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"\n      ", ", ", ", ", ", ", "::integer,\n      ", "::boolean"}, NumFields: 5}},
 		{Kind: genrt.SlotScalar},
@@ -5583,15 +5524,6 @@ func (pl *Pipeline) ImportImages(images []ImageInput, tenantID int64) *sqlgen.Sl
 	vk, colMask, flagMask, approxArgs := computeImportImagesKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportImagesParams(argBuf, sqlDialect, p)
-	if len(p.Images) > genrt.MaxRowsPerStatement(sqlDialect, 3, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ImportImages",
-			Package:   "catalogdb",
-			Items:     len(p.Images),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 3, 5),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Images)
 	in := genrt.RenderInput{
@@ -5824,8 +5756,9 @@ var descImportRelations = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 6, WithEnd: 255, WithMain: 256,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH incoming AS (\n  SELECT CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN LEAST(f.id, t.id) ELSE f.id END AS from_product_id,\n         CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN GREATEST(f.id, t.id) ELSE t.id END AS to_product_id,\n         r.relation, r.quantity\n  FROM (VALUES ", ")\n    AS r(from_slug, to_slug, relation, quantity)\n  JOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\n  JOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\n  WHERE r.relation <> 'part_of_bundle' OR f.id = ANY(CAST(", " AS bigint[]))\n), written AS (\n  INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,\n    relation, quantity)\n  SELECT ", ", i.from_product_id, i.to_product_id, i.relation, i.quantity\n  FROM incoming i\n  ON CONFLICT DO NOTHING\n  RETURNING from_product_id, relation\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, bundles)\n  SELECT ", ", w.from_product_id, count(*) FROM written w\n  WHERE w.relation = 'part_of_bundle'\n  GROUP BY w.from_product_id ORDER BY w.from_product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET bundles = catalog.product_sizes.bundles + EXCLUDED.bundles\n)\nSELECT w.from_product_id AS product_id ", "FROM written w", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the VALUES list feeds a CTE, sub-query or derived table",
+	Segments:   []string{"WITH incoming AS (\n  SELECT CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN LEAST(f.id, t.id) ELSE f.id END AS from_product_id,\n         CASE WHEN r.relation IN ('compatible_with', 'substitute_for')\n           THEN GREATEST(f.id, t.id) ELSE t.id END AS to_product_id,\n         r.relation, r.quantity\n  FROM (VALUES ", ")\n    AS r(from_slug, to_slug, relation, quantity)\n  JOIN catalog.products f ON f.tenant_id = ", " AND f.slug = r.from_slug\n  JOIN catalog.products t ON t.tenant_id = ", " AND t.slug = r.to_slug\n  WHERE r.relation <> 'part_of_bundle' OR f.id = ANY(CAST(", " AS bigint[]))\n), written AS (\n  INSERT INTO catalog.product_relations (tenant_id, from_product_id, to_product_id,\n    relation, quantity)\n  SELECT ", ", i.from_product_id, i.to_product_id, i.relation, i.quantity\n  FROM incoming i\n  ON CONFLICT DO NOTHING\n  RETURNING from_product_id, relation\n), counted AS (\n  INSERT INTO catalog.product_sizes (tenant_id, product_id, bundles)\n  SELECT ", ", w.from_product_id, count(*) FROM written w\n  WHERE w.relation = 'part_of_bundle'\n  GROUP BY w.from_product_id ORDER BY w.from_product_id\n  ON CONFLICT (tenant_id, product_id) DO UPDATE\n    SET bundles = catalog.product_sizes.bundles + EXCLUDED.bundles\n)\nSELECT w.from_product_id AS product_id ", "FROM written w", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ", ", ",\n    ", "::integer"}, NumFields: 4}},
 		{Kind: genrt.SlotScalar},
@@ -6058,15 +5991,6 @@ func (pl *Pipeline) ImportRelations(relations []RelationInput, tenantID int64, h
 	vk, colMask, flagMask, approxArgs := computeImportRelationsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandImportRelationsPipelineParams(argBuf, sqlDialect, p, pl.p, held)
-	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 5, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ImportRelations",
-			Package:   "catalogdb",
-			Items:     len(p.Relations),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 5, 4),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Relations)
 	in := genrt.RenderInput{
@@ -6158,10 +6082,11 @@ type paramsBundleContainers struct {
 }
 
 var descBundleContainers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "BundleContainers",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH RECURSIVE up(id) AS (\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r)\nSELECT 1 AS too_many\n", "WHERE (SELECT count(*) FROM (SELECT id FROM up LIMIT ", " + 1) c)\n  > ", "", ""},
+	Name:       "BundleContainers",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "it uses UNION",
+	Segments:   []string{"WITH RECURSIVE up(id) AS (\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r)\nSELECT 1 AS too_many\n", "WHERE (SELECT count(*) FROM (SELECT id FROM up LIMIT ", " + 1) c)\n  > ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSlice},
@@ -6397,15 +6322,6 @@ func (pl *Pipeline) BundleContainers(tenantID int64, slugs []string, maxContaine
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandBundleContainersParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.Slugs) > genrt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "BundleContainers",
-			Package:   "catalogdb",
-			Items:     len(p.Slugs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 4, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
 	in := genrt.RenderInput{
@@ -6426,10 +6342,11 @@ type paramsBundleCycle struct {
 }
 
 var descBundleCycle = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "BundleCycle",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH RECURSIVE up(start_id, id) AS (\n  SELECT p.id, r.to_product_id FROM catalog.products p\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = p.id OFFSET 0) r\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT up.start_id, r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r)\nSELECT 1 AS cycle\n", "FROM (SELECT start_id, id FROM up LIMIT ", ") u\nWHERE u.start_id = u.id\n", "LIMIT 1"},
+	Name:       "BundleCycle",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "it uses UNION",
+	Segments:   []string{"WITH RECURSIVE up(start_id, id) AS (\n  SELECT p.id, r.to_product_id FROM catalog.products p\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = p.id OFFSET 0) r\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT up.start_id, r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r)\nSELECT 1 AS cycle\n", "FROM (SELECT start_id, id FROM up LIMIT ", ") u\nWHERE u.start_id = u.id\n", "LIMIT 1"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -6665,15 +6582,6 @@ func (pl *Pipeline) BundleCycle(tenantID int64, slugs []string, maxPairs int64) 
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandBundleCycleParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.Slugs) > genrt.MaxRowsPerStatement(sqlDialect, 4, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "BundleCycle",
-			Package:   "catalogdb",
-			Items:     len(p.Slugs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 4, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.Slugs), padLimit)
 	in := genrt.RenderInput{
@@ -6698,10 +6606,11 @@ type paramsBundleChecks struct {
 }
 
 var descBundleChecks = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "BundleChecks",
-	Package:  "catalogdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH RECURSIVE up(id) AS (\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r\n), tops AS (\n  SELECT id FROM up LIMIT ", "\n), state(depth, ids, quantities, links, next_ids, next_quantities, leaf_ids,\n    leaf_quantities, leaf_max) AS (\n  -- what leads to the first level of each bundle: the bundle alone\n  SELECT -1, NULL::bigint[], NULL::numeric[], 0::bigint, ARRAY[t.id], ARRAY[1::numeric],\n         NULL::bigint[], NULL::numeric[], NULL::numeric\n  FROM tops t\n  UNION ALL\n  SELECT k.depth + 1, k.ids, k.quantities, coalesce(n.links, 0), n.next_ids,\n         n.next_quantities, n.leaf_ids, n.leaf_quantities, n.leaf_max\n  FROM (SELECT DISTINCT p.depth, p.next_ids AS ids, p.next_quantities AS quantities\n    FROM state p WHERE p.next_ids IS NOT NULL AND p.depth <= ", ") k\n  CROSS JOIN LATERAL (\n    SELECT SUM(g.links) FILTER (WHERE NOT g.leaf)::bigint AS links,\n           array_agg(g.id ORDER BY g.id) FILTER (WHERE NOT g.leaf) AS next_ids,\n           array_agg(g.quantity ORDER BY g.id) FILTER (WHERE NOT g.leaf)\n             AS next_quantities,\n           array_agg(g.id ORDER BY g.id) FILTER (WHERE g.leaf) AS leaf_ids,\n           array_agg(g.quantity ORDER BY g.id) FILTER (WHERE g.leaf) AS leaf_quantities,\n           max(g.quantity) FILTER (WHERE g.leaf) AS leaf_max\n    FROM (\n      SELECT e.part IS NULL AS leaf, coalesce(e.part, e.whole) AS id,\n             SUM(e.quantity * coalesce(e.per, 1)) AS quantity, count(e.part) AS links\n      FROM (\n        SELECT f.id AS whole, f.quantity, r.from_product_id AS part, r.quantity AS per\n        FROM unnest(k.ids, k.quantities) AS f(id, quantity)\n        LEFT JOIN LATERAL (SELECT x.from_product_id, x.quantity\n          FROM catalog.product_relations x\n          WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n            AND x.to_product_id = f.id OFFSET 0) r ON true\n        LIMIT ", " + 1\n      ) AS e\n      GROUP BY 1, 2\n    ) AS g\n  ) AS n\n), numbered AS (\n  SELECT row_number() OVER () AS n, s.* FROM state s\n), pointer AS (\n  SELECT a.n, b.n AS next\n  FROM numbered a\n  JOIN numbered b ON b.depth = a.depth + 1 AND b.ids = a.next_ids\n    AND b.quantities = a.next_quantities\n), chain(top, n) AS (\n  SELECT t.id, s.n\n  FROM tops t\n  JOIN numbered s ON s.depth = 0 AND s.ids = ARRAY[t.id]\n    AND s.quantities = ARRAY[1::numeric]\n  UNION ALL\n  SELECT c.top, p.next FROM chain c JOIN pointer p ON p.n = c.n\n), bundle AS (\n  SELECT c.top, max(s.depth) AS depth, SUM(s.links) AS links,\n         coalesce(SUM(s.leaf_max), 0) AS quantity_bound\n  FROM chain c\n  JOIN numbered s ON s.n = c.n\n  GROUP BY c.top\n)\nSELECT CASE\n  WHEN EXISTS (SELECT 1 FROM (SELECT sum(s.links) OVER (ROWS UNBOUNDED PRECEDING) AS walked\n      FROM state s) w WHERE w.walked > ", ") THEN 1\n  WHEN EXISTS (SELECT 1 FROM bundle b WHERE b.depth > ", " OR b.links > ", "\n      OR (b.quantity_bound > ", " AND EXISTS (\n        SELECT 1 FROM chain c\n        JOIN numbered s ON s.n = c.n\n        CROSS JOIN LATERAL unnest(s.leaf_ids, s.leaf_quantities) AS u(id, quantity)\n        WHERE c.top = b.top AND s.depth > 0\n        GROUP BY u.id HAVING SUM(u.quantity) > ", "))) THEN 2\n  ELSE 0 END AS verdict", "", ""},
+	Name:       "BundleChecks",
+	Package:    "catalogdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH RECURSIVE up(id) AS (\n  SELECT p.id FROM catalog.products p\n  WHERE p.tenant_id = ", " AND p.slug IN (", ")\n  UNION\n  SELECT r.to_product_id FROM up\n  CROSS JOIN LATERAL (SELECT x.to_product_id FROM catalog.product_relations x\n    WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n      AND x.from_product_id = up.id OFFSET 0) r\n), tops AS (\n  SELECT id FROM up LIMIT ", "\n), state(depth, ids, quantities, links, next_ids, next_quantities, leaf_ids,\n    leaf_quantities, leaf_max) AS (\n  -- what leads to the first level of each bundle: the bundle alone\n  SELECT -1, NULL::bigint[], NULL::numeric[], 0::bigint, ARRAY[t.id], ARRAY[1::numeric],\n         NULL::bigint[], NULL::numeric[], NULL::numeric\n  FROM tops t\n  UNION ALL\n  SELECT k.depth + 1, k.ids, k.quantities, coalesce(n.links, 0), n.next_ids,\n         n.next_quantities, n.leaf_ids, n.leaf_quantities, n.leaf_max\n  FROM (SELECT DISTINCT p.depth, p.next_ids AS ids, p.next_quantities AS quantities\n    FROM state p WHERE p.next_ids IS NOT NULL AND p.depth <= ", ") k\n  CROSS JOIN LATERAL (\n    SELECT SUM(g.links) FILTER (WHERE NOT g.leaf)::bigint AS links,\n           array_agg(g.id ORDER BY g.id) FILTER (WHERE NOT g.leaf) AS next_ids,\n           array_agg(g.quantity ORDER BY g.id) FILTER (WHERE NOT g.leaf)\n             AS next_quantities,\n           array_agg(g.id ORDER BY g.id) FILTER (WHERE g.leaf) AS leaf_ids,\n           array_agg(g.quantity ORDER BY g.id) FILTER (WHERE g.leaf) AS leaf_quantities,\n           max(g.quantity) FILTER (WHERE g.leaf) AS leaf_max\n    FROM (\n      SELECT e.part IS NULL AS leaf, coalesce(e.part, e.whole) AS id,\n             SUM(e.quantity * coalesce(e.per, 1)) AS quantity, count(e.part) AS links\n      FROM (\n        SELECT f.id AS whole, f.quantity, r.from_product_id AS part, r.quantity AS per\n        FROM unnest(k.ids, k.quantities) AS f(id, quantity)\n        LEFT JOIN LATERAL (SELECT x.from_product_id, x.quantity\n          FROM catalog.product_relations x\n          WHERE x.tenant_id = ", " AND x.relation = 'part_of_bundle'\n            AND x.to_product_id = f.id OFFSET 0) r ON true\n        LIMIT ", " + 1\n      ) AS e\n      GROUP BY 1, 2\n    ) AS g\n  ) AS n\n), numbered AS (\n  SELECT row_number() OVER () AS n, s.* FROM state s\n), pointer AS (\n  SELECT a.n, b.n AS next\n  FROM numbered a\n  JOIN numbered b ON b.depth = a.depth + 1 AND b.ids = a.next_ids\n    AND b.quantities = a.next_quantities\n), chain(top, n) AS (\n  SELECT t.id, s.n\n  FROM tops t\n  JOIN numbered s ON s.depth = 0 AND s.ids = ARRAY[t.id]\n    AND s.quantities = ARRAY[1::numeric]\n  UNION ALL\n  SELECT c.top, p.next FROM chain c JOIN pointer p ON p.n = c.n\n), bundle AS (\n  SELECT c.top, max(s.depth) AS depth, SUM(s.links) AS links,\n         coalesce(SUM(s.leaf_max), 0) AS quantity_bound\n  FROM chain c\n  JOIN numbered s ON s.n = c.n\n  GROUP BY c.top\n)\nSELECT CASE\n  WHEN EXISTS (SELECT 1 FROM (SELECT sum(s.links) OVER (ROWS UNBOUNDED PRECEDING) AS walked\n      FROM state s) w WHERE w.walked > ", ") THEN 1\n  WHEN EXISTS (SELECT 1 FROM bundle b WHERE b.depth > ", " OR b.links > ", "\n      OR (b.quantity_bound > ", " AND EXISTS (\n        SELECT 1 FROM chain c\n        JOIN numbered s ON s.n = c.n\n        CROSS JOIN LATERAL unnest(s.leaf_ids, s.leaf_quantities) AS u(id, quantity)\n        WHERE c.top = b.top AND s.depth > 0\n        GROUP BY u.id HAVING SUM(u.quantity) > ", "))) THEN 2\n  ELSE 0 END AS verdict", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotSlice},
@@ -7062,6 +6971,7 @@ var descRelatedProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	TopOrderBy:  true,
 	SortKeys:    []string{"r.relation", "p.title", "p.id"},
 	SortKeyMods: []string{"", "", ""},
+	NotChunked:  "it uses ORDER BY",
 	Segments:    []string{"SELECT r.relation,\n       CASE WHEN r.from_product_id = ", " THEN 'out' ELSE 'in' END\n         AS direction,\n       p.id AS related_id, p.public_id AS related_public_id,\n       p.slug, p.title, r.quantity\n", "FROM catalog.product_relations r\nJOIN catalog.products p ON p.tenant_id = r.tenant_id\n  AND p.id = CASE WHEN r.from_product_id = ", "\n    THEN r.to_product_id ELSE r.from_product_id END\nWHERE r.tenant_id = ", "\n  AND (r.from_product_id = ", " OR r.to_product_id = ", ")\n  AND r.relation IN (", ")\n  ", "\n", "ORDER BY r.relation, p.title, p.id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -7351,15 +7261,6 @@ func (pl *Pipeline) RelatedProducts(productID sqlgen.Arg[int64], tenantID int64,
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandRelatedProductsPipelineParams(argBuf, sqlDialect, p, padLimit, pl.p, productID)
 	}
-	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 6, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "RelatedProducts",
-			Package:   "catalogdb",
-			Items:     len(p.Relations),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 6, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), padLimit)
 	in := genrt.RenderInput{
@@ -7402,6 +7303,7 @@ var descProductNeighbourhood = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryD
 	TopOrderBy:  true,
 	SortKeys:    []string{"w.depth", "p.title", "p.id"},
 	SortKeyMods: []string{"", "", ""},
+	NotChunked:  "it uses UNION",
 	Segments:    []string{"WITH RECURSIVE walk(product_id, depth, path) AS (\n  SELECT CAST(", " AS bigint), 0,\n         array_append(ARRAY[]::bigint[], CAST(", " AS bigint))\n  UNION ALL\n  SELECT n.next_id, w.depth + 1, w.path || n.next_id\n  FROM walk w\n  JOIN catalog.product_relations r ON r.tenant_id = ", "\n    AND (r.from_product_id = w.product_id OR r.to_product_id = w.product_id)\n    AND r.relation IN (", ")\n  CROSS JOIN LATERAL (SELECT CASE WHEN r.from_product_id = w.product_id\n    THEN r.to_product_id ELSE r.from_product_id END AS next_id) n\n  WHERE w.depth < ", " AND n.next_id <> ALL (w.path)\n)\nSELECT ", "\n", "FROM (SELECT product_id, min(depth) AS depth FROM walk GROUP BY product_id) w\nJOIN catalog.products p ON p.tenant_id = ", " AND p.id = w.product_id\n", "ORDER BY w.depth, p.title, p.id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -7687,15 +7589,6 @@ func (pl *Pipeline) ProductNeighbourhood(rootID int64, tenantID int64, relations
 		vk, _, _, _ = computeProductNeighbourhoodKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandProductNeighbourhoodParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.Relations) > genrt.MaxRowsPerStatement(sqlDialect, 5, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ProductNeighbourhood",
-			Package:   "catalogdb",
-			Items:     len(p.Relations),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 5, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.Relations), padLimit)
@@ -8038,6 +7931,7 @@ var descAttributeFacet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	TopOrderBy:  true,
 	SortKeys:    []string{"d.position", "d.key", "o.position", "o.value", "c.bool_value"},
 	SortKeyMods: []string{"", "", "", "", ""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"WITH counted AS MATERIALIZED (\n  SELECT v.attribute_id, v.option_id, v.bool_value,\n         MIN(COALESCE(v.int_value, v.dec_value))::text AS min_value,\n         MAX(COALESCE(v.int_value, v.dec_value))::text AS max_value,\n         count(*) AS products\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT x.attribute_id, x.option_id, x.bool_value, x.int_value, x.dec_value\n    FROM catalog.product_attribute_values x\n    WHERE x.tenant_id = ", " AND x.product_id = scoped.product_id\n    OFFSET 0) AS v\n  GROUP BY v.attribute_id, v.option_id, v.bool_value\n)\nSELECT ", "\n", "FROM counted c\nJOIN catalog.attribute_definitions d ON d.tenant_id = ", " AND d.id = c.attribute_id\nLEFT JOIN catalog.attribute_options o ON o.tenant_id = ", "\n  AND o.attribute_id = c.attribute_id AND o.id = c.option_id\nWHERE d.is_filterable AND d.value_type <> 'text'\n  ", "\n  ", "\n", "ORDER BY d.position, d.key, o.position, o.value, c.bool_value"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
@@ -8371,6 +8265,7 @@ var descBrandFacet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"top.selected", "top.products", "top.name", "top.id"},
 	SortKeyMods: []string{"DESC", "DESC", "", ""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"WITH n AS MATERIALIZED (\n  SELECT p.brand_id, count(*) AS products\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT x.brand_id FROM catalog.products x\n    WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n      AND x.brand_id IS NOT NULL\n    OFFSET 0) AS p\n  GROUP BY p.brand_id\n)\nSELECT ", "\n", "FROM (\n  SELECT counted.id, counted.slug, counted.name, counted.products, counted.selected\n  FROM (\n    SELECT b.id, b.slug, b.name, COALESCE(n.products, 0) AS products,\n           (false ", ") AS selected\n    FROM catalog.brands b\n    LEFT JOIN n ON n.brand_id = b.id\n    WHERE b.tenant_id = ", "\n  ) AS counted\n  WHERE counted.selected OR counted.products > 0\n  ORDER BY counted.selected DESC, counted.products DESC, counted.name, counted.id\n  LIMIT ", "\n) AS top\n", "ORDER BY top.selected DESC, top.products DESC, top.name, top.id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
@@ -8636,6 +8531,7 @@ var descCategoryFacet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	TopOrderBy:  true,
 	SortKeys:    []string{"c.position", "c.id"},
 	SortKeyMods: []string{"", ""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"WITH RECURSIVE below AS (\n  SELECT c.id AS child_id, c.id AS category_id\n  FROM catalog.categories c\n  WHERE c.tenant_id = ", "\n    AND COALESCE(c.parent_id, 0) = CASE WHEN CAST(", " AS uuid) IS NULL\n      THEN 0 ELSE (SELECT x.id FROM catalog.categories x\n        WHERE x.tenant_id = ", " AND x.public_id = ", ") END\n  UNION\n  SELECT b.child_id, c.id\n  FROM below b\n  JOIN catalog.categories c ON c.tenant_id = ", " AND c.parent_id = b.category_id\n), placed AS MATERIALIZED (\n  SELECT p.category_id, count(*) AS products\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT x.category_id FROM catalog.products x\n    WHERE x.tenant_id = ", " AND x.id = scoped.product_id\n    OFFSET 0) AS p\n  GROUP BY p.category_id\n)\nSELECT ", "\n", "FROM placed\nJOIN below b ON b.category_id = placed.category_id\nJOIN catalog.categories c ON c.tenant_id = ", " AND c.id = b.child_id\nGROUP BY c.id, c.public_id, c.slug, c.name, c.position\n", "ORDER BY c.position, c.id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -8853,6 +8749,7 @@ var descSwatches = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"scoped.product_id", "v.color"},
 	SortKeyMods: []string{"", ""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", "\n", "FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\nCROSS JOIN LATERAL (\n  SELECT x.color FROM catalog.variants x\n  WHERE x.tenant_id = ", " AND x.product_id = scoped.product_id\n    AND x.color IS NOT NULL\n  OFFSET 0) AS v\nGROUP BY scoped.product_id, v.color\n", "ORDER BY scoped.product_id, v.color"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},

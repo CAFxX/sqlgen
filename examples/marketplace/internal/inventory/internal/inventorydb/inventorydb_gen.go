@@ -246,11 +246,12 @@ type paramsEnsureItems struct {
 }
 
 var descEnsureItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "EnsureItems",
-	Package:   "inventorydb",
-	StmtVerb:  genrt.VerbInsert,
-	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO inventory.stock_items (tenant_id, variant_id, seller_id)\nSELECT ", ", l.variant_id, l.seller_id\nFROM (VALUES ", ")\n  AS l(variant_id, seller_id, quantity)\nORDER BY l.variant_id, l.seller_id\nON CONFLICT (tenant_id, variant_id, seller_id) DO NOTHING"},
+	Name:       "EnsureItems",
+	Package:    "inventorydb",
+	StmtVerb:   genrt.VerbInsert,
+	Ungatable:  genrt.UngatableInsertRows,
+	NotChunked: "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+	Segments:   []string{"INSERT INTO inventory.stock_items (tenant_id, variant_id, seller_id)\nSELECT ", ", l.variant_id, l.seller_id\nFROM (VALUES ", ")\n  AS l(variant_id, seller_id, quantity)\nORDER BY l.variant_id, l.seller_id\nON CONFLICT (tenant_id, variant_id, seller_id) DO NOTHING"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::bigint,\n    ", "::bigint"}, NumFields: 3}},
@@ -378,15 +379,6 @@ func (pl *Pipeline) EnsureItems(tenantID int64, lines []ReceiptLine) *sqlgen.Exe
 	vk, colMask, flagMask, approxArgs := computeEnsureItemsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandEnsureItemsParams(argBuf, sqlDialect, p)
-	if len(p.Lines) > genrt.MaxRowsPerStatement(sqlDialect, 1, 3) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "EnsureItems",
-			Package:   "inventorydb",
-			Items:     len(p.Lines),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 3),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Lines)
 	in := genrt.RenderInput{
@@ -411,6 +403,7 @@ var descLockItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"s.id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT s.id\n", "FROM inventory.stock_items s\nWHERE s.tenant_id = ", " AND (s.variant_id, s.seller_id) IN (\n  SELECT l.variant_id, l.seller_id FROM (", ") AS l LIMIT ", ")\n", "ORDER BY s.id\nFOR UPDATE OF s"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
@@ -569,8 +562,9 @@ var descReceive = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 125, WithMain: 126,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, ", "\n  FROM (", ") AS l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"WITH moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reference)\n  SELECT ", ", s.id, 'receipt', l.quantity, 0, ", "\n  FROM (", ") AS l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  ORDER BY s.id\n  RETURNING stock_item_id, on_hand_delta\n)\nUPDATE inventory.stock_items s SET on_hand = s.on_hand + m.on_hand_delta, updated_at = now()\nFROM moved m\nWHERE ", "s.tenant_id = ", " AND s.id = m.stock_item_id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -993,10 +987,11 @@ type paramsHolderRoom struct {
 }
 
 var descHolderRoom = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "HolderRoom",
-	Package:  "inventorydb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT 1 AS room\n", "WHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = ", "\n    AND r.holder = ", " AND r.status IN ('active', 'confirmed'))\n  + (SELECT count(*) FROM (SELECT 1 FROM (", ") AS l\n      LIMIT ", " + 1) AS n) <= ", "", ""},
+	Name:       "HolderRoom",
+	Package:    "inventorydb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT 1 AS room\n", "WHERE (SELECT count(*) FROM inventory.reservations r WHERE r.tenant_id = ", "\n    AND r.holder = ", " AND r.status IN ('active', 'confirmed'))\n  + (SELECT count(*) FROM (SELECT 1 FROM (", ") AS l\n      LIMIT ", " + 1) AS n) <= ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotScalar},
@@ -1145,8 +1140,9 @@ var descReserve = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 8, WithEnd: 29, WithMain: 30,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH lines AS MATERIALIZED (\n  SELECT l.variant_id, l.seller_id, l.quantity FROM (", ") AS l\n  LIMIT ", "\n), held AS (\n  INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder,\n    created_at, expires_at)\n  SELECT ", ", s.id, l.quantity, ", ", statement_timestamp(),\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM lines l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  WHERE s.reserved + l.quantity <= s.on_hand + s.backorder_limit\n  ORDER BY s.id\n  RETURNING id, stock_item_id, quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", h.stock_item_id, 'reserve', 0, h.quantity, h.id FROM held h\n  ORDER BY h.stock_item_id\n), balance AS (\n  UPDATE inventory.stock_items s SET reserved = s.reserved + h.quantity, updated_at = now()\n  FROM held h\n  WHERE s.tenant_id = ", " AND s.id = h.stock_item_id\n)\nSELECT count(*) AS reserved ", "FROM held HAVING ", "count(*) = (SELECT count(*) FROM lines)", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH lines AS MATERIALIZED (\n  SELECT l.variant_id, l.seller_id, l.quantity FROM (", ") AS l\n  LIMIT ", "\n), held AS (\n  INSERT INTO inventory.reservations (tenant_id, stock_item_id, quantity, holder,\n    created_at, expires_at)\n  SELECT ", ", s.id, l.quantity, ", ", statement_timestamp(),\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM lines l\n  JOIN inventory.stock_items s ON s.tenant_id = ", " AND s.variant_id = l.variant_id\n    AND s.seller_id = l.seller_id\n  WHERE s.reserved + l.quantity <= s.on_hand + s.backorder_limit\n  ORDER BY s.id\n  RETURNING id, stock_item_id, quantity\n), moved AS (\n  INSERT INTO inventory.stock_movements (tenant_id, stock_item_id, kind, on_hand_delta,\n    reserved_delta, reservation_id)\n  SELECT ", ", h.stock_item_id, 'reserve', 0, h.quantity, h.id FROM held h\n  ORDER BY h.stock_item_id\n), balance AS (\n  UPDATE inventory.stock_items s SET reserved = s.reserved + h.quantity, updated_at = now()\n  FROM held h\n  WHERE s.tenant_id = ", " AND s.id = h.stock_item_id\n)\nSELECT count(*) AS reserved ", "FROM held HAVING ", "count(*) = (SELECT count(*) FROM lines)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
@@ -1422,10 +1418,11 @@ type paramsRemaining struct {
 }
 
 var descRemaining = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "Remaining",
-	Package:  "inventorydb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT 1 AS ok\n", "WHERE EXISTS (SELECT 1 FROM (", ") AS p) = CAST(", " AS boolean)", ""},
+	Name:       "Remaining",
+	Package:    "inventorydb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT 1 AS ok\n", "WHERE EXISTS (SELECT 1 FROM (", ") AS p) = CAST(", " AS boolean)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotQuery},
@@ -1689,10 +1686,11 @@ type paramsLockPicked struct {
 }
 
 var descLockPicked = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "LockPicked",
-	Package:  "inventorydb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH picked AS MATERIALIZED (\n  SELECT p.id FROM (", ") AS p\n), locked AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.id IN (\n    SELECT r.stock_item_id FROM inventory.reservations r\n    WHERE r.tenant_id = ", " AND r.id IN (SELECT id FROM picked))\n  ORDER BY s.id\n  FOR UPDATE OF s\n)\nSELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids\n", "FROM (SELECT count(*) FROM locked) AS l", ""},
+	Name:       "LockPicked",
+	Package:    "inventorydb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH picked AS MATERIALIZED (\n  SELECT p.id FROM (", ") AS p\n), locked AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.id IN (\n    SELECT r.stock_item_id FROM inventory.reservations r\n    WHERE r.tenant_id = ", " AND r.id IN (SELECT id FROM picked))\n  ORDER BY s.id\n  FOR UPDATE OF s\n)\nSELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids\n", "FROM (SELECT count(*) FROM locked) AS l", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
@@ -1825,10 +1823,11 @@ type paramsLockHeld struct {
 }
 
 var descLockHeld = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "LockHeld",
-	Package:  "inventorydb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH a AS (\n  SELECT CAST(", " AS bigint[]) AS keys\n), picked AS MATERIALIZED (\n  SELECT r.id FROM a, (", ") AS h\n  JOIN inventory.reservations r ON r.tenant_id = h.tenant_id AND r.holder = h.holder\n  JOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\n    AND s.seller_id = h.seller_id\n  WHERE h.tenant_id = ", " AND r.status IN ('active', 'confirmed')\n    AND h.key = ANY (a.keys)\n  LIMIT (SELECT cardinality(a.keys) * ", " FROM a)\n), locked AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.id IN (\n    SELECT r.stock_item_id FROM inventory.reservations r\n    WHERE r.tenant_id = ", " AND r.id IN (SELECT id FROM picked))\n  ORDER BY s.id\n  FOR UPDATE OF s\n)\nSELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids\n", "FROM (SELECT count(*) FROM locked) AS l", ""},
+	Name:       "LockHeld",
+	Package:    "inventorydb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH a AS (\n  SELECT CAST(", " AS bigint[]) AS keys\n), picked AS MATERIALIZED (\n  SELECT r.id FROM a, (", ") AS h\n  JOIN inventory.reservations r ON r.tenant_id = h.tenant_id AND r.holder = h.holder\n  JOIN inventory.stock_items s ON s.tenant_id = r.tenant_id AND s.id = r.stock_item_id\n    AND s.seller_id = h.seller_id\n  WHERE h.tenant_id = ", " AND r.status IN ('active', 'confirmed')\n    AND h.key = ANY (a.keys)\n  LIMIT (SELECT cardinality(a.keys) * ", " FROM a)\n), locked AS (\n  SELECT s.id FROM inventory.stock_items s\n  WHERE s.tenant_id = ", " AND s.id IN (\n    SELECT r.stock_item_id FROM inventory.reservations r\n    WHERE r.tenant_id = ", " AND r.id IN (SELECT id FROM picked))\n  ORDER BY s.id\n  FOR UPDATE OF s\n)\nSELECT CAST(ARRAY(SELECT id FROM picked ORDER BY id) AS text) AS ids\n", "FROM (SELECT count(*) FROM locked) AS l", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
@@ -2988,6 +2987,7 @@ var descStockOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"a.variant_id", "a.seller_id"},
 	SortKeyMods: []string{"", ""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", "\n", "FROM (", ") AS a\nWHERE a.variant_id IN (", ")\n", "ORDER BY a.variant_id, a.seller_id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},

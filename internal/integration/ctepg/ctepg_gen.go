@@ -885,8 +885,9 @@ var descDeleteIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 1, WithEnd: 15, WithMain: 16,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH d AS (DELETE FROM sg_cte_a WHERE id IN (", ") RETURNING id)\nUPDATE sg_cte_b SET note = 'gone' WHERE ", "id IN (SELECT id FROM d)", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the collection is not a conjunct of the WHERE clause",
+	Segments:   []string{"WITH d AS (DELETE FROM sg_cte_a WHERE id IN (", ") RETURNING id)\nUPDATE sg_cte_b SET note = 'gone' WHERE ", "id IN (SELECT id FROM d)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSlice},
 		{Kind: genrt.SlotBranchGuardOpen},
@@ -990,15 +991,6 @@ func (pl *Pipeline) DeleteIDs(ids []int64) *sqlgen.ExecFuture {
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandDeleteIDsParams(argBuf, sqlDialect, p, padLimit)
 	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "DeleteIDs",
-			Package:   "ctepg",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
-	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
 	in := genrt.RenderInput{
@@ -1023,8 +1015,9 @@ var descInsRows = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
 	HoistWith:   true, WithSeg: 1, WithEnd: 14, WithMain: 15,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id)\nSELECT id ", "FROM ins ", "ORDER BY id"},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the VALUES list feeds a CTE, sub-query or derived table",
+	Segments:   []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id)\nSELECT id ", "FROM ins ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: genrt.SlotColPreds},
@@ -1219,15 +1212,6 @@ func (pl *Pipeline) InsRows(rows []NewA) *sqlgen.SliceFuture[IDRow] {
 	vk, colMask, flagMask, approxArgs := computeInsRowsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsRowsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsRows",
-			Package:   "ctepg",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1408,8 +1392,9 @@ var descInsOrdered = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	SortKeyMods: []string{"DESC", ""},
 	DataModCTE:  true,
 	HoistWith:   true, WithSeg: 1, WithEnd: 17, WithMain: 18,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id, k)\nSELECT ", " ", "FROM ins ", "ORDER BY k DESC, id"},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the VALUES list feeds a CTE, sub-query or derived table",
+	Segments:   []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id, k)\nSELECT ", " ", "FROM ins ", "ORDER BY k DESC, id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: genrt.SlotSelectCols},
@@ -1636,15 +1621,6 @@ func (pl *Pipeline) InsOrdered(rows []NewA, selectCols ...InsOrderedCols) *sqlge
 	vk, colMask, flagMask, approxArgs := computeInsOrderedKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsOrderedParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsOrdered",
-			Package:   "ctepg",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1697,8 +1673,9 @@ var descInsFiltered = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	SortKeyMods: []string{""},
 	DataModCTE:  true,
 	HoistWith:   true, WithSeg: 1, WithEnd: 14, WithMain: 15,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id)\nSELECT id ", "FROM ins WHERE true ", " ", "ORDER BY id"},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "the VALUES list feeds a CTE, sub-query or derived table",
+	Segments:   []string{"WITH ins AS (INSERT INTO sg_cte_a (id, k) VALUES ", " RETURNING id)\nSELECT id ", "FROM ins WHERE true ", " ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
 		{Kind: genrt.SlotColPreds},
@@ -1914,15 +1891,6 @@ func (pl *Pipeline) InsFiltered(rows []NewA, opts ...InsFilteredOption) *sqlgen.
 	expandErr := optErr
 	if expandErr == nil {
 		expandErr = expandInsFilteredParams(argBuf, sqlDialect, p)
-	}
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 1, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsFiltered",
-			Package:   "ctepg",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 2),
-			Pipeline:  true,
-		}
 	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)

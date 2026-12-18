@@ -765,10 +765,11 @@ type paramsGetSeller struct {
 }
 
 var descGetSeller = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "GetSeller",
-	Package:  "sellersdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM sellers.sellers s\nJOIN (", ") AS pd ON pd.party_id = s.party_id\nLEFT JOIN sellers.fulfillment_locations f ON f.tenant_id = s.tenant_id AND f.seller_id = s.id\nWHERE s.tenant_id = ", " AND s.id = ", "", ""},
+	Name:       "GetSeller",
+	Package:    "sellersdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT ", "\n", "FROM sellers.sellers s\nJOIN (", ") AS pd ON pd.party_id = s.party_id\nLEFT JOIN sellers.fulfillment_locations f ON f.tenant_id = s.tenant_id AND f.seller_id = s.id\nWHERE s.tenant_id = ", " AND s.id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -969,6 +970,7 @@ var descImportListings = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescrip
 	StmtVerb:     genrt.VerbInsert,
 	HasReturning: true,
 	Ungatable:    genrt.UngatableInsertRows,
+	NotChunked:   "it composes a sqlgen.Query",
 	Segments:     []string{"INSERT INTO sellers.listings (tenant_id, seller_id, variant_id, seller_sku, condition,\n  price_minor)\nSELECT ", ", ", ", sv.variant_id, l.seller_sku, l.condition,\n       l.price_minor\nFROM (VALUES ", ")\n  AS l(variant_sku, seller_sku, condition, price_minor)\nCROSS JOIN LATERAL (\n  SELECT v.variant_id FROM (", ") AS v WHERE v.sku = l.variant_sku\n  OFFSET 0) AS sv\nON CONFLICT (tenant_id, seller_id, seller_sku) DO UPDATE\n  SET price_minor = EXCLUDED.price_minor, condition = EXCLUDED.condition, updated_at = now()\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -1564,6 +1566,7 @@ var descPublishListings = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescri
 	Package:      "sellersdb",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
+	NotChunked:   "it composes a sqlgen.Query",
 	Segments:     []string{"UPDATE sellers.listings l\n  SET state = 'published', published_at = COALESCE(l.published_at, now()), updated_at = now()\nWHERE ", "l.tenant_id = ", " AND l.id IN (", ")\n  AND l.state IN ('draft', 'paused')\n  AND EXISTS (SELECT 1 FROM sellers.sellers s WHERE s.tenant_id = l.tenant_id\n    AND s.id = l.seller_id AND s.status = 'active' FOR SHARE OF s)\n  AND EXISTS (SELECT 1 FROM (", ") AS sv WHERE sv.variant_id = l.variant_id\n    OFFSET 0)", "\nRETURNING ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotBranchGuardOpen},
@@ -1798,10 +1801,11 @@ type paramsPublishBlockers struct {
 }
 
 var descPublishBlockers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "PublishBlockers",
-	Package:  "sellersdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT 'state' AS reason, l.state AS detail\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.state NOT IN ('draft', 'paused')\nUNION ALL\nSELECT 'seller', s.status\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id\nWHERE l.tenant_id = ", " AND l.id = ", " AND s.status <> 'active'\nUNION ALL\nSELECT 'product', 'the catalog does not offer this variant'\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.variant_id NOT IN (SELECT sv.variant_id FROM (", ") AS sv)"},
+	Name:       "PublishBlockers",
+	Package:    "sellersdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"SELECT 'state' AS reason, l.state AS detail\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.state NOT IN ('draft', 'paused')\nUNION ALL\nSELECT 'seller', s.status\nFROM sellers.listings l\nJOIN sellers.sellers s ON s.tenant_id = l.tenant_id AND s.id = l.seller_id\nWHERE l.tenant_id = ", " AND l.id = ", " AND s.status <> 'active'\nUNION ALL\nSELECT 'product', 'the catalog does not offer this variant'\nFROM sellers.listings l\nWHERE l.tenant_id = ", " AND l.id = ", "\n  AND l.variant_id NOT IN (SELECT sv.variant_id FROM (", ") AS sv)"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1998,6 +2002,7 @@ var descProductOffers = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	TopOrderBy:  true,
 	SortKeys:    []string{"o.price_minor", "o.listing_id"},
 	SortKeyMods: []string{"", ""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", "\n", "FROM (SELECT v.variant_id, v.variant_public_id, v.sku FROM (", ") AS v\n      WHERE v.product_id = ", " OFFSET 0) AS sv\nCROSS JOIN LATERAL (\n  SELECT x.listing_id, x.listing_public_id, x.seller_public_id, x.seller_party_id,\n         x.condition, x.price_minor\n  FROM (", ") AS x\n  WHERE x.variant_id = sv.variant_id\n  OFFSET 0) AS o\nCROSS JOIN LATERAL (\n  SELECT d.display_name FROM (", ") AS d\n  WHERE d.party_id = o.seller_party_id\n  OFFSET 0) AS pd\n", "ORDER BY o.price_minor, o.listing_id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -2260,6 +2265,7 @@ var descPriceFacet = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"band.lo"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"WITH offered AS (\n  SELECT scoped.product_id, o.price_minor\n  FROM (SELECT DISTINCT s.product_id FROM (", ") AS s) AS scoped\n  CROSS JOIN LATERAL (\n    SELECT v.variant_id FROM (", ") AS v\n    WHERE v.product_id = scoped.product_id\n    OFFSET 0) AS v\n  CROSS JOIN LATERAL (\n    SELECT x.price_minor FROM (", ") AS x\n    WHERE x.variant_id = v.variant_id\n    OFFSET 0) AS o\n), cheapest AS (\n  SELECT MIN(price_minor) AS price_minor FROM offered GROUP BY product_id\n), ranged AS (\n  -- the bounds as windows: joined as an aggregate of their own, they are computed once per\n  -- product when the planner believes there is one\n  SELECT price_minor, MIN(price_minor) OVER () AS lo, MAX(price_minor) OVER () AS hi\n  FROM cheapest\n), band AS MATERIALIZED (\n  SELECT MIN(price_minor) AS lo, MAX(price_minor) AS hi\n  FROM ranged\n  GROUP BY width_bucket(price_minor, lo, hi + 1, ", ")\n)\nSELECT ", "\n", "FROM band\nJOIN offered o ON o.price_minor BETWEEN band.lo AND band.hi\nGROUP BY band.lo, band.hi\n", "ORDER BY band.lo"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},

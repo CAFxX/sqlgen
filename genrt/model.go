@@ -179,7 +179,12 @@ type QueryDescriptor struct {
 	StmtVerb  StmtVerb
 	StaticSQL string
 	// Ungatable says why the statement has no sound gated form (GateOK: it has one). Set by the generator.
-	Ungatable      Ungatable
+	Ungatable Ungatable
+	// NotChunked says why the statement's own method never chunks its collections ("it binds more than
+	// one collection ...", "it uses GROUP BY"): the Reason of the *CollectionTooLargeError of a call whose arguments
+	// pass the wire's parameter limit. Empty for a statement without a collection or a composed query, and
+	// for one its method chunks. Set by the generator.
+	NotChunked     string
 	Segments       []string // len(Segments) == len(Slots) + 1
 	Slots          []Slot
 	SelectColExprs []string

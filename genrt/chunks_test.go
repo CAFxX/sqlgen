@@ -912,6 +912,7 @@ func TestRenderInputDetached(t *testing.T) {
 func TestCollectionTooLargeErrorSaysWhy(t *testing.T) {
 	t.Parallel()
 	const head = `sqlgen: statement "db.S": collection of 30 items exceeds the single-statement limit of 10 items`
+	const params = `sqlgen: statement "S": its 9 bound parameters exceed the wire's limit of 8 for one statement`
 	for _, tc := range []struct {
 		err  CollectionTooLargeError
 		want string
@@ -920,9 +921,15 @@ func TestCollectionTooLargeErrorSaysWhy(t *testing.T) {
 			head + ", and the statement cannot be chunked: it uses GROUP BY"},
 		{CollectionTooLargeError{Statement: "S", Package: "db", Items: 30, Limit: 10},
 			head + ", and the statement cannot be chunked"},
-		{CollectionTooLargeError{Statement: "S", Package: "db", Items: 30, Limit: 10, Pipeline: true},
-			head + ", and a pipeline operation is never chunked (split the collection over several operations, " +
+		// Params: Items and Limit count bound parameters (every pipeline operation's error, and a call's past
+		// the wire's limit); the reason, else that a pipeline operation is never chunked.
+		{CollectionTooLargeError{Statement: "S", Items: 9, Limit: 8, Params: true, Pipeline: true},
+			params + ", and a pipeline operation is never chunked (split the collection over several operations, " +
 				"or call the statement's own method)"},
+		{CollectionTooLargeError{Statement: "S", Items: 9, Limit: 8, Params: true, Pipeline: true, Reason: "r"},
+			params + ", and the statement cannot be chunked: r"},
+		{CollectionTooLargeError{Statement: "S", Items: 9, Limit: 8, Params: true},
+			params + ", and the statement cannot be chunked"},
 	} {
 		if got := tc.err.Error(); got != tc.want {
 			t.Errorf("Error() = %q\nwant      %q", got, tc.want)

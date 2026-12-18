@@ -282,6 +282,7 @@ var descGetInventoryBySKUs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDes
 	TopOrderBy:  true,
 	SortKeys:    []string{"warehouse_id", "sku"},
 	SortKeyMods: []string{"ASC", "ASC"},
+	NotChunked:  "it uses ORDER BY",
 	Segments:    []string{"SELECT\n  ", "\n", "FROM inventory\nWHERE (warehouse_id, sku) IN (", ")\n", "ORDER BY warehouse_id ASC, sku ASC"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -575,15 +576,6 @@ func (pl *Pipeline) GetInventoryBySKUs(keys []SKUKey, selectCols ...GetInventory
 	vk, colMask, flagMask, approxArgs := computeGetInventoryBySKUsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandGetInventoryBySKUsParams(argBuf, sqlDialect, p)
-	if len(p.Keys) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "GetInventoryBySKUs",
-			Package:   "inventory",
-			Items:     len(p.Keys),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Keys)
 	in := genrt.RenderInput{
@@ -597,6 +589,316 @@ func (pl *Pipeline) GetInventoryBySKUs(keys []SKUKey, selectCols ...GetInventory
 		},
 	)
 	return (*sqlgen.SliceFuture[InventoryItem])(fut)
+}
+
+type paramsCountByTwoLists struct {
+	Warehouses []int64
+	SKUs       []string
+}
+
+var descCountByTwoLists = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "CountByTwoLists",
+	Package:    "inventory",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT count(*) AS n ", "FROM inventory\nWHERE warehouse_id IN (", ") OR sku IN (", ")", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"n"},
+	ResultExpr: "count(*)",
+	NumSlices:  2,
+})
+
+func expandCountByTwoListsParams(dst *[]any, dialect genrt.Dialect, p paramsCountByTwoLists, padLimit int) error {
+	_ = dialect
+	_ = p
+	if len(p.Warehouses) == 0 {
+		return genrt.EmptySliceError("inventory.CountByTwoLists", "Warehouses")
+	}
+	for _, v := range p.Warehouses {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.Warehouses), padLimit)
+	if len(p.SKUs) == 0 {
+		return genrt.EmptySliceError("inventory.CountByTwoLists", "SKUs")
+	}
+	for _, v := range p.SKUs {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.SKUs), padLimit)
+	return nil
+}
+
+func expandCountByTwoListsArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandCountByTwoListsParams(dst, dialect, params.(paramsCountByTwoLists), genrt.PadListLimit)
+}
+
+func computeCountByTwoListsKey(p paramsCountByTwoLists, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 6
+	var d0 uint64
+	d0 = uint64(genrt.PadLen(len(p.Warehouses), padLimit))
+	approxArgs += int(d0)
+	var d1 uint64
+	d1 = uint64(genrt.PadLen(len(p.SKUs), padLimit))
+	approxArgs += int(d1)
+	vk := genrt.MakeVariantKey(descCountByTwoLists.StmtID, colMask, flagMask, orderKey, d0, d1)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CountByTwoListsQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CountByTwoListsQuery(warehouses []int64, skus []string) sqlgen.Query {
+	p := paramsCountByTwoLists{
+		Warehouses: warehouses,
+		SKUs:       skus,
+	}
+	_, colMask, flagMask, _ := computeCountByTwoListsKey(p, genrt.PadListLimit)
+	var sliceLensBuf [2]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.Warehouses), genrt.PadListLimit)
+	sliceLensBuf[1] = genrt.PadLen(len(p.SKUs), genrt.PadListLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return genrt.NewQuery(descCountByTwoLists, in, p, expandCountByTwoListsArgs)
+}
+
+func scanCountByTwoListsRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) CountByTwoLists(ctx context.Context, warehouses []int64, skus []string) (int64, error) {
+	var zero int64
+	p := paramsCountByTwoLists{
+		Warehouses: warehouses,
+		SKUs:       skus,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountByTwoListsKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit); err != nil {
+		return zero, err
+	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountByTwoListsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
+	var sliceLensBuf [2]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.Warehouses), padLimit)
+	sliceLensBuf[1] = genrt.PadLen(len(p.SKUs), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountByTwoLists.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCountByTwoLists, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanCountByTwoListsRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) CountByTwoLists(warehouses []int64, skus []string) *sqlgen.RowFuture[int64] {
+	p := paramsCountByTwoLists{
+		Warehouses: warehouses,
+		SKUs:       skus,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountByTwoListsKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountByTwoListsKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandCountByTwoListsParams(argBuf, sqlDialect, p, padLimit)
+	}
+	var sliceLensBuf [2]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.Warehouses), padLimit)
+	sliceLensBuf[1] = genrt.PadLen(len(p.SKUs), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descCountByTwoLists.StmtID, descCountByTwoLists, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCountByTwoListsRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int64])(fut)
+}
+
+type paramsCountByWarehouses struct {
+	Warehouses []int64
+}
+
+var descCountByWarehouses = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
+	Name:       "CountByWarehouses",
+	Package:    "inventory",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT count(*) AS n ", "FROM inventory WHERE warehouse_id IN (", ")", ""},
+	Slots: []genrt.Slot{
+		{Kind: genrt.SlotColPreds},
+		{Kind: genrt.SlotSlice},
+		{Kind: genrt.SlotSelectGuardHaving},
+	},
+	ResultCols: []string{"n"},
+	ResultExpr: "count(*)",
+	NumSlices:  1,
+})
+
+func expandCountByWarehousesParams(dst *[]any, dialect genrt.Dialect, p paramsCountByWarehouses, padLimit int) error {
+	_ = dialect
+	_ = p
+	if len(p.Warehouses) == 0 {
+		return genrt.EmptySliceError("inventory.CountByWarehouses", "Warehouses")
+	}
+	for _, v := range p.Warehouses {
+		*dst = append(*dst, v)
+	}
+	genrt.PadArgs(dst, len(p.Warehouses), padLimit)
+	return nil
+}
+
+func expandCountByWarehousesArgs(dst *[]any, dialect genrt.Dialect, params any) error {
+	return expandCountByWarehousesParams(dst, dialect, params.(paramsCountByWarehouses), genrt.PadListLimit)
+}
+
+func computeCountByWarehousesKey(p paramsCountByWarehouses, padLimit int) (genrt.VariantKey, uint64, uint64, int) {
+	_ = p
+	var colMask uint64
+	var flagMask uint64
+	var orderSpec genrt.Order
+	var hasSeek bool
+	orderKey := genrt.EncodeOrderKey(orderSpec, hasSeek)
+	approxArgs := 5
+	var d0 uint64
+	d0 = uint64(genrt.PadLen(len(p.Warehouses), padLimit))
+	approxArgs += int(d0)
+	vk := genrt.MakeVariantKey(descCountByWarehouses.StmtID, colMask, flagMask, orderKey, d0)
+	return vk, colMask, flagMask, approxArgs
+}
+
+// CountByWarehousesQuery constructs a composable sqlgen.Query without executing it (stateless: no Queries or DB needed).
+func CountByWarehousesQuery(warehouses []int64) sqlgen.Query {
+	p := paramsCountByWarehouses{
+		Warehouses: warehouses,
+	}
+	_, colMask, flagMask, _ := computeCountByWarehousesKey(p, genrt.PadListLimit)
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.Warehouses), genrt.PadListLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	return genrt.NewQuery(descCountByWarehouses, in, p, expandCountByWarehousesArgs)
+}
+
+func scanCountByWarehousesRow(scanner interface{ Scan(...any) error }, dst *int64, colMask uint64) error {
+	_ = colMask
+	var item int64
+	scanDest := [1]any{&item}
+	scanSlice := scanDest[:1]
+	if err := scanner.Scan(scanSlice...); err != nil {
+		return err
+	}
+	*dst = item
+	return nil
+}
+
+func (q *Queries) CountByWarehouses(ctx context.Context, warehouses []int64) (int64, error) {
+	var zero int64
+	p := paramsCountByWarehouses{
+		Warehouses: warehouses,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountByWarehousesKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	defer genrt.ReleaseArgs(argBuf)
+	if err := expandCountByWarehousesParams(argBuf, sqlDialect, p, padLimit); err != nil {
+		return zero, err
+	}
+	if genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountByWarehousesKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		_ = expandCountByWarehousesParams(argBuf, sqlDialect, p, padLimit)
+	}
+	_ = colMask
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.Warehouses), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	defer genrt.BeginParts(q.txCache, true).End() // the row is read after the statement's admission
+	sqlRow, call, err := q.cache.QueryRow(ctx, q.db, q.txCache, q.usePrepared, vk, descCountByWarehouses.StmtID, genrt.ComputeBatchShapeTag(colMask, flagMask), 0, nil, sqlDialect, descCountByWarehouses, &in, (*argBuf)...)
+	if err != nil {
+		return zero, err
+	}
+	var item int64
+	err = call.EndRow(ctx, q.txCache, sqlEngine, sqlRow, scanCountByWarehousesRow(sqlRow, &item, colMask))
+	if err != nil {
+		return zero, err
+	}
+	return item, nil
+}
+
+func (pl *Pipeline) CountByWarehouses(warehouses []int64) *sqlgen.RowFuture[int64] {
+	p := paramsCountByWarehouses{
+		Warehouses: warehouses,
+	}
+	padLimit := genrt.PadListLimit
+	vk, colMask, flagMask, approxArgs := computeCountByWarehousesKey(p, padLimit)
+	argBuf := genrt.AcquireArgsCap(approxArgs)
+	expandErr := expandCountByWarehousesParams(argBuf, sqlDialect, p, padLimit)
+	if expandErr == nil && genrt.PastParamLimit(sqlDialect, len(*argBuf)) {
+		padLimit = 0
+		vk, _, _, _ = computeCountByWarehousesKey(p, padLimit)
+		*argBuf = (*argBuf)[:0]
+		expandErr = expandCountByWarehousesParams(argBuf, sqlDialect, p, padLimit)
+	}
+	var sliceLensBuf [1]int
+	sliceLensBuf[0] = genrt.PadLen(len(p.Warehouses), padLimit)
+	in := genrt.RenderInput{
+		ColMask:   colMask,
+		FlagMask:  flagMask,
+		SliceLens: sliceLensBuf[:],
+	}
+	fut := genrt.QueueRow(pl.p, descCountByWarehouses.StmtID, descCountByWarehouses, in, vk, nil, argBuf, expandErr,
+		func(rs genrt.RowScanner, dst *int64) error { return scanCountByWarehousesRow(rs, dst, colMask) },
+	)
+	return (*sqlgen.RowFuture[int64])(fut)
 }
 
 type paramsInsertOrderItems struct {
@@ -700,15 +1002,6 @@ func (pl *Pipeline) InsertOrderItems(items []NewOrderItem) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeInsertOrderItemsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertOrderItemsParams(argBuf, sqlDialect, p)
-	if len(p.Items) > genrt.MaxRowsPerStatement(sqlDialect, 0, 4) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsertOrderItems",
-			Package:   "inventory",
-			Items:     len(p.Items),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 4),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Items)
 	in := genrt.RenderInput{
@@ -1057,15 +1350,6 @@ func (pl *Pipeline) InsertArchivedOrders(rows []ArchivedOrderRow) *sqlgen.ExecFu
 	vk, colMask, flagMask, approxArgs := computeInsertArchivedOrdersKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsertArchivedOrdersParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 5) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsertArchivedOrders",
-			Package:   "inventory",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 5),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1256,15 +1540,6 @@ func (pl *Pipeline) DeleteFulfilledOrdersByIDs(ids []int64) *sqlgen.ExecFuture {
 		vk, _, _, _ = computeDeleteFulfilledOrdersByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandDeleteFulfilledOrdersByIDsParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "DeleteFulfilledOrdersByIDs",
-			Package:   "inventory",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)

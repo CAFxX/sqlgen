@@ -243,6 +243,7 @@ var descListItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", " ", "FROM items WHERE id IN (", ") ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -1186,15 +1187,6 @@ func (pl *Pipeline) DropItems(p DropItemsParams) *sqlgen.ExecFuture {
 		vk, _, _, _ = computeDropItemsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandDropItemsParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 1, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "DropItems",
-			Package:   "a",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)

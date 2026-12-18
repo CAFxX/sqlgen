@@ -597,15 +597,6 @@ func (pl *Pipeline) InsRows(rows []GateRow) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeInsRowsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandInsRowsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "InsRows",
-			Package:   "gatemy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1057,15 +1048,6 @@ func (pl *Pipeline) UpsertRows(rows []GateRow) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeUpsertRowsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertRowsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UpsertRows",
-			Package:   "gatemy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1300,15 +1282,6 @@ func (pl *Pipeline) UpsertRowsNoSpace(rows []GateRow) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeUpsertRowsNoSpaceKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandUpsertRowsNoSpaceParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "UpsertRowsNoSpace",
-			Package:   "gatemy",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{

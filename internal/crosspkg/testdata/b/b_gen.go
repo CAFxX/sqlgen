@@ -310,6 +310,7 @@ var descListItems = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", " ", "FROM items WHERE id NOT IN (", ") ", "ORDER BY id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},

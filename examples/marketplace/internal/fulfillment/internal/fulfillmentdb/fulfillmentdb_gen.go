@@ -222,8 +222,9 @@ var descOpen = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 3, WithEnd: 93, WithMain: 94,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH opened AS (\n  INSERT INTO fulfillment.shipments (tenant_id, suborder_id, seller_id, ship_by)\n  SELECT s.tenant_id, s.suborder_id, s.seller_id,\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM (", ") AS c\n  JOIN (", ") AS s\n    ON s.tenant_id = c.tenant_id AND s.order_id = c.order_id\n  RETURNING suborder_id\n)\nSELECT 1 AS opened ", "WHERE EXISTS (SELECT 1 FROM opened)", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH opened AS (\n  INSERT INTO fulfillment.shipments (tenant_id, suborder_id, seller_id, ship_by)\n  SELECT s.tenant_id, s.suborder_id, s.seller_id,\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM (", ") AS c\n  JOIN (", ") AS s\n    ON s.tenant_id = c.tenant_id AND s.order_id = c.order_id\n  RETURNING suborder_id\n)\nSELECT 1 AS opened ", "WHERE EXISTS (SELECT 1 FROM opened)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
@@ -375,6 +376,7 @@ var descStep = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	Package:      "fulfillmentdb",
 	StmtVerb:     genrt.VerbUpdate,
 	HasReturning: true,
+	NotChunked:   "a kind: one statement is never chunked",
 	Segments:     []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS status, CAST(", " AS text) AS carrier,\n         CAST(", " AS text) AS tracking,\n         make_interval(secs => ", ") AS return_window,\n         make_interval(secs => ", ") AS assumed\n)\nUPDATE fulfillment.shipments h\nSET status = a.status, carrier = COALESCE(a.carrier, h.carrier),\n    tracking = COALESCE(a.tracking, h.tracking),\n    shipped_at = CASE a.status WHEN 'shipped' THEN statement_timestamp()\n      ELSE h.shipped_at END,\n    delivered_at = CASE a.status WHEN 'delivered' THEN statement_timestamp()\n      ELSE h.delivered_at END,\n    return_by = CASE a.status\n      WHEN 'shipped' THEN statement_timestamp() + a.assumed + a.return_window\n      WHEN 'delivered' THEN LEAST(h.return_by, statement_timestamp() + a.return_window)\n      ELSE h.return_by END\nFROM a, (", ") AS s\nWHERE ", "h.tenant_id = ", " AND s.tenant_id = h.tenant_id\n  AND h.suborder_id = s.suborder_id AND h.seller_id = ", "\n  AND h.status IN (", ")", "\nRETURNING CAST(ARRAY[h.suborder_id] AS text) AS moved", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
@@ -541,10 +543,11 @@ type paramsShipmentOf struct {
 }
 
 var descShipmentOf = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "ShipmentOf",
-	Package:  "fulfillmentdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nWHERE h.tenant_id = ", " AND h.seller_id = ", "", ""},
+	Name:       "ShipmentOf",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT ", "\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nWHERE h.tenant_id = ", " AND h.seller_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -1278,10 +1281,11 @@ type LateParams struct {
 }
 
 var descLate = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "Late",
-	Package:  "fulfillmentdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM (SELECT * FROM (\n       SELECT false AS is_return, h.suborder_id AS id, s.public_id\n       FROM fulfillment.shipments h\n       JOIN (", ") AS s\n         ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id\n       WHERE h.tenant_id = ", " AND h.status = 'awaiting'\n         AND h.ship_by <= LEAST(CAST(", " AS timestamptz),\n                              statement_timestamp())\n         AND h.suborder_id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY h.ship_by, h.suborder_id\n       LIMIT ", "\n       FOR NO KEY UPDATE OF h SKIP LOCKED) AS d\n      UNION ALL\n      SELECT * FROM (\n       SELECT true, r.id, r.public_id\n       FROM fulfillment.returns r\n       WHERE r.tenant_id = ", " AND r.status = 'requested'\n         AND r.receive_by <= LEAST(CAST(", " AS timestamptz), statement_timestamp())\n         AND r.id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY r.receive_by, r.id\n       LIMIT ", "\n       FOR NO KEY UPDATE OF r SKIP LOCKED) AS e) AS l", ""},
+	Name:       "Late",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"SELECT ", "\n", "FROM (SELECT * FROM (\n       SELECT false AS is_return, h.suborder_id AS id, s.public_id\n       FROM fulfillment.shipments h\n       JOIN (", ") AS s\n         ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id\n       WHERE h.tenant_id = ", " AND h.status = 'awaiting'\n         AND h.ship_by <= LEAST(CAST(", " AS timestamptz),\n                              statement_timestamp())\n         AND h.suborder_id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY h.ship_by, h.suborder_id\n       LIMIT ", "\n       FOR NO KEY UPDATE OF h SKIP LOCKED) AS d\n      UNION ALL\n      SELECT * FROM (\n       SELECT true, r.id, r.public_id\n       FROM fulfillment.returns r\n       WHERE r.tenant_id = ", " AND r.status = 'requested'\n         AND r.receive_by <= LEAST(CAST(", " AS timestamptz), statement_timestamp())\n         AND r.id <> ALL (CAST(", " AS bigint[]))\n       ORDER BY r.receive_by, r.id\n       LIMIT ", "\n       FOR NO KEY UPDATE OF r SKIP LOCKED) AS e) AS l", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -1460,10 +1464,11 @@ type paramsLockReturnable struct {
 }
 
 var descLockReturnable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "LockReturnable",
-	Package:  "fulfillmentdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT 1 AS returnable\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nWHERE h.tenant_id = ", " AND h.released_at IS NULL\n  AND h.return_by > statement_timestamp()\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = s.order_id)\n", "FOR NO KEY UPDATE OF h"},
+	Name:       "LockReturnable",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT 1 AS returnable\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nWHERE h.tenant_id = ", " AND h.released_at IS NULL\n  AND h.return_by > statement_timestamp()\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = s.order_id)\n", "FOR NO KEY UPDATE OF h"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotQuery},
@@ -1611,8 +1616,9 @@ var descOpenReturn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 4, WithEnd: 442, WithMain: 443,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH opened AS (\n  INSERT INTO fulfillment.returns (tenant_id, suborder_id, key, receive_by)\n  SELECT s.tenant_id, s.suborder_id, k.key,\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM (", ") AS s\n  CROSS JOIN (SELECT CAST(", " AS text) AS key) AS k\n  WHERE s.tenant_id = ", " AND NOT EXISTS (\n    SELECT 1 FROM fulfillment.returns r\n    WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id\n      AND (r.status = 'requested' OR r.key = k.key))\n  RETURNING tenant_id, suborder_id, public_id\n), counted AS (\n  UPDATE fulfillment.shipments h SET return_count = h.return_count + 1\n  FROM opened o WHERE h.tenant_id = o.tenant_id AND h.suborder_id = o.suborder_id\n    AND h.status IN ('shipped', 'delivered')\n)\nSELECT public_id ", "FROM opened", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH opened AS (\n  INSERT INTO fulfillment.returns (tenant_id, suborder_id, key, receive_by)\n  SELECT s.tenant_id, s.suborder_id, k.key,\n         statement_timestamp() + make_interval(secs => ", ")\n  FROM (", ") AS s\n  CROSS JOIN (SELECT CAST(", " AS text) AS key) AS k\n  WHERE s.tenant_id = ", " AND NOT EXISTS (\n    SELECT 1 FROM fulfillment.returns r\n    WHERE r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id\n      AND (r.status = 'requested' OR r.key = k.key))\n  RETURNING tenant_id, suborder_id, public_id\n), counted AS (\n  UPDATE fulfillment.shipments h SET return_count = h.return_count + 1\n  FROM opened o WHERE h.tenant_id = o.tenant_id AND h.suborder_id = o.suborder_id\n    AND h.status IN ('shipped', 'delivered')\n)\nSELECT public_id ", "FROM opened", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
@@ -1753,11 +1759,12 @@ type paramsReturnLines struct {
 }
 
 var descReturnLines = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "ReturnLines",
-	Package:   "fulfillmentdb",
-	StmtVerb:  genrt.VerbInsert,
-	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO fulfillment.return_lines (tenant_id, return_id, listing_id, quantity)\nSELECT r.tenant_id, r.id, a.listing_id, a.quantity\nFROM (", ") AS s\nJOIN fulfillment.returns r ON r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id\n  AND r.status = 'requested'\nCROSS JOIN (VALUES ", ")\n  AS a(listing_id, quantity)\nJOIN (", ") AS l ON l.tenant_id = s.tenant_id\n  AND l.order_id = s.order_id AND l.suborder_id = s.suborder_id\n  AND l.listing_id = a.listing_id\nWHERE s.tenant_id = ", " AND a.quantity <= l.quantity - COALESCE((\n  SELECT sum(e.quantity) FROM fulfillment.returns o\n  JOIN fulfillment.return_lines e ON e.tenant_id = o.tenant_id AND e.return_id = o.id\n  WHERE o.tenant_id = s.tenant_id AND o.suborder_id = s.suborder_id\n    AND o.status = 'received' AND e.listing_id = a.listing_id), 0)"},
+	Name:       "ReturnLines",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbInsert,
+	Ungatable:  genrt.UngatableInsertRows,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"INSERT INTO fulfillment.return_lines (tenant_id, return_id, listing_id, quantity)\nSELECT r.tenant_id, r.id, a.listing_id, a.quantity\nFROM (", ") AS s\nJOIN fulfillment.returns r ON r.tenant_id = s.tenant_id AND r.suborder_id = s.suborder_id\n  AND r.status = 'requested'\nCROSS JOIN (VALUES ", ")\n  AS a(listing_id, quantity)\nJOIN (", ") AS l ON l.tenant_id = s.tenant_id\n  AND l.order_id = s.order_id AND l.suborder_id = s.suborder_id\n  AND l.listing_id = a.listing_id\nWHERE s.tenant_id = ", " AND a.quantity <= l.quantity - COALESCE((\n  SELECT sum(e.quantity) FROM fulfillment.returns o\n  JOIN fulfillment.return_lines e ON e.tenant_id = o.tenant_id AND e.return_id = o.id\n  WHERE o.tenant_id = s.tenant_id AND o.suborder_id = s.suborder_id\n    AND o.status = 'received' AND e.listing_id = a.listing_id), 0)"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::int"}, NumFields: 2}},
@@ -2092,10 +2099,11 @@ type paramsReturnUnder struct {
 }
 
 var descReturnUnder = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "ReturnUnder",
-	Package:  "fulfillmentdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH asked (listing_id, quantity) AS (\n  VALUES ", "\n)\nSELECT ", "\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nLEFT JOIN fulfillment.returns r ON r.tenant_id = h.tenant_id\n  AND r.suborder_id = h.suborder_id AND r.key = ", "\nWHERE h.tenant_id = ", "\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = s.order_id)", ""},
+	Name:       "ReturnUnder",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH asked (listing_id, quantity) AS (\n  VALUES ", "\n)\nSELECT ", "\n", "FROM (", ") AS s\nJOIN fulfillment.shipments h ON h.tenant_id = s.tenant_id AND h.suborder_id = s.suborder_id\nLEFT JOIN fulfillment.returns r ON r.tenant_id = h.tenant_id\n  AND r.suborder_id = h.suborder_id AND r.key = ", "\nWHERE h.tenant_id = ", "\n  AND EXISTS (SELECT 1 FROM (", ") AS o WHERE o.order_id = s.order_id)", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", "::bigint, ", "::int"}, NumFields: 2}},
 		{Kind: genrt.SlotSelectCols},
@@ -2471,10 +2479,11 @@ type LockReleasableParams struct {
 }
 
 var descLockReleasable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "LockReleasable",
-	Package:  "fulfillmentdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH a AS (\n  SELECT CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT h.suborder_id FROM a, fulfillment.shipments h\n  WHERE h.tenant_id = ", " AND h.released_at IS NULL\n    AND h.return_by <= COALESCE(CAST(", " AS timestamptz), now())\n    AND (a.only IS NULL OR h.suborder_id = ANY (a.only))\n    AND h.suborder_id <> ALL (a.except)\n    AND NOT EXISTS (\n      SELECT 1 FROM fulfillment.returns r\n      WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n        AND r.status = 'requested')\n    AND NOT EXISTS (\n      SELECT 1 FROM (", ") AS x\n      WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)\n  ORDER BY h.return_by, h.suborder_id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF h SKIP LOCKED\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM due ORDER BY suborder_id) AS text) AS ids", "", ""},
+	Name:       "LockReleasable",
+	Package:    "fulfillmentdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH a AS (\n  SELECT CAST(", " AS bigint[]) AS only,\n         CAST(", " AS bigint[]) AS except\n), due AS (\n  SELECT h.suborder_id FROM a, fulfillment.shipments h\n  WHERE h.tenant_id = ", " AND h.released_at IS NULL\n    AND h.return_by <= COALESCE(CAST(", " AS timestamptz), now())\n    AND (a.only IS NULL OR h.suborder_id = ANY (a.only))\n    AND h.suborder_id <> ALL (a.except)\n    AND NOT EXISTS (\n      SELECT 1 FROM fulfillment.returns r\n      WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n        AND r.status = 'requested')\n    AND NOT EXISTS (\n      SELECT 1 FROM (", ") AS x\n      WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)\n  ORDER BY h.return_by, h.suborder_id\n  LIMIT ", "\n  FOR NO KEY UPDATE OF h SKIP LOCKED\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM due ORDER BY suborder_id) AS text) AS ids", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -2605,8 +2614,9 @@ var descRelease = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 3, WithEnd: 107, WithMain: 108,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH released AS (\n  UPDATE fulfillment.shipments h SET released_at = statement_timestamp()\n  WHERE h.tenant_id = ", "\n    AND h.suborder_id = ANY (CAST(", " AS bigint[]))\n    AND NOT EXISTS (\n      SELECT 1 FROM fulfillment.returns r\n      WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n        AND r.status = 'requested')\n    AND NOT EXISTS (\n      SELECT 1 FROM (", ") AS x\n      WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)\n  RETURNING h.suborder_id\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM released ORDER BY suborder_id) AS text)\n  AS ids", "", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH released AS (\n  UPDATE fulfillment.shipments h SET released_at = statement_timestamp()\n  WHERE h.tenant_id = ", "\n    AND h.suborder_id = ANY (CAST(", " AS bigint[]))\n    AND NOT EXISTS (\n      SELECT 1 FROM fulfillment.returns r\n      WHERE r.tenant_id = h.tenant_id AND r.suborder_id = h.suborder_id\n        AND r.status = 'requested')\n    AND NOT EXISTS (\n      SELECT 1 FROM (", ") AS x\n      WHERE x.tenant_id = h.tenant_id AND x.suborder_id = h.suborder_id)\n  RETURNING h.suborder_id\n)\nSELECT CAST(ARRAY(SELECT suborder_id FROM released ORDER BY suborder_id) AS text)\n  AS ids", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -2771,6 +2781,7 @@ var descReleasing = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"h.suborder_id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", "\n", "FROM fulfillment.shipments h\nJOIN (", ") AS s\n  ON s.tenant_id = h.tenant_id AND s.suborder_id = h.suborder_id\nWHERE h.tenant_id = ", "\n  AND h.suborder_id = ANY (CAST(", " AS bigint[]))\n", "ORDER BY h.suborder_id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},

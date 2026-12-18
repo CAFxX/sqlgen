@@ -219,8 +219,9 @@ var descEndOpenPrices = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescript
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 149, WithMain: 150,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH ended AS (\n  UPDATE pricing.listing_prices lp\n  SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')\n  FROM (", ") AS a\n  WHERE lp.tenant_id = ", " AND lp.listing_id = a.listing_id\n    AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor\n    AND lower(lp.period) < statement_timestamp()\n)\nSELECT statement_timestamp() AS at", "", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH ended AS (\n  UPDATE pricing.listing_prices lp\n  SET period = tstzrange(lower(lp.period), statement_timestamp(), '[)')\n  FROM (", ") AS a\n  WHERE lp.tenant_id = ", " AND lp.listing_id = a.listing_id\n    AND upper_inf(lp.period) AND lp.price_minor <> a.price_minor\n    AND lower(lp.period) < statement_timestamp()\n)\nSELECT statement_timestamp() AS at", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotScalar},
@@ -350,11 +351,12 @@ type paramsStartPrices struct {
 }
 
 var descStartPrices = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "StartPrices",
-	Package:   "pricingdb",
-	StmtVerb:  genrt.VerbInsert,
-	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)\nSELECT ", ", a.listing_id,\n       tstzrange(CAST(", " AS timestamptz), NULL, '[)'), a.price_minor\nFROM (", ") AS a\nWHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = ", "\n  AND lp.listing_id = a.listing_id AND upper_inf(lp.period)\n  AND lp.price_minor = a.price_minor)\nORDER BY a.listing_id"},
+	Name:       "StartPrices",
+	Package:    "pricingdb",
+	StmtVerb:   genrt.VerbInsert,
+	Ungatable:  genrt.UngatableInsertRows,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"INSERT INTO pricing.listing_prices (tenant_id, listing_id, period, price_minor)\nSELECT ", ", a.listing_id,\n       tstzrange(CAST(", " AS timestamptz), NULL, '[)'), a.price_minor\nFROM (", ") AS a\nWHERE NOT EXISTS (SELECT 1 FROM pricing.listing_prices lp WHERE lp.tenant_id = ", "\n  AND lp.listing_id = a.listing_id AND upper_inf(lp.period)\n  AND lp.price_minor = a.price_minor)\nORDER BY a.listing_id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1821,8 +1823,9 @@ var descUnredeem = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbUpdate,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 3, WithEnd: 87, WithMain: 88,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH returned AS (\n  UPDATE pricing.redemptions r SET returned_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.returned_at IS NULL\n    AND r.reference = ANY (ARRAY(SELECT s.reference FROM (", ") AS s))\n  RETURNING r.coupon_id, r.party_id\n), party AS (\n  UPDATE pricing.coupon_parties cp SET redeemed_count = cp.redeemed_count - 1\n  FROM returned x\n  WHERE cp.tenant_id = ", " AND cp.coupon_id = x.coupon_id AND cp.party_id = x.party_id\n  RETURNING cp.coupon_id\n)\nUPDATE pricing.coupons c SET redeemed_count = c.redeemed_count - 1\nFROM party WHERE ", "c.tenant_id = ", " AND c.id = party.coupon_id", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "it composes a sqlgen.Query",
+	Segments:   []string{"WITH returned AS (\n  UPDATE pricing.redemptions r SET returned_at = statement_timestamp()\n  WHERE r.tenant_id = ", " AND r.returned_at IS NULL\n    AND r.reference = ANY (ARRAY(SELECT s.reference FROM (", ") AS s))\n  RETURNING r.coupon_id, r.party_id\n), party AS (\n  UPDATE pricing.coupon_parties cp SET redeemed_count = cp.redeemed_count - 1\n  FROM returned x\n  WHERE cp.tenant_id = ", " AND cp.coupon_id = x.coupon_id AND cp.party_id = x.party_id\n  RETURNING cp.coupon_id\n)\nUPDATE pricing.coupons c SET redeemed_count = c.redeemed_count - 1\nFROM party WHERE ", "c.tenant_id = ", " AND c.id = party.coupon_id", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
@@ -1973,10 +1976,11 @@ type paramsRedeemedTerms struct {
 }
 
 var descRedeemedTerms = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "RedeemedTerms",
-	Package:  "pricingdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM (", ") AS t", ""},
+	Name:       "RedeemedTerms",
+	Package:    "pricingdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT ", "\n", "FROM (", ") AS t", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -2157,6 +2161,7 @@ var descQuote = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"q.listing_id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", "\n", "FROM (", ") AS q\nWHERE q.listing_id IN (", ")\n", "ORDER BY q.listing_id"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},

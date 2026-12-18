@@ -10,10 +10,13 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/CAFxX/sqlgen/genrt"
 	"github.com/CAFxX/sqlgen/wire"
@@ -214,5 +217,47 @@ func TestRealEnginePipelineUnencodableArgumentIsRejectedClearly(t *testing.T) {
 		if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM "+tbl).Scan(&n); err != nil || n != 0 {
 			t.Fatalf("rows after a rejected statement: %d, %v", n, err)
 		}
+	})
+}
+
+// The hint pgxwire adds for a raw []byte argument names it only where it can be the cause: PostgreSQL names
+// the parameter it could not read, so invalid JSON in a string or a NUL in text gets no hint about a valid
+// bytea, while a []byte read as jsonb does (backlog H19).
+func TestRealEngineRawByteHintNamesTheFailingParameter(t *testing.T) {
+	t.Parallel()
+	forEachServer(t, func(t *testing.T, e engine) {
+		if e.family != famPostgres {
+			t.Skip("PostgreSQL names the failing parameter")
+		}
+		inLanes(t, e, func(t *testing.T, e engine, db *sql.DB, lane int) {
+			if lane != 0 {
+				return
+			}
+			wire := openWire(t, e.dsn, true)
+			tbl := makeTable(t, db, "sg_hint", "CREATE TABLE %s (j jsonb, b bytea, s text, jb jsonb)")
+			stmt := "INSERT INTO " + tbl + " VALUES ($1, $2, $3, $4)"
+			for name, c := range map[string]struct {
+				args []any
+				hint string // "" when none is wanted
+			}{
+				"invalid JSON in a string": {[]any{"{", []byte{1}, "s", nil}, ""},
+				"a NUL in text":            {[]any{"{}", []byte{1}, "a\x00b", nil}, ""},
+				"JSON quoting a raw one":   {[]any{`"parameter $2" x`, []byte{1}, "s", nil}, ""},
+				"a []byte read as jsonb":   {[]any{"{}", []byte{1}, "s", []byte(`{"a":1}`)}, "from $4, a []byte"},
+			} {
+				err := wireInsert(t, wire, stmt, c.args...)
+				var pgErr *pgconn.PgError // a server error naming the parameter it could not read
+				switch {
+				case err == nil:
+					t.Errorf("%s: no error", name)
+				case c.hint == "" && (!errors.As(err, &pgErr) || pgErr.Where == ""):
+					t.Errorf("%s: %v is not a server error naming a parameter", name, err)
+				case c.hint == "" && strings.Contains(err.Error(), "pgxwire:"):
+					t.Errorf("%s: %v carries a hint about a parameter that did not fail", name, err)
+				case c.hint != "" && !strings.Contains(err.Error(), c.hint):
+					t.Errorf("%s: %v lacks %q", name, err, c.hint)
+				}
+			}
+		})
 	})
 }

@@ -279,16 +279,57 @@ var rawArgErrorCodes = []string{"XX000", "08P01", "22P02", "22P03", "22021", "22
 
 // withRawArgHint explains a server error of a statement that carries []byte arguments (rawArgs, 1-based):
 // they travel as raw binary parameters, which only bytea, text, varchar and uuid placeholders accept. The
+// codes do not say which parameter failed (invalid JSON in a string or a NUL in text answer the same).
+// PostgreSQL names the parameter whose value it could not read in the error's context (failedParam): the
+// hint is then given only when that parameter is a raw one, naming it; where no parameter is named
+// (CockroachDB, an error while the statement runs) every raw argument is named as a possible cause. The
 // returned error unwraps to err.
 func withRawArgHint(err error, rawArgs []int) error {
 	var pgErr *pgconn.PgError
 	if len(rawArgs) == 0 || !errors.As(err, &pgErr) || !slices.Contains(rawArgErrorCodes, pgErr.Code) {
 		return err
 	}
+	if n, ok := failedParam(pgErr.Where); ok {
+		if !slices.Contains(rawArgs, n) {
+			return err
+		}
+		rawArgs = []int{n}
+	}
 	nums := make([]string, len(rawArgs))
 	for i, n := range rawArgs {
 		nums[i] = "$" + strconv.Itoa(n)
 	}
-	return fmt.Errorf("%w (pgxwire: %s %s a []byte sent as raw binary without a declared type; that is valid for bytea, text, varchar and uuid. For json, jsonb or any other type cast the placeholder explicitly, for example %s::text::jsonb, or pass a string, json.RawMessage or a map; see DOCS.md section 3.4)",
-		err, strings.Join(nums, ", "), map[bool]string{true: "is", false: "are"}[len(nums) == 1], nums[0])
+	what := nums[0] + ", a []byte sent as raw binary"
+	if last := len(nums) - 1; last > 0 {
+		what = strings.Join(nums[:last], ", ") + " or " + nums[last] + ", []byte values sent as raw binary"
+	}
+	return fmt.Errorf("%w (pgxwire: the error may come from %s without a declared type, which only bytea, text, varchar and uuid accept; for json, jsonb or any other type cast the placeholder explicitly, for example %s::text::jsonb, or pass a string, json.RawMessage or a map; see DOCS.md section 3.4)",
+		err, what, nums[0])
+}
+
+// failedParam returns the 1-based number of the parameter a PostgreSQL error context names: the bind's own
+// context, always the last line of Where ("unnamed portal parameter $2 = '...'", `portal "p" parameter $2`),
+// the one whose value the server could not read. Earlier lines are inner contexts that may quote the value
+// itself (`JSON data, line 1: ...`), so they are never read.
+func failedParam(where string) (int, bool) {
+	where = where[strings.LastIndexByte(where, '\n')+1:]
+	var after string
+	switch {
+	case strings.HasPrefix(where, "unnamed portal parameter $"):
+		after = where[len("unnamed portal parameter $"):]
+	case strings.HasPrefix(where, `portal "`):
+		_, rest, ok := strings.Cut(where, `" parameter $`)
+		if !ok {
+			return 0, false
+		}
+		after = rest
+	default:
+		return 0, false
+	}
+	end := strings.IndexFunc(after, func(r rune) bool { return r < '0' || r > '9' })
+	if end < 0 {
+		end = len(after)
+	}
+	n, err := strconv.Atoi(after[:end])
+	return n, err == nil && n > 0
 }

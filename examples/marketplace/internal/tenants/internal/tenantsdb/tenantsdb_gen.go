@@ -1285,11 +1285,12 @@ type paramsGrantPermissions struct {
 }
 
 var descGrantPermissions = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:      "GrantPermissions",
-	Package:   "tenantsdb",
-	StmtVerb:  genrt.VerbInsert,
-	Ungatable: genrt.UngatableInsertRows,
-	Segments:  []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key,\n  permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
+	Name:       "GrantPermissions",
+	Package:    "tenantsdb",
+	StmtVerb:   genrt.VerbInsert,
+	Ungatable:  genrt.UngatableInsertRows,
+	NotChunked: "the collection is not an IN list of a SELECT, UPDATE or DELETE",
+	Segments:   []string{"INSERT INTO tenants.role_permissions (tenant_id, role_id, permission)\nSELECT ", ", r.id, g.permission\nFROM (VALUES ", ") AS g(role_key,\n  permission)\nJOIN tenants.roles r ON r.tenant_id = ", " AND r.key = g.role_key\nON CONFLICT DO NOTHING"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotTupleSlice, Tuple: &genrt.TupleDescriptor{Segments: []string{"", ", ", ""}, NumFields: 2}},
@@ -1390,15 +1391,6 @@ func (pl *Pipeline) GrantPermissions(tenantID int64, grants []RoleGrant) *sqlgen
 	vk, colMask, flagMask, approxArgs := computeGrantPermissionsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandGrantPermissionsParams(argBuf, sqlDialect, p)
-	if len(p.Grants) > genrt.MaxRowsPerStatement(sqlDialect, 2, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "GrantPermissions",
-			Package:   "tenantsdb",
-			Items:     len(p.Grants),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Grants)
 	in := genrt.RenderInput{

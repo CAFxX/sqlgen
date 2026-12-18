@@ -283,8 +283,9 @@ var descPostCapture = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 2, WithEnd: 826, WithMain: 827,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH sale AS MATERIALIZED (\n  SELECT c.tenant_id, c.payment, s.suborder_id, s.seller_id, s.total_minor,\n         div(s.total_minor::numeric * t.commission_bps, 10000)::int8 AS commission_minor\n  FROM (", ") AS c\n  JOIN ledger.terms t ON t.tenant_id = c.tenant_id\n  JOIN (", ") AS s\n    ON s.tenant_id = c.tenant_id AND s.order_id = c.order_id\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT sale.tenant_id, 'capture:' || sale.payment, 'capture' FROM sale\n  WHERE sale.total_minor > 0 LIMIT 1\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, 'clearing', p.account, p.seller_id, sale.suborder_id,\n         p.amount_minor\n  FROM journal j CROSS JOIN sale CROSS JOIN LATERAL (VALUES\n      ('seller_pending', sale.seller_id, sale.total_minor - sale.commission_minor),\n      ('commission', NULL, sale.commission_minor)\n    ) AS p(account, seller_id, amount_minor)\n  WHERE p.amount_minor > 0\n)\nSELECT 1 AS captured ", "FROM sale ", "LIMIT 1"},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH sale AS MATERIALIZED (\n  SELECT c.tenant_id, c.payment, s.suborder_id, s.seller_id, s.total_minor,\n         div(s.total_minor::numeric * t.commission_bps, 10000)::int8 AS commission_minor\n  FROM (", ") AS c\n  JOIN ledger.terms t ON t.tenant_id = c.tenant_id\n  JOIN (", ") AS s\n    ON s.tenant_id = c.tenant_id AND s.order_id = c.order_id\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT sale.tenant_id, 'capture:' || sale.payment, 'capture' FROM sale\n  WHERE sale.total_minor > 0 LIMIT 1\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, 'clearing', p.account, p.seller_id, sale.suborder_id,\n         p.amount_minor\n  FROM journal j CROSS JOIN sale CROSS JOIN LATERAL (VALUES\n      ('seller_pending', sale.seller_id, sale.total_minor - sale.commission_minor),\n      ('commission', NULL, sale.commission_minor)\n    ) AS p(account, seller_id, amount_minor)\n  WHERE p.amount_minor > 0\n)\nSELECT 1 AS captured ", "FROM sale ", "LIMIT 1"},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotQuery},
@@ -424,8 +425,9 @@ var descPostRefund = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 1, WithEnd: 1652, WithMain: 1653,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH sale AS MATERIALIZED (\n  SELECT r.tenant_id, r.refund, r.suborder_id, r.amount_minor AS refunded_minor,\n         sum(p.amount_minor) AS total,\n         COALESCE(sum(p.amount_minor) FILTER (WHERE p.credit = 'commission'), 0)\n           AS commission,\n         max(p.seller_id) AS seller_id\n  FROM (", ") AS r\n  JOIN ledger.postings p ON p.tenant_id = r.tenant_id AND p.suborder_id = r.suborder_id\n  JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id\n    AND j.reference = 'capture:' || r.payment\n  GROUP BY r.tenant_id, r.refund, r.suborder_id, r.amount_minor\n), share AS MATERIALIZED (\n  SELECT s.tenant_id, s.refund, s.suborder_id, s.seller_id, s.refunded_minor,\n         (div(s.commission * (b.returned + s.refunded_minor), s.total)\n           - div(s.commission * b.returned, s.total))::int8 AS commission_minor\n  FROM sale s CROSS JOIN LATERAL (\n    SELECT COALESCE(sum(p.amount_minor), 0) AS returned\n    FROM ledger.postings p\n    JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id\n      AND j.kind = 'refund' AND j.reference <> 'refund:' || s.refund\n    WHERE p.tenant_id = s.tenant_id AND p.suborder_id = s.suborder_id\n  ) AS b\n  WHERE b.returned + s.refunded_minor <= s.total\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'refund:' || refund, 'refund' FROM share\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, p.account, 'clearing', p.seller_id, share.suborder_id,\n         p.amount_minor\n  FROM journal j CROSS JOIN share CROSS JOIN LATERAL (VALUES\n      ('seller_pending', share.seller_id, share.refunded_minor - share.commission_minor),\n      ('commission', NULL, share.commission_minor)\n    ) AS p(account, seller_id, amount_minor)\n  WHERE p.amount_minor > 0\n)\nSELECT 1 AS refunded ", "FROM share", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH sale AS MATERIALIZED (\n  SELECT r.tenant_id, r.refund, r.suborder_id, r.amount_minor AS refunded_minor,\n         sum(p.amount_minor) AS total,\n         COALESCE(sum(p.amount_minor) FILTER (WHERE p.credit = 'commission'), 0)\n           AS commission,\n         max(p.seller_id) AS seller_id\n  FROM (", ") AS r\n  JOIN ledger.postings p ON p.tenant_id = r.tenant_id AND p.suborder_id = r.suborder_id\n  JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id\n    AND j.reference = 'capture:' || r.payment\n  GROUP BY r.tenant_id, r.refund, r.suborder_id, r.amount_minor\n), share AS MATERIALIZED (\n  SELECT s.tenant_id, s.refund, s.suborder_id, s.seller_id, s.refunded_minor,\n         (div(s.commission * (b.returned + s.refunded_minor), s.total)\n           - div(s.commission * b.returned, s.total))::int8 AS commission_minor\n  FROM sale s CROSS JOIN LATERAL (\n    SELECT COALESCE(sum(p.amount_minor), 0) AS returned\n    FROM ledger.postings p\n    JOIN ledger.journals j ON j.tenant_id = p.tenant_id AND j.id = p.journal_id\n      AND j.kind = 'refund' AND j.reference <> 'refund:' || s.refund\n    WHERE p.tenant_id = s.tenant_id AND p.suborder_id = s.suborder_id\n  ) AS b\n  WHERE b.returned + s.refunded_minor <= s.total\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'refund:' || refund, 'refund' FROM share\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, p.account, 'clearing', p.seller_id, share.suborder_id,\n         p.amount_minor\n  FROM journal j CROSS JOIN share CROSS JOIN LATERAL (VALUES\n      ('seller_pending', share.seller_id, share.refunded_minor - share.commission_minor),\n      ('commission', NULL, share.commission_minor)\n    ) AS p(account, seller_id, amount_minor)\n  WHERE p.amount_minor > 0\n)\nSELECT 1 AS refunded ", "FROM share", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotQuery},
 		{Kind: genrt.SlotColPreds},
@@ -555,8 +557,9 @@ var descPostReleases = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescripto
 	StmtVerb:   genrt.VerbSelect,
 	DataModCTE: true,
 	HoistWith:  true, WithSeg: 3, WithEnd: 627, WithMain: 628,
-	Ungatable: genrt.UngatableDataModCTE,
-	Segments:  []string{"WITH released AS MATERIALIZED (\n  SELECT u.id FROM unnest(CAST(", " AS bigint[])) AS u(id)\n), owed AS MATERIALIZED (\n  SELECT s.tenant_id, s.suborder_id, s.seller_id, s.public_id,\n         (SELECT COALESCE(sum(CASE p.credit WHEN 'seller_pending' THEN p.amount_minor\n              ELSE -p.amount_minor END), 0)\n          FROM ledger.postings p\n          WHERE p.tenant_id = s.tenant_id AND p.suborder_id = s.suborder_id\n            AND 'seller_pending' IN (p.debit, p.credit))::int8 AS amount_minor\n  FROM (", ") AS s\n  WHERE s.tenant_id = ", "\n    AND s.suborder_id = ANY (ARRAY(SELECT id FROM released))\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'release:' || public_id, 'release' FROM owed WHERE amount_minor > 0\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id, reference\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, 'seller_pending', 'seller_available', o.seller_id,\n         o.suborder_id, o.amount_minor\n  FROM journal j JOIN owed o ON j.reference = 'release:' || o.public_id\n)\nSELECT count(*) AS released ", "FROM released", ""},
+	Ungatable:  genrt.UngatableDataModCTE,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH released AS MATERIALIZED (\n  SELECT u.id FROM unnest(CAST(", " AS bigint[])) AS u(id)\n), owed AS MATERIALIZED (\n  SELECT s.tenant_id, s.suborder_id, s.seller_id, s.public_id,\n         (SELECT COALESCE(sum(CASE p.credit WHEN 'seller_pending' THEN p.amount_minor\n              ELSE -p.amount_minor END), 0)\n          FROM ledger.postings p\n          WHERE p.tenant_id = s.tenant_id AND p.suborder_id = s.suborder_id\n            AND 'seller_pending' IN (p.debit, p.credit))::int8 AS amount_minor\n  FROM (", ") AS s\n  WHERE s.tenant_id = ", "\n    AND s.suborder_id = ANY (ARRAY(SELECT id FROM released))\n), journal AS (\n  INSERT INTO ledger.journals (tenant_id, reference, kind)\n  SELECT tenant_id, 'release:' || public_id, 'release' FROM owed WHERE amount_minor > 0\n  ON CONFLICT (tenant_id, reference) DO NOTHING\n  RETURNING tenant_id, id, reference\n), posted AS (\n  INSERT INTO ledger.postings (tenant_id, journal_id, debit, credit, seller_id,\n    suborder_id, amount_minor)\n  SELECT j.tenant_id, j.id, 'seller_pending', 'seller_available', o.seller_id,\n         o.suborder_id, o.amount_minor\n  FROM journal j JOIN owed o ON j.reference = 'release:' || o.public_id\n)\nSELECT count(*) AS released ", "FROM released", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotQuery},
@@ -1031,10 +1034,11 @@ type paramsReadPayout struct {
 }
 
 var descReadPayout = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "ReadPayout",
-	Package:  "ledgerdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT ", "\n", "FROM ledger.payouts p CROSS JOIN (", ") AS c\nWHERE p.tenant_id = ", " AND p.public_id = ", "", ""},
+	Name:       "ReadPayout",
+	Package:    "ledgerdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT ", "\n", "FROM ledger.payouts p CROSS JOIN (", ") AS c\nWHERE p.tenant_id = ", " AND p.public_id = ", "", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotColPreds},
@@ -1208,10 +1212,11 @@ type paramsObservePayout struct {
 }
 
 var descObservePayout = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "ObservePayout",
-	Package:  "ledgerdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS reported,\n         CAST(", " AS bigint) AS reported_minor,\n         CAST(", " AS text) AS reported_currency\n), p AS (\n  SELECT x.status,\n         x.amount_minor = a.reported_minor AND c.currency = a.reported_currency\n           AS confirms\n  FROM ledger.payouts x\n  CROSS JOIN (", ") AS c\n  CROSS JOIN a\n  WHERE x.tenant_id = ", " AND x.public_id = ", "\n  FOR UPDATE OF x\n)\nSELECT p.status ", "FROM p CROSS JOIN a", ""},
+	Name:       "ObservePayout",
+	Package:    "ledgerdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"WITH a AS (\n  SELECT CAST(", " AS text) AS reported,\n         CAST(", " AS bigint) AS reported_minor,\n         CAST(", " AS text) AS reported_currency\n), p AS (\n  SELECT x.status,\n         x.amount_minor = a.reported_minor AND c.currency = a.reported_currency\n           AS confirms\n  FROM ledger.payouts x\n  CROSS JOIN (", ") AS c\n  CROSS JOIN a\n  WHERE x.tenant_id = ", " AND x.public_id = ", "\n  FOR UPDATE OF x\n)\nSELECT p.status ", "FROM p CROSS JOIN a", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotScalar},
 		{Kind: genrt.SlotScalar},
@@ -1869,6 +1874,7 @@ var descPayable = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	TopOrderBy:  true,
 	SortKeys:    []string{"t.tenant_id"},
 	SortKeyMods: []string{""},
+	NotChunked:  "it composes a sqlgen.Query",
 	Segments:    []string{"SELECT ", "\n", "FROM (SELECT COALESCE(CAST(", " AS timestamptz),\n        statement_timestamp()) AS before) AS w\nCROSS JOIN ledger.terms t\nWHERE t.tenant_id > ", "\n  AND (EXISTS (\n        SELECT 1 FROM (", ") AS r\n        WHERE r.tenant_id = t.tenant_id AND r.return_by <= w.before)\n    OR EXISTS (\n        SELECT 1 FROM ledger.postings b\n        WHERE b.tenant_id = t.tenant_id AND 'seller_available' IN (b.debit, b.credit)\n        GROUP BY b.seller_id\n        HAVING sum(CASE b.credit WHEN 'seller_available' THEN b.amount_minor\n                     ELSE -b.amount_minor END) > 0\n           AND NOT EXISTS (\n             SELECT 1 FROM ledger.payouts x\n             WHERE x.tenant_id = t.tenant_id AND x.seller_id = b.seller_id\n               AND x.status = 'requested')))\n", "ORDER BY t.tenant_id\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},

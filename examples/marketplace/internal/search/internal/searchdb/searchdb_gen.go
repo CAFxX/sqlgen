@@ -264,6 +264,7 @@ var descHits = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(m.rank)", "(best.price_minor)", "(m.title)", "(m.created_at)", "(m.product_public_id)"},
+	NotChunked: "it composes a sqlgen.Query",
 	Segments:   []string{"SELECT ", "\n", "FROM (", ") AS m\nCROSS JOIN LATERAL (\n  SELECT o.price_minor, o.condition, o.seller_public_id, o.seller_party_id,\n         count(*) OVER () AS offers\n  FROM (SELECT v.variant_id FROM (", ") AS v\n        WHERE v.product_id = m.product_id OFFSET 0) AS v\n  CROSS JOIN LATERAL (\n    SELECT x.price_minor, x.condition, x.seller_public_id, x.seller_party_id, x.listing_id\n    FROM (", ") AS x\n    WHERE x.variant_id = v.variant_id\n    OFFSET 0) AS o\n  ORDER BY o.price_minor, o.listing_id\n  LIMIT 1\n) AS best\nCROSS JOIN LATERAL (\n  SELECT d.display_name FROM (", ") AS d\n  WHERE d.party_id = best.seller_party_id\n  OFFSET 0) AS pd\nWHERE ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -598,10 +599,11 @@ type paramsCountProducts struct {
 }
 
 var descCountProducts = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "CountProducts",
-	Package:  "searchdb",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT count(*) AS products\n", "FROM (SELECT 1 FROM (", ") AS s LIMIT ", ") AS capped", ""},
+	Name:       "CountProducts",
+	Package:    "searchdb",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT count(*) AS products\n", "FROM (SELECT 1 FROM (", ") AS s LIMIT ", ") AS capped", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotQuery},

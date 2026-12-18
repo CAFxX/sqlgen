@@ -59,10 +59,12 @@ var (
 	// "sqlgen: invalid argument: <package>.<Statement>: <field or option>: <problem>"; nothing is sent to the
 	// database.
 	ErrInvalidArgument = genrt.ErrInvalidArgument
-	// ErrCollectionTooLarge is matched (errors.Is) by the error a statement whose result cannot be split
-	// into chunks (an aggregate, GROUP BY, DISTINCT, ORDER BY, LIMIT, ... over its collection, see DOCS
-	// section 3.2) returns when its collection does not fit one statement. Nothing is sent. The returned
-	// error is a *CollectionTooLargeError naming the statement and the limit.
+	// ErrCollectionTooLarge is matched (errors.Is) by the error of a statement that does not fit one statement
+	// and is not chunked: one whose result cannot be split into chunks (an aggregate, GROUP BY, DISTINCT, ORDER
+	// BY, LIMIT, ... over its collection, see DOCS section 3.2) when its collection does not fit, and any call
+	// or pipeline operation whose bound parameters pass the wire's limit (two collections, a kind: one
+	// statement, ...), on every driver and path. Nothing is sent. The returned error is a
+	// *CollectionTooLargeError naming the statement and the limit.
 	ErrCollectionTooLarge = genrt.ErrCollectionTooLarge
 	// ErrArgUnresolved is matched (errors.Is) by every *ArgError: a forwarded argument whose producer did
 	// not yield exactly one row.
@@ -116,10 +118,11 @@ type AssertionError = genrt.AssertionError
 // ProducerLabel), the producer's row count (Got, GotKnown) and LastInsertID.
 type ArgError = genrt.ArgError
 
-// CollectionTooLargeError is the error a non-decomposable statement, or any one-collection statement
-// queued on a pipeline, returns when its collection holds more items than one statement can carry (Limit,
-// see WithMaxBatchParams); errors.Is(err, ErrCollectionTooLarge) is true for it. Its fields are
-// Statement, Items, Limit and Pipeline.
+// CollectionTooLargeError is the error a non-decomposable statement returns when its collection holds more
+// items than one statement can carry (Limit, see WithMaxBatchParams), and any call or pipeline operation whose
+// bound parameters pass the wire's limit (Params: Items and Limit count parameters); errors.Is(err,
+// ErrCollectionTooLarge) is true for it. Its fields are Statement, Package, Items, Limit, Reason, Pipeline and
+// Params.
 type CollectionTooLargeError = genrt.CollectionTooLargeError
 
 // TxFailedError is the error of a transaction that can only be rolled back: every sqlgen statement refused

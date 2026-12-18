@@ -165,6 +165,9 @@ func (p *Pipeline) runOps() error {
 	if p.buildErr != nil {
 		return p.buildErr
 	}
+	if err := p.checkParamLimits(); err != nil {
+		return err
+	}
 	if len(p.ops) == 0 {
 		if p.tries == nil {
 			return nil
@@ -193,6 +196,24 @@ func (p *Pipeline) runOps() error {
 	default:
 		return p.flushStandalone()
 	}
+}
+
+// checkParamLimits fails the pipeline, before anything is sent, with the *CollectionTooLargeError of the first
+// operation whose arguments, with its conditions' (ColPreds), pass the wire's parameter limit. The count is
+// the same on every path (the wire and the sequential ones, PostgreSQL and MySQL flavors), so a pipeline is
+// refused or run alike everywhere; a pipeline operation is never chunked.
+func (p *Pipeline) checkParamLimits() error {
+	for i := range p.ops {
+		op := &p.ops[i]
+		n := len(op.Args)
+		for _, cp := range op.Input.ColPreds {
+			n += len(cp.Args)
+		}
+		if err := checkParamLimit(op.Desc, p.dialect, n, true); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // RefuseViewFlush is Flush on a view of p made by WrapPipeline, which cannot run the pipeline. It is a failed

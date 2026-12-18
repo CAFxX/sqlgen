@@ -477,15 +477,6 @@ func (pl *Pipeline) TmInsRows(rows []TmRow) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeTmInsRowsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsRowsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "TmInsRows",
-			Package:   "typq",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 23),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -665,15 +656,6 @@ func (pl *Pipeline) TmInsRowsAll(rows []TmRowAll) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeTmInsRowsAllKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandTmInsRowsAllParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 23) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "TmInsRowsAll",
-			Package:   "typq",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 23),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -3626,15 +3608,6 @@ func (pl *Pipeline) FrIns(rows []FrRow) *sqlgen.ExecFuture {
 	vk, colMask, flagMask, approxArgs := computeFrInsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandFrInsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 2) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "FrIns",
-			Package:   "typq",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 2),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -3853,10 +3826,11 @@ type paramsFrCountIn struct {
 }
 
 var descFrCountIn = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "FrCountIn",
-	Package:  "typq",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT count(*) AS n ", "FROM sg_fr WHERE v IN (", ")", ""},
+	Name:       "FrCountIn",
+	Package:    "typq",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "a kind: one statement is never chunked",
+	Segments:   []string{"SELECT count(*) AS n ", "FROM sg_fr WHERE v IN (", ")", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotColPreds},
 		{Kind: genrt.SlotSlice},

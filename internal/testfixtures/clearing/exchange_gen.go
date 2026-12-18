@@ -679,15 +679,6 @@ func (pl *Pipeline) ApplyMarginSettlements(rows []MarginSettlement) *sqlgen.Exec
 	vk, colMask, flagMask, approxArgs := computeApplyMarginSettlementsKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandApplyMarginSettlementsParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 0, 8) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "ApplyMarginSettlements",
-			Package:   "clearing",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 8),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1493,15 +1484,6 @@ func (pl *Pipeline) IngestOrders(rows []OrderSubmission, epochSeq int64, selectC
 	vk, colMask, flagMask, approxArgs := computeIngestOrdersKey(p)
 	argBuf := genrt.AcquireArgsCap(approxArgs)
 	expandErr := expandIngestOrdersParams(argBuf, sqlDialect, p)
-	if len(p.Rows) > genrt.MaxRowsPerStatement(sqlDialect, 1, 9) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "IngestOrders",
-			Package:   "clearing",
-			Items:     len(p.Rows),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 1, 9),
-			Pipeline:  true,
-		}
-	}
 	var tupleLensBuf [1]int
 	tupleLensBuf[0] = len(p.Rows)
 	in := genrt.RenderInput{
@@ -1860,15 +1842,6 @@ func (pl *Pipeline) CancelOrdersByIDs(cancelSeq int64, firmID int64, orderIDs []
 		vk, _, _, _ = computeCancelOrdersByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandCancelOrdersByIDsParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.OrderIDs) > genrt.MaxRowsPerStatement(sqlDialect, 2, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "CancelOrdersByIDs",
-			Package:   "clearing",
-			Items:     len(p.OrderIDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 2, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.OrderIDs), padLimit)
@@ -3323,6 +3296,7 @@ var descQueryRiskPositionsPage = genrt.RegisterDescriptor(sqlEngine, &genrt.Quer
 	StmtVerb:   genrt.VerbSelect,
 	TopOrderBy: true,
 	SortKeys:   []string{"(p.notional_cents)", "(p.unrealized_pnl_cents)", "(p.updated_seq)", "(p.position_id)"},
+	NotChunked: "it composes a sqlgen.Query",
 	Segments:   []string{"SELECT\n  ", "\n  ", "\n  ", "\n", "FROM positions p\n", "\nWHERE p.position_id IN (", ")\n  ", "\n  ", "\n  AND ", "\n", "ORDER BY ", "\nLIMIT ", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
@@ -3701,10 +3675,11 @@ func newParamsPositionsByIDs(p paramsPositionsByIDs, opts []PositionsByIDsOption
 }
 
 var descPositionsByIDs = genrt.RegisterDescriptor(sqlEngine, &genrt.QueryDescriptor{
-	Name:     "PositionsByIDs",
-	Package:  "clearing",
-	StmtVerb: genrt.VerbSelect,
-	Segments: []string{"SELECT\n  ", "\n  ", "\n", "FROM positions\nWHERE position_id IN (", ")", ""},
+	Name:       "PositionsByIDs",
+	Package:    "clearing",
+	StmtVerb:   genrt.VerbSelect,
+	NotChunked: "an optional block stands in its select list",
+	Segments:   []string{"SELECT\n  ", "\n  ", "\n", "FROM positions\nWHERE position_id IN (", ")", ""},
 	Slots: []genrt.Slot{
 		{Kind: genrt.SlotSelectCols},
 		{Kind: genrt.SlotOptBlock, FlagBit: 0, Inner: &genrt.QueryDescriptor{
@@ -3974,15 +3949,6 @@ func (pl *Pipeline) PositionsByIDs(ids []int64, opts ...PositionsByIDsOption) *s
 		vk, _, _, _ = computePositionsByIDsKey(p, padLimit)
 		*argBuf = (*argBuf)[:0]
 		expandErr = expandPositionsByIDsParams(argBuf, sqlDialect, p, padLimit)
-	}
-	if len(p.IDs) > genrt.MaxRowsPerStatement(sqlDialect, 0, 1) && expandErr == nil {
-		expandErr = &sqlgen.CollectionTooLargeError{
-			Statement: "PositionsByIDs",
-			Package:   "clearing",
-			Items:     len(p.IDs),
-			Limit:     genrt.MaxRowsPerStatement(sqlDialect, 0, 1),
-			Pipeline:  true,
-		}
 	}
 	var sliceLensBuf [1]int
 	sliceLensBuf[0] = genrt.PadLen(len(p.IDs), padLimit)
