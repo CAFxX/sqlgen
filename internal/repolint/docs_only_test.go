@@ -38,7 +38,9 @@ func docsOnlyPaths(t *testing.T) []string {
 // step of those jobs may read one: each is a markdown file, named exactly (no pattern: a new file counts as code until
 // it is listed, and GitHub's filters see only the first 300 files of a diff, which then holds code anyway), that
 // exists, and that neither the Go code those jobs run (every module but the root module's tests, which only ci.yml
-// runs, and ci.yml runs on every pull request) nor the files their steps run mention.
+// runs, and ci.yml runs on every pull request) nor the files their steps run mention. The scan sees string literals
+// and go:embed patterns that name markdown files: a walk of a directory outside the module, or a shell command that
+// names a document among other words, would get past it (none exists).
 func TestDocsOnlyPathsAreReadByNoEngineJob(t *testing.T) {
 	t.Parallel()
 	docs := docsOnlyPaths(t)
@@ -171,6 +173,9 @@ func mayRead(file, module, ref, doc string, test bool) bool {
 			scope = "."
 		case strings.Contains(ref, "/"):
 			scope = path.Join(dir, path.Dir(ref))
+			if strings.HasPrefix(doc, path.Clean(path.Dir(ref))+"/") { // from the root, through a helper
+				return true
+			}
 		}
 		return scope == "." || strings.HasPrefix(doc, scope+"/")
 	}
@@ -204,6 +209,7 @@ func TestMayRead(t *testing.T) {
 		{"cmd/v/m.go", "cmd/v", "%s.md", "DOCS.md", false, true},
 		{"cmd/v/m.go", "cmd/v", "docs/*.md", "docs/SPEC.md", false, true},
 		{"cmd/v/m_test.go", "cmd/v", "%s.md", "DOCS.md", true, false},
+		{"internal/it/x_test.go", "internal/it", "docs/*.md", "docs/SPEC.md", true, true},
 		{"internal/it/x_test.go", "internal/it", "docs/SPEC.md", "docs/SPEC.md", true, true},
 		{"cmd/v/m_test.go", "cmd/v", "../../docs/*.md", "docs/SPEC.md", true, true},
 		{"a.go", ".", "*.md", "docs/design/cross-package.md", false, true},

@@ -785,4 +785,8 @@ func TestCIGoCacheScript(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("after trim: %q\nwant %q", got, want)
 	}
+	// an executable's entry goes whole: an empty one is an invalid entry to Go
+	if _, err := os.Stat(filepath.Join(gocache, "01/unused-d")); !os.IsNotExist(err) {
+		t.Errorf("after trim, the unused executable's entry is still there: %v", err)
+	}
 }
