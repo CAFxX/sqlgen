@@ -61,17 +61,35 @@ type ciJob struct {
 
 type ciStep struct{ Name, ID, Run, Uses, If string }
 
+// ciWorkflows are the workflows that run on every push: the hermetic suites and the engines'.
+var ciWorkflows = []string{".github/workflows/ci.yml", ".github/workflows/engines.yml"}
+
+// readCI returns the jobs of every workflow of ciWorkflows, as one workflow.
 func readCI(t *testing.T) ciWorkflow {
 	t.Helper()
-	raw, err := os.ReadFile(".github/workflows/ci.yml")
+	all := ciWorkflow{Jobs: map[string]ciJob{}}
+	for _, file := range ciWorkflows {
+		var w ciWorkflow
+		if err := yaml.Unmarshal(readFile(t, file), &w); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		for name, job := range w.Jobs {
+			if _, twice := all.Jobs[name]; twice {
+				t.Fatalf("%s: job %s is also a job of another workflow", file, name)
+			}
+			all.Jobs[name] = job
+		}
+	}
+	return all
+}
+
+func readFile(t *testing.T, file string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var w ciWorkflow
-	if err := yaml.Unmarshal(raw, &w); err != nil {
-		t.Fatal(err)
-	}
-	return w
+	return raw
 }
 
 // engines returns the engines of a job's matrix, in either of its lists.
@@ -329,8 +347,8 @@ func TestRaceJobRunsEveryHermeticSuite(t *testing.T) {
 	}
 }
 
-// Every job of ci.yml times itself against a recorded budget, and every budget belongs to a job. What is measured is
-// what scripts/ci-budgets.txt defines: from the job's clock to its last test step.
+// Every job of ciWorkflows times itself against a recorded budget, and every budget belongs to a job. What is
+// measured is what scripts/ci-budgets.txt defines: from the job's clock to its last test step.
 func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(budgetsFile)
@@ -339,7 +357,7 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	}
 	const definition = "from the job's clock (after the checkout) to its last test step"
 	if !strings.Contains(string(raw), definition) {
-		t.Errorf("%s no longer says a budget is measured %q: change what ci.yml measures, and this test, with it",
+		t.Errorf("%s no longer says a budget is measured %q: change what the workflows measure, and this test, with it",
 			budgetsFile, definition)
 	}
 	var jobs []string
@@ -374,7 +392,7 @@ func TestEveryCIJobHasATimeBudget(t *testing.T) {
 	}
 	for j := range budgets {
 		if !slices.Contains(jobs, j) {
-			t.Errorf("%s: %s is not a job of ci.yml", budgetsFile, j)
+			t.Errorf("%s: %s is not a job of %s", budgetsFile, j, ciWorkflows)
 		}
 	}
 }
@@ -418,7 +436,7 @@ func checkBudgetSteps(t *testing.T, name, label string, job ciJob) {
 func TestCIBudgetScript(t *testing.T) {
 	t.Parallel()
 	if info, err := os.Stat("scripts/ci-budget.sh"); err != nil || info.Mode()&0o100 == 0 {
-		t.Fatalf("ci.yml runs scripts/ci-budget.sh directly, so it must be an executable file: %v", err)
+		t.Fatalf("the workflows run scripts/ci-budget.sh directly, so it must be an executable file: %v", err)
 	}
 	budgets := filepath.Join(t.TempDir(), "budgets.txt")
 	if err := os.WriteFile(budgets, []byte("# job seconds\nquick 1000 # recorded 1\nslow 5\n"), 0o600); err != nil {
@@ -508,7 +526,7 @@ func TestCIBudgetScript(t *testing.T) {
 func TestCIEnginesScript(t *testing.T) {
 	t.Parallel()
 	if info, err := os.Stat("scripts/ci-engines.sh"); err != nil || info.Mode()&0o100 == 0 {
-		t.Fatalf("ci.yml runs scripts/ci-engines.sh directly, so it must be an executable file: %v", err)
+		t.Fatalf("engines.yml runs scripts/ci-engines.sh directly, so it must be an executable file: %v", err)
 	}
 	for _, tool := range []string{"setsid", "mkfifo"} {
 		if _, err := exec.LookPath(tool); err != nil {

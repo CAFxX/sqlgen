@@ -1,8 +1,8 @@
 name: nightly
 
-# The slow tier the per-push workflow (ci.yml) leaves out: the seeded differential fuzzers with a fresh seed each
-# night (ci.yml runs them with the fixed one), against SQLite and at a larger scale on one engine of each protocol
-# family plus TiDB, and the hermetic property loops at full size under the race detector. (Native Go fuzzing is
+# The slow tier the per-push workflows (ci.yml, engines.yml) leave out: the seeded differential fuzzers with a fresh
+# seed each night (those run them with the fixed one), against SQLite and at a larger scale on one engine of each
+# protocol family plus TiDB, and the hermetic property loops at full size under the race detector. (Native Go fuzzing is
 # fuzz.yml.)
 on:
   schedule:
